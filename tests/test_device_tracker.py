@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.components.device_tracker import SourceType
@@ -18,6 +19,7 @@ from custom_components.unifi_insights.const import (
     CONF_TRACK_WIFI_CLIENTS,
     CONF_TRACK_WIRED_CLIENTS,
     DOMAIN,
+    MOBILITY_DEVICE_PREFIX,
 )
 from custom_components.unifi_insights.device_tracker import (
     PARALLEL_UPDATES,
@@ -25,9 +27,10 @@ from custom_components.unifi_insights.device_tracker import (
     _client_should_be_tracked,
     _get_client_type,
     _partition_connected_clients,
+    _tracker_row_macs,
     async_setup_entry,
 )
-from tests.fixtures.assertions import patch_attribute, require_mock
+from tests.fixtures.assertions import patch_attribute, require_mock, require_not_none
 from tests.fixtures.facade_data import (
     facade_data,
     frozen,
@@ -1593,6 +1596,248 @@ class TestRegistryReconciliation:
         assert entity_registry.async_get(offline) is None
         assert entity_registry.async_get(wifi) is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "foreign_unique_id",
+        [
+            pytest.param(f"{DOMAIN}_aa:bb:cc:dd:ee:04", id="canonical"),
+            pytest.param("aA:Bb:cC:Dd:eE:04", id="legacy_mixed_case"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "present_at_setup",
+        [
+            pytest.param(True, id="at_setup"),
+            pytest.param(False, id="later_listener"),
+        ],
+    )
+    async def test_foreign_tracker_row_skips_and_retries_after_removal(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_coordinator: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+        foreign_unique_id: str,
+        *,
+        present_at_setup: bool,
+    ) -> None:
+        """Foreign-owned MACs are skipped, logged once, and retried on removal."""
+        colliding_mac = "aa:bb:cc:dd:ee:04"
+        other_mac = "aa:bb:cc:dd:ee:05"
+        other_entry = MockConfigEntry(
+            version=1,
+            minor_version=0,
+            domain=DOMAIN,
+            entry_id="other_entry",
+        )
+        other_entry.add_to_hass(hass)
+        foreign_row = entity_registry.async_get_or_create(
+            "device_tracker",
+            DOMAIN,
+            foreign_unique_id,
+            config_entry=other_entry,
+        )
+
+        snapshot = _with_site_clients(
+            mock_coordinator.data,
+            "site1",
+            {
+                "c1": self._client(colliding_mac, "WIRELESS"),
+                "c2": self._client(other_mac, "WIRELESS"),
+            },
+        )
+        if present_at_setup:
+            mock_coordinator.data = snapshot
+
+        entry = self._entry(hass, mock_coordinator, {"track_wifi_clients": True})
+        async_add_entities = MagicMock()
+
+        with caplog.at_level(
+            logging.DEBUG, logger="custom_components.unifi_insights.device_tracker"
+        ):
+            await async_setup_entry(hass, entry, async_add_entities)
+            listener = mock_coordinator.async_add_listener.call_args[0][0]
+            if not present_at_setup:
+                mock_coordinator.data = snapshot
+                listener()
+
+            added_macs = [
+                entity._mac
+                for call in async_add_entities.call_args_list
+                for entity in call[0][0]
+            ]
+            assert added_macs == [other_mac]
+            kept = require_not_none(entity_registry.async_get(foreign_row.entity_id))
+            assert kept.config_entry_id == other_entry.entry_id
+            assert kept.unique_id == foreign_unique_id
+
+            # A second update while still foreign-owned neither adds nor re-logs.
+            listener()
+            added_macs = [
+                entity._mac
+                for call in async_add_entities.call_args_list
+                for entity in call[0][0]
+            ]
+            assert added_macs == [other_mac]
+            skip_logs = [
+                rec
+                for rec in caplog.records
+                if colliding_mac in rec.message
+                and "another entry owns it" in rec.message
+            ]
+            assert len(skip_logs) == 1
+
+            # Removing the foreign row allows the next update to adopt the MAC.
+            entity_registry.async_remove(foreign_row.entity_id)
+            listener()
+            added_macs = [
+                entity._mac
+                for call in async_add_entities.call_args_list
+                for entity in call[0][0]
+            ]
+            assert added_macs == [other_mac, colliding_mac]
+
+            # Subsequent updates do not duplicate the now-tracked MAC.
+            listener()
+            added_macs = [
+                entity._mac
+                for call in async_add_entities.call_args_list
+                for entity in call[0][0]
+            ]
+            assert added_macs == [other_mac, colliding_mac]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("domain", "platform", "unique_id", "owned"),
+        [
+            pytest.param(
+                "device_tracker",
+                DOMAIN,
+                f"{MOBILITY_DEVICE_PREFIX}aa:bb:cc:dd:ee:04",
+                True,
+                id="mobility_row",
+            ),
+            pytest.param(
+                "button",
+                DOMAIN,
+                f"{DOMAIN}_aa:bb:cc:dd:ee:04",
+                True,
+                id="other_domain",
+            ),
+            pytest.param(
+                "device_tracker",
+                "nmap_tracker",
+                "aa:bb:cc:dd:ee:04",
+                True,
+                id="other_platform",
+            ),
+            pytest.param(
+                "device_tracker",
+                DOMAIN,
+                f"{DOMAIN}_aa:bb:cc:dd:ee:04",
+                False,
+                id="ownerless_row",
+            ),
+        ],
+    )
+    async def test_non_blocking_rows_do_not_prevent_discovery(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_coordinator: MagicMock,
+        *,
+        domain: str,
+        platform: str,
+        unique_id: str,
+        owned: bool,
+    ) -> None:
+        """Mobility, foreign-domain/platform, and ownerless rows do not block."""
+        mac = "aa:bb:cc:dd:ee:04"
+        other_entry: MockConfigEntry | None = None
+        if owned:
+            other_entry = MockConfigEntry(
+                version=1,
+                minor_version=0,
+                domain=DOMAIN,
+                entry_id="other_entry",
+            )
+            other_entry.add_to_hass(hass)
+        entity_registry.async_get_or_create(
+            domain,
+            platform,
+            unique_id,
+            config_entry=other_entry,
+        )
+
+        mock_coordinator.data = _with_site_clients(
+            mock_coordinator.data,
+            "site1",
+            {"c1": self._client(mac, "WIRELESS")},
+        )
+        entry = self._entry(hass, mock_coordinator, {"track_wifi_clients": True})
+        assert mac not in _tracker_row_macs(entity_registry, entry.entry_id)
+
+        async_add_entities = MagicMock()
+        await async_setup_entry(hass, entry, async_add_entities)
+
+        async_add_entities.assert_called_once()
+        entities = async_add_entities.call_args[0][0]
+        assert [entity._mac for entity in entities] == [mac]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("disabled_by", "hidden_by"),
+        [
+            pytest.param(
+                er.RegistryEntryDisabler.USER,
+                None,
+                id="disabled_foreign_row",
+            ),
+            pytest.param(
+                None,
+                er.RegistryEntryHider.USER,
+                id="hidden_foreign_row",
+            ),
+        ],
+    )
+    async def test_disabled_or_hidden_foreign_row_blocks_discovery(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_coordinator: MagicMock,
+        disabled_by: er.RegistryEntryDisabler | None,
+        hidden_by: er.RegistryEntryHider | None,
+    ) -> None:
+        """Disabled and hidden foreign tracker rows still block discovery."""
+        mac = "aa:bb:cc:dd:ee:04"
+        other_entry = MockConfigEntry(
+            version=1,
+            minor_version=0,
+            domain=DOMAIN,
+            entry_id="other_entry",
+        )
+        other_entry.add_to_hass(hass)
+        entity_registry.async_get_or_create(
+            "device_tracker",
+            DOMAIN,
+            f"{DOMAIN}_{mac}",
+            config_entry=other_entry,
+            disabled_by=disabled_by,
+            hidden_by=hidden_by,
+        )
+
+        mock_coordinator.data = _with_site_clients(
+            mock_coordinator.data,
+            "site1",
+            {"c1": self._client(mac, "WIRELESS")},
+        )
+        entry = self._entry(hass, mock_coordinator, {"track_wifi_clients": True})
+        async_add_entities = MagicMock()
+
+        await async_setup_entry(hass, entry, async_add_entities)
+
+        async_add_entities.assert_not_called()
+
 
 class TestEntityPlatformRestoration:
     """End-to-end tests using Home Assistant's actual entity platform."""
@@ -1964,3 +2209,212 @@ class TestEntityPlatformRestoration:
         assert renamed is not None
         assert renamed.name == "New Phone"
         assert renamed.name_by_user == "My Phone"
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures(
+        "mock_protect_client", "mock_local_auth", "enable_custom_integrations"
+    )
+    async def test_entity_platform_foreign_unloaded_entry_keeps_ownership(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_config_entry: MockConfigEntry,
+        mock_network_client: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """An unloaded entry keeps its tracker row when another entry sees the MAC."""
+        colliding_mac = "aa:bb:cc:dd:ee:44"
+        free_mac = "aa:bb:cc:dd:ee:45"
+
+        other_entry = MockConfigEntry(
+            version=1,
+            minor_version=0,
+            domain=DOMAIN,
+            entry_id="other_unloaded_entry",
+        )
+        other_entry.add_to_hass(hass)
+        other_reg = entity_registry.async_get_or_create(
+            "device_tracker",
+            DOMAIN,
+            f"{DOMAIN}_{colliding_mac}",
+            config_entry=other_entry,
+            suggested_object_id="other_phone",
+            original_name="Other Phone",
+        )
+
+        mock_config_entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry, options={CONF_TRACK_WIFI_CLIENTS: True}
+        )
+        mock_network_client.sites.get_all.return_value = [
+            {"id": "default", "name": "Default"}
+        ]
+        mock_network_client.clients.get_all.return_value = [
+            {
+                "id": "c_colliding",
+                "macAddress": colliding_mac,
+                "name": "Other Phone",
+                "type": "WIRELESS",
+                "connected": True,
+            },
+            {
+                "id": "c_free",
+                "macAddress": free_mac,
+                "name": "Free Phone",
+                "type": "WIRELESS",
+                "connected": True,
+            },
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+            await mock_config_entry.runtime_data.device_coordinator.async_refresh()
+            await hass.async_block_till_done()
+
+        kept = require_not_none(entity_registry.async_get(other_reg.entity_id))
+        assert kept.config_entry_id == other_entry.entry_id
+        assert kept.entity_id == other_reg.entity_id
+        assert kept.original_name == "Other Phone"
+
+        second_entries = er.async_entries_for_config_entry(
+            entity_registry, mock_config_entry.entry_id
+        )
+        assert not any(
+            reg.unique_id == f"{DOMAIN}_{colliding_mac}" for reg in second_entries
+        )
+
+        free_entity_id = require_not_none(
+            entity_registry.async_get_entity_id(
+                "device_tracker", DOMAIN, f"{DOMAIN}_{free_mac}"
+            )
+        )
+        free_state = require_not_none(hass.states.get(free_entity_id))
+        assert free_state.state == STATE_HOME
+        assert "does not generate unique IDs" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("mock_local_auth", "enable_custom_integrations")
+    async def test_entity_platform_two_loaded_entries_keep_tracker_owner(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_config_entry: MockConfigEntry,
+        mock_network_client: MagicMock,
+        mock_protect_client: MagicMock,
+        *,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Two loaded entries seeing the same MAC keep one owner without error logs."""
+        shared_mac = "aa:bb:cc:dd:ee:46"
+        second_only_mac = "aa:bb:cc:dd:ee:47"
+
+        def _client_for_site(site_id: str, clients: list[dict[str, Any]]) -> MagicMock:
+            client = MagicMock()
+            client.base_url = mock_network_client.base_url
+            for attr in (
+                "firewall",
+                "vouchers",
+                "reports",
+                "stats",
+                "wifi",
+                "close",
+            ):
+                setattr(client, attr, getattr(mock_network_client, attr))
+            client.sites = MagicMock()
+            client.sites.get_all = AsyncMock(
+                return_value=[{"id": site_id, "name": site_id}]
+            )
+            client.sites.get_legacy_all = AsyncMock(
+                return_value=[{"name": site_id, "desc": site_id}]
+            )
+            client.devices = MagicMock()
+            client.devices.get_all = AsyncMock(return_value=[])
+            client.devices.get_legacy_site_devices = AsyncMock(return_value=[])
+            client.clients = MagicMock()
+            client.clients.get_all = AsyncMock(return_value=clients)
+            return client
+
+        mock_protect_client.cameras.get_all_result.return_value = (
+            mock_protect_client.lights.get_all_result.return_value
+        )
+        mock_protect_client.cameras.get_all.return_value = []
+
+        client_one = _client_for_site(
+            "site_one",
+            [
+                {
+                    "id": "c_shared_one",
+                    "macAddress": shared_mac,
+                    "name": "Shared Phone",
+                    "type": "WIRELESS",
+                    "connected": True,
+                }
+            ],
+        )
+        client_two = _client_for_site(
+            "site_two",
+            [
+                {
+                    "id": "c_shared_two",
+                    "macAddress": shared_mac,
+                    "name": "Shared Phone",
+                    "type": "WIRELESS",
+                    "connected": True,
+                },
+                {
+                    "id": "c_second",
+                    "macAddress": second_only_mac,
+                    "name": "Second Phone",
+                    "type": "WIRELESS",
+                    "connected": True,
+                },
+            ],
+        )
+
+        mock_config_entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry, options={CONF_TRACK_WIFI_CLIENTS: True}
+        )
+
+        second_entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={**mock_config_entry.data, "host": "192.168.1.2"},
+            options={CONF_TRACK_WIFI_CLIENTS: True},
+            entry_id="second_loaded_entry",
+            unique_id="console_two",
+        )
+
+        with patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            side_effect=[client_one, client_two],
+        ):
+            assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+            shared_entity_id = require_not_none(
+                entity_registry.async_get_entity_id(
+                    "device_tracker", DOMAIN, f"{DOMAIN}_{shared_mac}"
+                )
+            )
+            shared_reg = require_not_none(entity_registry.async_get(shared_entity_id))
+            assert shared_reg.config_entry_id == mock_config_entry.entry_id
+
+            second_entry.add_to_hass(hass)
+            with caplog.at_level(logging.WARNING):
+                assert await hass.config_entries.async_setup(second_entry.entry_id)
+                await hass.async_block_till_done()
+                await second_entry.runtime_data.device_coordinator.async_refresh()
+                await hass.async_block_till_done()
+
+        kept = require_not_none(entity_registry.async_get(shared_entity_id))
+        assert kept.config_entry_id == mock_config_entry.entry_id
+        second_entity_id = require_not_none(
+            entity_registry.async_get_entity_id(
+                "device_tracker", DOMAIN, f"{DOMAIN}_{second_only_mac}"
+            )
+        )
+        second_reg = require_not_none(entity_registry.async_get(second_entity_id))
+        assert second_reg.config_entry_id == second_entry.entry_id
+        assert require_not_none(hass.states.get(second_entity_id)).state == STATE_HOME
+        assert "does not generate unique IDs" not in caplog.text

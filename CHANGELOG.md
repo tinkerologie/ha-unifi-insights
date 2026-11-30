@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep an existing client tracker row owned by its original config entry when another entry discovers the same client MAC, instead of moving ownership or logging duplicate unique ID errors. [#522](https://github.com/tinkerologie/ha-unifi-insights/issues/522)
 - Keep a client tracker when the same MAC is eligible on one site and has a disabled connection type on another. Before, setup removed the tracker. [#511](https://github.com/tinkerologie/ha-unifi-insights/issues/511)
 - Report `on` on UniFi Network firmware update entities when the controller flags a firmware update without providing a target version (previously the `<installed>+update` fallback was ignored by SemVer comparison, keeping entities `off`). [#533](https://github.com/tinkerologie/ha-unifi-insights/issues/533)
 

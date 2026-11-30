@@ -147,21 +147,25 @@ def _client_tracker_entries(
     ]
 
 
-def _tracker_row_macs(registry: er.EntityRegistry) -> set[str]:
+def _tracker_row_macs(registry: er.EntityRegistry, entry_id: str) -> set[str]:
     """
-    Return the MAC of every client tracker row of this platform, in any entry.
+    Return the MAC of every client tracker row owned by another config entry.
 
-    Checked only for MACs this entry has no row for, so a match belongs to
-    another config entry. Unique IDs are not scoped to a config entry: adding
-    a tracker for that MAC would move the other entry's row -- with its entity
-    ID, name and area -- to this one. Legacy bare-MAC rows keep the API's
-    spelling, so rows are matched by the MAC they identify. Built once per
-    setup, so the registry is walked once however many MACs are checked.
+    Unique IDs are not scoped to a config entry: adding a tracker for a MAC
+    already registered to another entry would either fail as a duplicate or
+    move the other entry's row -- with its entity ID, name and area -- to this
+    one. Legacy bare-MAC rows keep the API's spelling, so rows are matched by
+    the MAC they identify. Ownerless rows, own rows, and Mobility rows are
+    excluded; disabled and hidden foreign rows still block.
     """
     return {
         _mac_from_unique_id(reg_entry.unique_id)
         for reg_entry in registry.entities.values()
-        if reg_entry.domain == "device_tracker" and reg_entry.platform == DOMAIN
+        if reg_entry.domain == "device_tracker"
+        and reg_entry.platform == DOMAIN
+        and not reg_entry.unique_id.startswith(MOBILITY_DEVICE_PREFIX)
+        and reg_entry.config_entry_id is not None
+        and reg_entry.config_entry_id != entry_id
     }
 
 
@@ -398,12 +402,16 @@ async def async_setup_entry(
         and mac not in connected_macs
         and mac not in untracked_macs
     ]
-    owned_elsewhere = _tracker_row_macs(registry) if offline else set()
+    # A MAC owned elsewhere is logged once per setup, whether it is skipped
+    # here or by `async_add_clients` on every later coordinator update.
+    logged_foreign_skips: set[str] = set()
+    owned_elsewhere = _tracker_row_macs(registry, entry.entry_id) if offline else set()
     for mac in offline:
         if mac in owned_elsewhere:
             _LOGGER.debug(
                 "Not creating an offline tracker for %s: another entry owns it", mac
             )
+            logged_foreign_skips.add(mac)
             continue
         retained.append(
             UnifiClientTracker(
@@ -426,19 +434,36 @@ async def async_setup_entry(
             track_wired=track_wired,
             tracked_clients=tracked_clients,
         )
-        entities = [
-            UnifiClientTracker(
-                coordinator=coordinator,
-                mac=mac,
-                site_id=site_id,
-                track_types=track_types,
+        candidates = {
+            mac: site_id for mac, site_id in current.items() if mac not in tracked
+        }
+        if not candidates:
+            return
+        owned_elsewhere = _tracker_row_macs(registry, entry.entry_id)
+        entities: list[UnifiClientTracker] = []
+        submitted: list[str] = []
+        for mac, site_id in candidates.items():
+            if mac in owned_elsewhere:
+                if mac not in logged_foreign_skips:
+                    _LOGGER.debug(
+                        "Not creating a client tracker for %s: another entry owns it",
+                        mac,
+                    )
+                    logged_foreign_skips.add(mac)
+                continue
+            submitted.append(mac)
+            entities.append(
+                UnifiClientTracker(
+                    coordinator=coordinator,
+                    mac=mac,
+                    site_id=site_id,
+                    track_types=track_types,
+                )
             )
-            for mac, site_id in current.items()
-            if mac not in tracked
-        ]
-        tracked.update(current)
-        if entities:
-            async_add_entities(entities)
+        if not entities:
+            return
+        tracked.update(submitted)
+        async_add_entities(entities)
 
     # Initial setup
     async_add_clients()
