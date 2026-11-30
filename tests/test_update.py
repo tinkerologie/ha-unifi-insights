@@ -42,6 +42,8 @@ from tests.fixtures.facade_data import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from homeassistant.core import HomeAssistant
 
 
@@ -550,7 +552,7 @@ class TestHasUpdateAndRegisteredState:
     @staticmethod
     async def _register_entity(
         hass: HomeAssistant, coordinator: MagicMock
-    ) -> tuple[UnifiNetworkDeviceUpdate, object]:
+    ) -> tuple[UnifiNetworkDeviceUpdate, Callable[[], None]]:
         """Register the update entity on a real Home Assistant entity platform."""
         await async_setup_update(hass, {})
         entity = UnifiNetworkDeviceUpdate(
@@ -564,7 +566,7 @@ class TestHasUpdateAndRegisteredState:
         platform.config_entry = entry
         await platform.async_add_entities([entity])
         await hass.async_block_till_done()
-        listener = coordinator.async_add_listener.call_args[0][0]
+        listener: Callable[[], None] = coordinator.async_add_listener.call_args[0][0]
         return entity, listener
 
     def test_has_update_true_without_target_version(self) -> None:
