@@ -273,7 +273,7 @@ Use the UniFi app to install firmware.
 | _WAN name_ Connection                                        | Binary sensor  | Internet connection state of each WAN (DHCP, static or PPPoE)                          |
 | _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                       |
 | WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                           |
-| LED                                                          | Light          | Turn a Network device status LED on or off. The site default shows as unknown.         |
+| LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.       |
 | WiFi _network name_                                          | Switch         | Turn a Wi-Fi network on or off                                                         |
 | _Policy name_                                                | Switch         | Turn a user-defined firewall policy on or off                                          |
 | _Route name_                                                 | Switch         | Turn a policy-based route on or off                                                    |
@@ -313,6 +313,20 @@ The console can refuse requests for a few seconds while it applies a
 change. This occurred in testing after static route changes. The rule
 switches for that site stay unavailable until the next read, usually
 after 15 seconds.
+
+### Status LED
+
+The **LED** light sets the status LED of a Network device to on or off.
+The site default LED setting shows as unknown.
+
+The light also offers brightness when the device's classic record reports
+`led_override_color_brightness`. Testing found this on a U7 Pro XGS access
+point and on USM8P switches. Other devices keep the on/off light.
+
+- Brightness is shown only while the LED mode is on.
+- 0 % turns the LED off.
+- Turning on with a brightness also switches an LED that is off to on.
+  An LED that follows the site default keeps the site default.
 
 ### Access point radios
 

@@ -62,6 +62,7 @@ from custom_components.unifi_insights.coordinators.device import (
     MAX_STATS_REUSE_POLLS,
     OUTLET_WRITE_GUARD_SECONDS,
     OutletPayloadProvenance,
+    PendingLedKey,
     PendingLedWrite,
     PendingOutletWrite,
     UnifiInsightsDeviceCoordinator,
@@ -106,7 +107,7 @@ from tests.fixtures.coordinator_clients import (
     _create_mock_network_client,
     _create_mock_protect_client,
 )
-from tests.fixtures.http_fakes import FakeQueuedSession
+from tests.fixtures.http_fakes import FakeJsonResponse, FakeQueuedSession
 from tests.fixtures.library_responses import (
     SAMPLE_PDU_DEVICE,
     SAMPLE_PDU_LEGACY_DEVICE,
@@ -6021,9 +6022,16 @@ async def led_owners(seeded_owners: SeededOwners) -> SeededOwners:
     endpoint.get_all.return_value = [{**AP_DEVICE, "state": "ONLINE"}]
     endpoint.get.return_value = {}
     endpoint.get_legacy_site_devices.return_value = [
-        {"mac": AP_DEVICE["mac"], "_id": "legacy-ap", "led_override": "off"}
+        {
+            "mac": AP_DEVICE["mac"],
+            "_id": "legacy-ap",
+            "led_override": "off",
+            "led_override_color": "#0000ff",
+            "led_override_color_brightness": 25,
+        }
     ]
     endpoint.set_led_override.return_value = True
+    endpoint.set_led_brightness.return_value = True
     await seeded_owners.device.async_refresh()
     return seeded_owners
 
@@ -6058,7 +6066,7 @@ async def test_led_write_publishes_and_waits_for_poll_confirmation(
         endpoint.get_legacy_site_devices.return_value = []
         await owner.async_refresh()
         assert "led_override" not in owner.data["devices"][SITE_ID][AP_ID]
-        assert (SITE_ID, AP_ID) in owner._pending_led_writes
+        assert (SITE_ID, AP_ID, "led_override") in owner._pending_led_writes
 
         endpoint.get_legacy_site_devices.return_value = [legacy]
         await owner.async_refresh()
@@ -6158,7 +6166,7 @@ async def test_led_pending_write_survives_failure_and_drops_when_device_leaves(
     endpoint.get_all.side_effect = UniFiConnectionError("offline")
     await owner.async_refresh()
     assert owner.data is before
-    assert (SITE_ID, AP_ID) in owner._pending_led_writes
+    assert (SITE_ID, AP_ID, "led_override") in owner._pending_led_writes
 
     endpoint.get_all.side_effect = None
     endpoint.get_all.return_value = []
@@ -6236,11 +6244,14 @@ async def test_led_command_sdk_http_boundary(
 def test_led_holds_only_writes_for_the_current_site() -> None:
     """Keep multiple writes on their own site, even if another site shares an ID."""
     devices = {"ap1": {"led_override": "off"}, "ap2": {"led_override": "default"}}
-    own_writes = {
-        ("site-a", "ap1"): PendingLedWrite("on", 100.0),
-        ("site-a", "ap2"): PendingLedWrite("off", 100.0),
+    own_writes: dict[PendingLedKey, PendingLedWrite] = {
+        ("site-a", "ap1", "led_override"): PendingLedWrite("on", 100.0),
+        ("site-a", "ap2", "led_override"): PendingLedWrite("off", 100.0),
     }
-    pending = {**own_writes, ("site-b", "ap1"): PendingLedWrite("default", 100.0)}
+    pending = {
+        **own_writes,
+        ("site-b", "ap1", "led_override"): PendingLedWrite("default", 100.0),
+    }
 
     updated, kept = _hold_led_writes("site-a", devices, pending, 101.0)
 
@@ -6258,7 +6269,7 @@ async def test_led_pending_write_clears_when_all_sites_leave(
     """Forget pending writes when the selected site list is empty."""
     owner = led_owners.device
     await owner.async_set_led_override(SITE_ID, AP_ID, mode="on")
-    assert (SITE_ID, AP_ID) in owner._pending_led_writes
+    assert (SITE_ID, AP_ID, "led_override") in owner._pending_led_writes
 
     led_owners.config.data = {**led_owners.config.data, "sites": {}}
     await owner.async_refresh()
@@ -6266,7 +6277,7 @@ async def test_led_pending_write_clears_when_all_sites_leave(
     assert owner.data["devices"] == {}
     assert not owner._pending_led_writes
     root = owner.data
-    owner._publish_led_override(SITE_ID, AP_ID, "off")
+    owner._publish_led_field(SITE_ID, AP_ID, "led_override", "off")
     assert owner.data is root
 
 
@@ -6338,3 +6349,566 @@ async def test_led_write_identifier_comes_from_the_matching_legacy_record(
             await owner.async_set_led_override(SITE_ID, AP_ID, mode="on")
         assert error.value.translation_key == "command_failed"
         endpoint.set_led_override.assert_not_awaited()
+
+
+# --- Network device status LED brightness (#523) -----------------------------
+
+BRIGHTNESS = "led_override_color_brightness"
+
+
+def _led_legacy(led_owners: SeededOwners, **fields: Any) -> list[dict[str, Any]]:
+    """Return the seeded classic LED record with some fields replaced."""
+    seeded = led_owners.network_client.devices.get_legacy_site_devices.return_value[0]
+    return [{**seeded, **fields}]
+
+
+def _record_led_writes(endpoint: Any) -> list[tuple[str, Any]]:
+    """Record the order of the SDK LED writes; each one succeeds."""
+    calls: list[tuple[str, Any]] = []
+
+    async def brightness(_site: str, _device: str, value: int) -> bool:
+        calls.append((BRIGHTNESS, value))
+        return True
+
+    async def mode(_site: str, _device: str, value: str) -> bool:
+        calls.append(("led_override", value))
+        return True
+
+    endpoint.set_led_brightness.side_effect = brightness
+    endpoint.set_led_override.side_effect = mode
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("start_mode", "expected_mode", "expected_calls"),
+    [
+        ("off", "on", [(BRIGHTNESS, 40), ("led_override", "on")]),
+        ("on", "on", [(BRIGHTNESS, 40)]),
+        ("default", "default", [(BRIGHTNESS, 40)]),
+    ],
+)
+async def test_led_brightness_write_switches_on_only_an_off_led(
+    led_owners: SeededOwners,
+    start_mode: str,
+    expected_mode: str,
+    expected_calls: list[tuple[str, Any]],
+) -> None:
+    """Write the brightness first, then mode on only when the LED was off."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    endpoint.get_legacy_site_devices.return_value = _led_legacy(
+        led_owners, led_override=start_mode
+    )
+    await owner.async_refresh()
+    original = owner.data
+    calls = _record_led_writes(endpoint)
+
+    with patch.object(owner, "async_request_refresh") as refresh:
+        assert await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+    assert calls == expected_calls
+    endpoint.set_led_brightness.assert_awaited_once_with("default", "legacy-ap", 40)
+    refresh.assert_awaited_once()
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert record[BRIGHTNESS] == 40
+    assert record["led_override"] == expected_mode
+    assert "led_override_color" not in record
+    assert original["devices"][SITE_ID][AP_ID][BRIGHTNESS] == 25
+    assert original["devices"][SITE_ID][AP_ID]["led_override"] == start_mode
+    expected_keys = {(SITE_ID, AP_ID, BRIGHTNESS)}
+    if start_mode == "off":
+        expected_keys.add((SITE_ID, AP_ID, "led_override"))
+    assert set(owner._pending_led_writes) == expected_keys
+
+
+async def test_led_mode_write_keeps_the_brightness(led_owners: SeededOwners) -> None:
+    """A mode write publishes only the mode and holds no brightness."""
+    owner = led_owners.device
+    with patch.object(owner, "async_request_refresh"):
+        await owner.async_set_led_override(SITE_ID, AP_ID, mode="on")
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert (record["led_override"], record[BRIGHTNESS]) == ("on", 25)
+    led_owners.network_client.devices.set_led_brightness.assert_not_awaited()
+    assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, "led_override")}
+
+
+async def test_led_brightness_holds_over_stale_polls_until_confirmed_or_expired(
+    led_owners: SeededOwners,
+) -> None:
+    """Hold the written brightness; never add it to a poll that lacks the field."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    base = _led_legacy(led_owners, led_override="on")[0]
+    endpoint.get_legacy_site_devices.return_value = [base]
+    await owner.async_refresh()
+    key = (SITE_ID, AP_ID, BRIGHTNESS)
+
+    def brightness() -> object:
+        return owner.data["devices"][SITE_ID][AP_ID].get(BRIGHTNESS)
+
+    clock = MagicMock()
+    clock.monotonic.return_value = 100.0
+    with (
+        patch.object(device_coordinator_module, "time", clock),
+        patch.object(owner, "async_request_refresh"),
+    ):
+        await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+        await owner.async_refresh()
+        assert brightness() == 40
+
+        endpoint.get_legacy_site_devices.return_value = [
+            {name: value for name, value in base.items() if name != BRIGHTNESS}
+        ]
+        await owner.async_refresh()
+        assert brightness() is None
+        assert key in owner._pending_led_writes
+
+        endpoint.get_legacy_site_devices.return_value = [base]
+        clock.monotonic.return_value = 159.0
+        await owner.async_refresh()
+        assert brightness() == 40
+
+        clock.monotonic.return_value = 160.0
+        await owner.async_refresh()
+        assert brightness() == 25
+        assert not owner._pending_led_writes
+
+        await owner.async_set_led_brightness(SITE_ID, AP_ID, 60)
+        endpoint.get_legacy_site_devices.return_value = [{**base, BRIGHTNESS: 60}]
+        await owner.async_refresh()
+        assert brightness() == 60
+        assert not owner._pending_led_writes
+
+
+async def test_led_off_start_holds_mode_and_brightness_independently(
+    led_owners: SeededOwners,
+) -> None:
+    """Both intents of one device hold over a stale poll and confirm on their own."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    with patch.object(owner, "async_request_refresh"):
+        await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+    await owner.async_refresh()
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert (record["led_override"], record[BRIGHTNESS]) == ("on", 40)
+
+    endpoint.get_legacy_site_devices.return_value = _led_legacy(
+        led_owners, led_override="on"
+    )
+    await owner.async_refresh()
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert (record["led_override"], record[BRIGHTNESS]) == ("on", 40)
+    assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, BRIGHTNESS)}
+
+
+@pytest.mark.parametrize("mode_first", [True, False])
+async def test_led_mode_and_brightness_intents_expire_independently(
+    led_owners: SeededOwners, *, mode_first: bool
+) -> None:
+    """A later write of one field never renews or replaces the other field's intent."""
+    owner = led_owners.device
+    clock = MagicMock()
+    with (
+        patch.object(device_coordinator_module, "time", clock),
+        patch.object(owner, "async_request_refresh"),
+    ):
+        clock.monotonic.return_value = 100.0
+        if mode_first:
+            await owner.async_set_led_override(SITE_ID, AP_ID, mode="default")
+        else:
+            await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+        clock.monotonic.return_value = 130.0
+        if mode_first:
+            await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+        else:
+            await owner.async_set_led_override(SITE_ID, AP_ID, mode="default")
+
+        clock.monotonic.return_value = 159.0
+        await owner.async_refresh()
+        record = owner.data["devices"][SITE_ID][AP_ID]
+        assert (record["led_override"], record[BRIGHTNESS]) == ("default", 40)
+
+        clock.monotonic.return_value = 160.0
+        await owner.async_refresh()
+        record = owner.data["devices"][SITE_ID][AP_ID]
+        if mode_first:
+            assert (record["led_override"], record[BRIGHTNESS]) == ("off", 40)
+            assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, BRIGHTNESS)}
+        else:
+            assert (record["led_override"], record[BRIGHTNESS]) == ("default", 25)
+            assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, "led_override")}
+
+
+def test_led_hold_overlays_both_fields_of_one_device() -> None:
+    """The second overlay of a device builds on the first, so both fields hold."""
+    devices = {"ap1": {"led_override": "off", BRIGHTNESS: 25}}
+    pending: dict[PendingLedKey, PendingLedWrite] = {
+        ("site-a", "ap1", BRIGHTNESS): PendingLedWrite(40, 100.0),
+        ("site-a", "ap1", "led_override"): PendingLedWrite("on", 100.0),
+    }
+
+    updated, kept = _hold_led_writes("site-a", devices, pending, 101.0)
+
+    assert updated == {"ap1": {"led_override": "on", BRIGHTNESS: 40}}
+    assert kept == pending
+    assert devices == {"ap1": {"led_override": "off", BRIGHTNESS: 25}}
+
+
+@pytest.mark.parametrize(
+    ("record", "percent", "site_id", "translation_key"),
+    [
+        (None, 40, SITE_ID, "command_failed"),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "on"},
+            40,
+            SITE_ID,
+            "command_failed",
+        ),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "on", BRIGHTNESS: "25"},
+            40,
+            SITE_ID,
+            "command_failed",
+        ),
+        ({"led_override": "on", BRIGHTNESS: 25}, 40, SITE_ID, "command_failed"),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "blink", BRIGHTNESS: 25},
+            40,
+            SITE_ID,
+            "command_failed",
+        ),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "on", BRIGHTNESS: 25},
+            101,
+            SITE_ID,
+            "command_failed",
+        ),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "on", BRIGHTNESS: 25},
+            True,
+            SITE_ID,
+            "command_failed",
+        ),
+        (
+            {"led_device_id": "legacy-ap", "led_override": "on", BRIGHTNESS: 25},
+            40,
+            "missing",
+            "legacy_site_not_found",
+        ),
+    ],
+)
+async def test_led_brightness_write_requires_capability_and_valid_percent(
+    led_owners: SeededOwners,
+    record: dict[str, Any] | None,
+    percent: int,
+    site_id: str,
+    translation_key: str,
+) -> None:
+    """Fail before I/O, publication, intent or refresh."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    owner.data = {**owner.data, "devices": {SITE_ID: {AP_ID: record} if record else {}}}
+    before = owner.data
+    with (
+        patch.object(owner, "async_request_refresh") as refresh,
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await owner.async_set_led_brightness(site_id, AP_ID, percent)
+    assert error.value.translation_key == translation_key
+    endpoint.set_led_brightness.assert_not_awaited()
+    endpoint.set_led_override.assert_not_awaited()
+    refresh.assert_not_awaited()
+    assert owner.data is before
+    assert not owner._pending_led_writes
+
+
+@pytest.mark.parametrize("raises", [False, True])
+async def test_led_rejected_brightness_write_changes_nothing(
+    led_owners: SeededOwners, *, raises: bool
+) -> None:
+    """A rejected brightness write publishes nothing and writes no mode."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    endpoint.set_led_brightness.return_value = False
+    if raises:
+        endpoint.set_led_brightness.side_effect = UniFiConnectionError("offline")
+    before = owner.data
+    with (
+        patch.object(owner, "async_request_refresh") as refresh,
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+    assert error.value.translation_key == "command_failed"
+    endpoint.set_led_override.assert_not_awaited()
+    refresh.assert_not_awaited()
+    assert owner.data is before
+    assert not owner._pending_led_writes
+
+
+async def test_led_failed_mode_write_keeps_the_written_brightness(
+    led_owners: SeededOwners,
+) -> None:
+    """Keep the published brightness, request the refresh, then raise."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    endpoint.set_led_override.side_effect = UniFiConnectionError("offline")
+    with (
+        patch.object(owner, "async_request_refresh") as refresh,
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+    assert error.value.translation_key == "command_failed"
+    endpoint.set_led_override.assert_awaited_once_with("default", "legacy-ap", "on")
+    refresh.assert_awaited_once()
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert (record["led_override"], record[BRIGHTNESS]) == ("off", 40)
+    assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, BRIGHTNESS)}
+
+
+async def test_led_brightness_write_waits_for_inflight_refresh(
+    led_owners: SeededOwners,
+) -> None:
+    """A refresh that already owns the lock completes before the brightness write."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def read_devices(_site_id: str) -> list[dict[str, Any]]:
+        started.set()
+        await finish.wait()
+        return [{**AP_DEVICE, "state": "ONLINE"}]
+
+    endpoint.get_all.side_effect = read_devices
+    poll = asyncio.create_task(owner.async_refresh())
+    await started.wait()
+    write = asyncio.create_task(owner.async_set_led_brightness(SITE_ID, AP_ID, 40))
+    try:
+        await asyncio.sleep(0)
+        endpoint.set_led_brightness.assert_not_awaited()
+    finally:
+        finish.set()
+        await asyncio.gather(poll, write)
+    assert owner.data["devices"][SITE_ID][AP_ID][BRIGHTNESS] == 40
+
+
+@pytest.mark.parametrize(
+    ("connection_type", "url"),
+    [
+        (
+            ConnectionType.LOCAL,
+            "https://192.168.1.1/proxy/network/api/s/default/rest/device/legacy-ap",
+        ),
+        (
+            ConnectionType.REMOTE,
+            "https://api.ui.com/v1/connector/consoles/test-console/network/api/s/default/rest/device/legacy-ap",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("start_mode", "bodies"),
+    [
+        ("on", [{BRIGHTNESS: 40}]),
+        ("off", [{BRIGHTNESS: 40}, {"led_override": "on"}]),
+    ],
+)
+async def test_led_brightness_sdk_http_boundary(
+    led_owners: SeededOwners,
+    connection_type: ConnectionType,
+    url: str,
+    start_mode: str,
+    bodies: list[dict[str, Any]],
+) -> None:
+    """Send one-field PUTs in order: brightness, then mode on for an off LED."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    endpoint.get_legacy_site_devices.return_value = _led_legacy(
+        led_owners, led_override=start_mode
+    )
+    await owner.async_refresh()
+    session = FakeQueuedSession([{"meta": {"rc": "ok"}, "data": []}] * len(bodies))
+    local = connection_type is ConnectionType.LOCAL
+    async with UniFiNetworkClient(
+        auth=ApiKeyAuth(api_key="test-key"),
+        base_url="https://192.168.1.1" if local else None,
+        connection_type=connection_type,
+        console_id=None if local else "test-console",
+        session=session,  # type: ignore[arg-type]
+    ) as client:
+        with (
+            patch.object(owner, "network_client", client),
+            patch.object(owner, "async_request_refresh"),
+        ):
+            await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+    assert [
+        (request["method"], request["url"], request["json"])
+        for request in session.requests
+    ] == [("PUT", url, body) for body in bodies]
+
+
+async def test_led_brightness_sdk_http_boundary_stops_on_brightness_rejection(
+    led_owners: SeededOwners,
+) -> None:
+    """A rejected brightness PUT stops before the mode PUT and changes nothing."""
+    owner = led_owners.device
+    before = owner.data
+    assert before["devices"][SITE_ID][AP_ID]["led_override"] == "off"
+    session = FakeQueuedSession(
+        [
+            FakeJsonResponse(
+                {"meta": {"rc": "error", "msg": "api.err.Invalid"}, "data": []},
+                status=400,
+            )
+        ]
+    )
+    async with UniFiNetworkClient(
+        auth=ApiKeyAuth(api_key="test-key"),
+        base_url="https://192.168.1.1",
+        connection_type=ConnectionType.LOCAL,
+        session=session,  # type: ignore[arg-type]
+    ) as client:
+        with (
+            patch.object(owner, "network_client", client),
+            patch.object(owner, "async_request_refresh") as refresh,
+            pytest.raises(HomeAssistantError) as error,
+        ):
+            await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+    assert error.value.translation_key == "command_failed"
+    assert isinstance(error.value.__cause__, UniFiResponseError)
+    assert error.value.__cause__.status_code == 400
+    assert [
+        (request["method"], request["url"], request["json"])
+        for request in session.requests
+    ] == [
+        (
+            "PUT",
+            "https://192.168.1.1/proxy/network/api/s/default/rest/device/legacy-ap",
+            {BRIGHTNESS: 40},
+        )
+    ]
+    refresh.assert_not_awaited()
+    assert owner.data is before
+    assert not owner._pending_led_writes
+
+
+async def test_led_brightness_sdk_http_boundary_holds_brightness_on_mode_rejection(
+    led_owners: SeededOwners,
+) -> None:
+    """A rejected mode PUT holds the brightness only and does not publish 'on'."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    assert owner.data["devices"][SITE_ID][AP_ID]["led_override"] == "off"
+    session = FakeQueuedSession(
+        [
+            {"meta": {"rc": "ok"}, "data": []},
+            FakeJsonResponse(
+                {"meta": {"rc": "error", "msg": "api.err.Invalid"}, "data": []},
+                status=400,
+            ),
+        ]
+    )
+    async with UniFiNetworkClient(
+        auth=ApiKeyAuth(api_key="test-key"),
+        base_url="https://192.168.1.1",
+        connection_type=ConnectionType.LOCAL,
+        session=session,  # type: ignore[arg-type]
+    ) as client:
+        with (
+            patch.object(owner, "network_client", client),
+            patch.object(owner, "async_request_refresh") as refresh,
+            pytest.raises(HomeAssistantError) as error,
+        ):
+            await owner.async_set_led_brightness(SITE_ID, AP_ID, 40)
+
+    assert error.value.translation_key == "command_failed"
+    assert isinstance(error.value.__cause__, UniFiResponseError)
+    assert error.value.__cause__.status_code == 400
+    url = "https://192.168.1.1/proxy/network/api/s/default/rest/device/legacy-ap"
+    assert [
+        (request["method"], request["url"], request["json"])
+        for request in session.requests
+    ] == [("PUT", url, {BRIGHTNESS: 40}), ("PUT", url, {"led_override": "on"})]
+    refresh.assert_awaited_once()
+    record = owner.data["devices"][SITE_ID][AP_ID]
+    assert (record["led_override"], record[BRIGHTNESS]) == ("off", 40)
+    assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, BRIGHTNESS)}
+
+    endpoint.get_legacy_site_devices.return_value = _led_legacy(
+        led_owners, led_override="off", led_override_color_brightness=25
+    )
+    await owner.async_refresh()
+    refreshed = owner.data["devices"][SITE_ID][AP_ID]
+    assert (refreshed["led_override"], refreshed[BRIGHTNESS]) == ("off", 40)
+    assert set(owner._pending_led_writes) == {(SITE_ID, AP_ID, BRIGHTNESS)}
+
+
+async def test_led_brightness_holds_lock_across_mode_write(
+    led_owners: SeededOwners,
+) -> None:
+    """A competing mode write waits until both brightness and mode PUTs finish."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    mode_started, mode_release = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+
+    async def set_mode(_site_name: str, _device_id: str, mode: str) -> bool:
+        calls.append(mode)
+        if mode == "on":
+            mode_started.set()
+            await mode_release.wait()
+        return True
+
+    endpoint.set_led_override.side_effect = set_mode
+    first = asyncio.create_task(owner.async_set_led_brightness(SITE_ID, AP_ID, 40))
+    await mode_started.wait()
+    competing = asyncio.create_task(
+        owner.async_set_led_override(SITE_ID, AP_ID, mode="off")
+    )
+    try:
+        await asyncio.sleep(0)
+        assert calls == ["on"]
+    finally:
+        mode_release.set()
+        await asyncio.gather(first, competing)
+    assert calls == ["on", "off"]
+    assert owner.data["devices"][SITE_ID][AP_ID]["led_override"] == "off"
+
+
+async def test_led_brightness_survives_the_sdk_classic_device_read() -> None:
+    """The SDK returns the classic record with the brightness field unchanged."""
+    record = {"_id": "legacy-ap", "mac": AP_DEVICE["mac"], BRIGHTNESS: 25}
+    session = FakeQueuedSession([{"meta": {"rc": "ok"}, "data": [record]}])
+    async with UniFiNetworkClient(
+        auth=ApiKeyAuth(api_key="test-key"),
+        base_url="https://192.168.1.1",
+        connection_type=ConnectionType.LOCAL,
+        session=session,  # type: ignore[arg-type]
+    ) as client:
+        devices = await client.devices.get_legacy_site_devices("default")
+    assert devices[0][BRIGHTNESS] == 25
+
+
+async def test_led_brightness_comes_only_from_the_matching_classic_record(
+    led_owners: SeededOwners,
+) -> None:
+    """A v1 value or another device's classic value never reaches the snapshot."""
+    owner = led_owners.device
+    endpoint = led_owners.network_client.devices
+    endpoint.get_all.return_value = [
+        Device.model_validate({**AP_DEVICE, "state": "ONLINE", BRIGHTNESS: 80})
+    ]
+    endpoint.get_legacy_site_devices.return_value = [
+        {"mac": AP_DEVICE["mac"], "_id": "legacy-ap", "led_override": "on"},
+        {"mac": "00:00:00:00:00:03", "_id": "other-ap", BRIGHTNESS: 90},
+    ]
+    await owner.async_refresh()
+    assert BRIGHTNESS not in owner.data["devices"][SITE_ID][AP_ID]
+
+    endpoint.get_legacy_site_devices.return_value = [
+        {"mac": "00:00:00:00:00:03", "_id": "other-ap", BRIGHTNESS: 90}
+    ]
+    await owner.async_refresh()
+    assert BRIGHTNESS not in owner.data["devices"][SITE_ID][AP_ID]

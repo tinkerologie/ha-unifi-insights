@@ -10,6 +10,7 @@ is left on it.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -30,6 +31,7 @@ from custom_components.unifi_insights.device_tracker import (
     UnifiClientTracker,
     _client_should_be_tracked,
     _partition_connected_clients,
+    _tracker_row_macs,
     async_setup_entry,
 )
 from tests.fixtures.assertions import require_not_none
@@ -595,6 +597,53 @@ async def test_offline_tracker_skips_a_mac_another_entry_owns(
     assert [tracker.mac_address for tracker in _added(add_entities)] == [LAPTOP]
     reg_entry = require_not_none(er.async_get(hass).async_get(other_entity_id))
     assert reg_entry.config_entry_id == other.entry_id
+
+
+def test_own_tracker_rows_do_not_count_as_owned_elsewhere(
+    hass: HomeAssistant,
+) -> None:
+    """Only another entry's rows block a MAC; this entry's own rows never do."""
+    other = _entry(hass, _coordinator(), {}, entry_id="other_entry")
+    entry = _entry(hass, _coordinator(), {})
+    _register(hass, other, PHONE)
+    # A row of this entry that appears after setup (for example re-created by a
+    # reload of the platform) must not stop this entry from tracking its client.
+    _register(hass, entry, LAPTOP)
+
+    assert _tracker_row_macs(er.async_get(hass), entry.entry_id) == {PHONE}
+
+
+async def test_mac_owned_elsewhere_is_logged_once_offline_then_connected(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A foreign-owned MAC skipped offline is not logged again once connected."""
+    other = _entry(hass, _coordinator(), {}, entry_id="other_entry")
+    _register(hass, other, PHONE)
+    coordinator = _coordinator()
+    entry = _entry(
+        hass,
+        coordinator,
+        {CONF_TRACK_WIFI_CLIENTS: True, CONF_TRACKED_CLIENTS: [PHONE]},
+    )
+    add_entities = MagicMock()
+
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.unifi_insights.device_tracker"
+    ):
+        await async_setup_entry(hass, entry, add_entities)
+        # PHONE connects before any reload; the listener skips it again.
+        coordinator.data = _coordinator(_client(PHONE)).data
+        listener = coordinator.async_add_listener.call_args.args[0]
+        listener()
+
+    assert _added(add_entities) == []
+    skip_logs = [
+        record
+        for record in caplog.records
+        if PHONE in record.getMessage()
+        and "another entry owns it" in record.getMessage()
+    ]
+    assert len(skip_logs) == 1
 
 
 @pytest.mark.parametrize(

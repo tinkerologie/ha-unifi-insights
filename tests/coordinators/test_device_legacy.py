@@ -606,3 +606,60 @@ def test_legacy_primary_keeps_led_capability() -> None:
     assert device["_id"] == "legacy-ap"
     assert device["led_device_id"] == "legacy-ap"
     assert device["led_override"] == "on"
+
+
+@pytest.mark.parametrize(
+    ("brightness", "expected"),
+    [
+        (25, 25),
+        (0, 0),
+        (100, 100),
+        (40.0, 40),
+        (None, None),
+        (101, None),
+        (-1, None),
+        (True, None),
+        ("25", None),
+        (12.5, None),
+        (float("nan"), None),
+    ],
+)
+@pytest.mark.parametrize("legacy_primary", [False, True])
+def test_merge_legacy_led_brightness(
+    brightness: object, expected: int | None, *, legacy_primary: bool
+) -> None:
+    """Copy only a valid classic brightness; never the colour or a v1 value."""
+    legacy: dict[str, Any] = {
+        "mac": "00:11:22:33:44:55",
+        "_id": "legacy-ap",
+        "led_override": "on",
+        "led_override_color": "#0000ff",
+    }
+    if brightness is not None:
+        legacy["led_override_color_brightness"] = brightness
+    before = dict(legacy)
+    if legacy_primary:
+        device = UnifiInsightsDeviceCoordinator._legacy_device_to_v1_dict(legacy)
+    else:
+        device = {"id": "v1-device", "led_override_color_brightness": 80}
+        UnifiInsightsDeviceCoordinator._merge_legacy_led_data(device, legacy)
+        assert "led_override_color" not in device
+    if expected is None:
+        assert "led_override_color_brightness" not in device
+    else:
+        assert device["led_override_color_brightness"] == expected
+    assert device["led_override"] == "on"
+    # The input is not mutated (identity, because NaN never equals itself).
+    assert legacy.keys() == before.keys()
+    assert all(legacy[name] is before[name] for name in before)
+
+
+def test_merge_legacy_led_brightness_without_a_classic_record() -> None:
+    """An unmatched device loses every LED field, brightness included."""
+    device: dict[str, Any] = {
+        "id": "v1-device",
+        "led_override": "on",
+        "led_override_color_brightness": 80,
+    }
+    UnifiInsightsDeviceCoordinator._merge_legacy_led_data(device, None)
+    assert device == {"id": "v1-device"}

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from homeassistant.components.light import ATTR_BRIGHTNESS, ColorMode
+from homeassistant.components.light import ATTR_BRIGHTNESS, DATA_COMPONENT, ColorMode
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
@@ -31,6 +31,7 @@ from custom_components.unifi_insights.const import (
 )
 from custom_components.unifi_insights.light import (
     PARALLEL_UPDATES,
+    UnifiNetworkLedLight,
     UnifiProtectLight,
     async_setup_entry,
 )
@@ -798,4 +799,184 @@ async def test_network_led_state_and_actions_without_protect(
     network.devices.get_all.side_effect = None
     await owner.async_refresh()
     assert state() == "off"
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+# --- Network status LED brightness (#523) -------------------------------------
+
+LED_BRIGHTNESS = "led_override_color_brightness"
+
+
+async def _setup_network_led(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    **led_fields: Any,
+) -> tuple[Any, Any, str]:
+    """Set up a Network-only entry whose PDU reports the given classic LED fields."""
+    network = autospec_client(UniFiNetworkClient)
+    seed_network_client(network)
+    network.devices.get_legacy_site_devices.return_value = [
+        {**copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE), **led_fields}
+    ]
+    network.devices.set_led_override.return_value = True
+    network.devices.set_led_brightness.return_value = True
+    protect = autospec_client(UniFiProtectClient)
+    protect.nvr.get.side_effect = UniFiNotFoundError("No Protect application")
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient", return_value=network
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient", return_value=protect
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+    entry: UnifiInsightsConfigEntry = mock_config_entry
+    entity_id = require_not_none(
+        entity_registry.async_get_entity_id("light", DOMAIN, f"{SITE_ID}_{PDU_ID}_led")
+    )
+    return network, entry.runtime_data.coordinator.device_coordinator, entity_id
+
+
+def _set_legacy_led(network: Any, **led_fields: Any) -> None:
+    """Serve the PDU's classic record with the given LED fields on the next poll."""
+    record = {**copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE), **led_fields}
+    network.devices.get_legacy_site_devices.return_value = [record]
+
+
+@pytest.mark.parametrize(
+    ("mode", "state", "brightness"),
+    [("on", "on", 64), ("off", "off", None), ("default", "unknown", None)],
+)
+async def test_network_led_brightness_follows_the_classic_record(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    *,
+    mode: str,
+    state: str,
+    brightness: int | None,
+    enable_custom_integrations: None,
+) -> None:
+    """Offer brightness while the field is reported; show it only in mode on."""
+    network, owner, entity_id = await _setup_network_led(
+        hass,
+        mock_config_entry,
+        entity_registry,
+        led_override=mode,
+        **{LED_BRIGHTNESS: 25},
+    )
+    current = require_not_none(hass.states.get(entity_id))
+    assert current.state == state
+    assert current.attributes["supported_color_modes"] == [ColorMode.BRIGHTNESS]
+    assert "brightness" in current.attributes
+    assert current.attributes["brightness"] == brightness
+
+    _set_legacy_led(network, led_override=mode)
+    await owner.async_refresh()
+    current = require_not_none(hass.states.get(entity_id))
+    assert current.state == state
+    assert current.attributes["supported_color_modes"] == [ColorMode.ONOFF]
+    assert "brightness" not in current.attributes
+
+    _set_legacy_led(network, led_override=mode, **{LED_BRIGHTNESS: 100})
+    await owner.async_refresh()
+    current = require_not_none(hass.states.get(entity_id))
+    assert current.attributes["supported_color_modes"] == [ColorMode.BRIGHTNESS]
+    assert current.attributes["brightness"] == (255 if mode == "on" else None)
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("start_mode", "brightness_pct", "brightness_write", "mode_write", "state"),
+    [
+        ("on", 1, 1, None, "on"),
+        ("on", 100, 100, None, "on"),
+        ("default", 40, 40, None, "unknown"),
+        ("off", 40, 40, "on", "on"),
+        ("on", 0, None, "off", "off"),
+        ("off", None, None, "on", "on"),
+    ],
+)
+async def test_network_led_brightness_actions(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    *,
+    start_mode: str,
+    brightness_pct: int | None,
+    brightness_write: int | None,
+    mode_write: str | None,
+    state: str,
+    enable_custom_integrations: None,
+) -> None:
+    """Route turn-on by brightness; 0 % turns off; an off LED is switched on."""
+    network, _owner, entity_id = await _setup_network_led(
+        hass,
+        mock_config_entry,
+        entity_registry,
+        led_override=start_mode,
+        **{LED_BRIGHTNESS: 25},
+    )
+    legacy_id = SAMPLE_PDU_LEGACY_DEVICE["_id"]
+    data: dict[str, Any] = {"entity_id": entity_id}
+    if brightness_pct is not None:
+        data["brightness_pct"] = brightness_pct
+    on_spy = patch.object(
+        UnifiNetworkLedLight,
+        "async_turn_on",
+        autospec=True,
+        side_effect=UnifiNetworkLedLight.async_turn_on,
+    )
+    off_spy = patch.object(
+        UnifiNetworkLedLight,
+        "async_turn_off",
+        autospec=True,
+        side_effect=UnifiNetworkLedLight.async_turn_off,
+    )
+    with on_spy as turn_on, off_spy as turn_off:
+        await hass.services.async_call("light", "turn_on", data, blocking=True)
+    assert turn_on.await_count == (0 if brightness_pct == 0 else 1)
+    assert turn_off.await_count == (1 if brightness_pct == 0 else 0)
+
+    if brightness_write is None:
+        network.devices.set_led_brightness.assert_not_awaited()
+    else:
+        network.devices.set_led_brightness.assert_awaited_once_with(
+            "default", legacy_id, brightness_write
+        )
+    if mode_write is None:
+        network.devices.set_led_override.assert_not_awaited()
+    else:
+        network.devices.set_led_override.assert_awaited_once_with(
+            "default", legacy_id, mode_write
+        )
+    current = require_not_none(hass.states.get(entity_id))
+    assert current.state == state
+    if brightness_write is not None and state == "on":
+        assert current.attributes["brightness"] == round(brightness_write * 255 / 100)
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_network_led_turn_on_without_capability_writes_only_the_mode(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """A brightness reaching an on/off LED falls back to the mode write."""
+    network, _owner, entity_id = await _setup_network_led(
+        hass, mock_config_entry, entity_registry, led_override="off"
+    )
+    light = require_not_none(hass.data[DATA_COMPONENT].get_entity(entity_id))
+    await light.async_turn_on(**{ATTR_BRIGHTNESS: 128})
+    network.devices.set_led_brightness.assert_not_awaited()
+    network.devices.set_led_override.assert_awaited_once_with(
+        "default", SAMPLE_PDU_LEGACY_DEVICE["_id"], "on"
+    )
+    assert require_not_none(hass.states.get(entity_id)).state == "on"
     assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
