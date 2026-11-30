@@ -54,10 +54,12 @@ from custom_components.unifi_insights.data_transforms import (
     device_serviceable,
     first_not_none,
     get_field,
+    ha_brightness_to_network_led,
     is_volatile_storage_mount,
     is_voucher_active,
     latest_voucher_qr_payload,
     led_level_to_percent,
+    network_led_brightness_to_ha,
     network_radio_details,
     network_radio_stats,
     normalize_innerspace_snapshot,
@@ -83,6 +85,7 @@ from custom_components.unifi_insights.data_transforms import (
     tx_power_mode_slug,
     uplink_rate_bps,
     valid_led_level,
+    valid_network_led_brightness,
     voucher_request_kwargs,
     voucher_site_ids,
     voucher_to_record,
@@ -604,6 +607,62 @@ def test_led_level_to_percent_invalid(level: Any) -> None:
     """Test anything that is not a valid level maps to None."""
     assert led_level_to_percent(level) is None
     assert valid_led_level(level) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(0, 0), (1, 1), (25, 25), (100, 100), (40.0, 40), (0.0, 0)],
+)
+def test_valid_network_led_brightness(value: Any, expected: int) -> None:
+    """Whole numbers from 0 to 100 are a Network LED brightness percentage."""
+    assert valid_network_led_brightness(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        -1,
+        101,
+        None,
+        "25",
+        True,
+        False,
+        12.5,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        [25],
+    ],
+)
+def test_valid_network_led_brightness_rejects(value: Any) -> None:
+    """Booleans, strings, fractions, non-finite and out-of-range values are invalid."""
+    assert valid_network_led_brightness(value) is None
+    assert network_led_brightness_to_ha(value) is None
+
+
+@pytest.mark.parametrize(
+    ("percent", "expected"), [(0, 0), (1, 3), (25, 64), (50, 128), (100, 255)]
+)
+def test_network_led_brightness_to_ha(percent: int, expected: int) -> None:
+    """A percentage maps to Home Assistant's 0-255 scale."""
+    assert network_led_brightness_to_ha(percent) == expected
+
+
+@pytest.mark.parametrize(
+    ("brightness", "expected"),
+    [(1, 1), (2, 1), (3, 1), (128, 50), (254, 100), (255, 100), (300, 100)],
+)
+def test_ha_brightness_to_network_led(brightness: int, expected: int) -> None:
+    """Home Assistant brightness maps to 1-100 %, so it never writes 0 %."""
+    assert ha_brightness_to_network_led(brightness) == expected
+
+
+def test_network_led_brightness_round_trip_is_stable() -> None:
+    """A percentage read into Home Assistant writes back the same percentage."""
+    for percent in range(1, 101):
+        brightness = network_led_brightness_to_ha(percent)
+        assert brightness is not None
+        assert ha_brightness_to_network_led(brightness) == percent
 
 
 def test_percent_round_trip_is_stable() -> None:
