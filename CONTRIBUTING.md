@@ -63,17 +63,7 @@ Use this workflow for all contributions.
 
 GitHub disables blank issues. Maintainers close pull requests without an issue.
 
-### 2. CodeRabbit AI Plan Generation
-
-1. Request a plan with the `bug` or `enhancement` label.
-2. If necessary, write `@coderabbitai plan` on the issue.
-3. Review the Coding Plan.
-4. Confirm the plan before you start implementation.
-
-The plan gives the affected files, design choices, implementation steps,
-agent prompts, and acceptance criteria.
-
-### 3. Create a Dedicated Branch
+### 2. Create a Dedicated Branch
 
 - Create the branch from `main`.
   - Features: `git checkout -b feat/<issue-number>-<short-description>`
@@ -81,14 +71,14 @@ agent prompts, and acceptance criteria.
   - Documentation: `git checkout -b docs/<issue-number>-<short-description>`
 - Make commits on the issue branch.
 
-### 4. Implementation and Local Validation
+### 3. Implementation and Local Validation
 
 1. Implement the approved plan.
 2. Record the change and its reason in `CHANGELOG.md` under `## [Unreleased]`.
 3. Run the required tests, coverage checks, lint checks, type checks, and format checks.
 4. Correct errors and warnings before submission.
 
-### 5. Follow the Pull Request Template
+### 4. Follow the Pull Request Template
 
 1. Use `.github/pull_request_template.md` for the pull request.
 2. Describe the changes.
@@ -100,12 +90,12 @@ Use `Fixes #<issue>` or `Closes #<issue>` for complete work. Use
 `Part of #<number>` for partial work. `Addresses #<issue>` does not close an
 issue.
 
-### 6. Open PR as DRAFT First
+### 5. Open PR as DRAFT First
 
 1. Open a draft with `gh pr create --draft` or **Create draft pull request** in GitHub.
 2. Make sure that the checks pass on the draft.
 
-### 7. Mark Ready for Review
+### 6. Mark Ready for Review
 
 1. Rebase on `main`.
 2. After local checks and draft CI pass, mark the pull request **Ready for Review**.
@@ -113,12 +103,11 @@ issue.
 Maintainers can close a pull request or return it to draft if verification
 fails or the template is incomplete.
 
-### 8. Automated Quality Gates and Merge Criteria
+### 7. Automated Quality Gates and Merge Criteria
 
-1. Resolve the CodeRabbit review comments.
-2. Resolve blocking GitHub Copilot feedback.
-3. Make sure that Codecov meets the coverage target with zero errors and warnings.
-4. Make sure that the branch ruleset checks pass.
+1. Resolve blocking GitHub Copilot feedback.
+2. Make sure that Codecov meets the coverage target with zero errors and warnings.
+3. Make sure that the branch ruleset checks pass.
 
 ---
 
@@ -195,7 +184,6 @@ These rules apply to all contributors. See the organization rules in
 1. **Open the issue first.** Use the bug or enhancement form.
    Keep the `[Bug]:` or `[Enhancement]:` prefix and the space after it.
    Automation applies the `bug` or `enhancement` label when it identifies the issue type.
-   CodeRabbit posts the Coding Plan. Implement that plan.
    The labeler skips `question`, `duplicate`, `invalid`, `wontfix`, and `no-type`.
    It does not restore a type label that a maintainer removed.
 2. **Link the issue.** Use `Closes #<number>`, `Fixes`, or `Resolves` for complete work.

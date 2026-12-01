@@ -5,7 +5,7 @@ Use the `gh` CLI with `--repo` set explicitly to this repository.
 
 ## Repository workflow
 
-Follow `AGENTS.md` for issue forms, CodeRabbit plans, branches, validation,
+Follow `AGENTS.md` for issue forms, branches, validation,
 and pull requests. This configuration supplements that workflow.
 
 Create bugs using `.github/ISSUE_TEMPLATE/01-bug-report.yml` and enhancements
