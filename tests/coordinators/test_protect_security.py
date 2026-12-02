@@ -127,6 +127,13 @@ class TestProtectSecurityDeviceFamilies:
         assert stored["state"] == "CONNECTED"
         if collection == "fobs":
             assert stored["keypadSettings"]["beepVolume"] == 60
+            # Protect 7.4.112 indicator settings survive the alias-keyed dump.
+            assert stored["keypadSettings"]["armIndicatorEnabled"] is True
+            assert stored["keypadSettings"]["armIndicatorInterval"] == 5
+            assert stored["keypadSettings"]["armIndicatorBrightness"] == 40
+            assert stored["keypadSettings"]["nightIndicatorEnabled"] is False
+            assert stored["keypadSettings"]["nightIndicatorInterval"] == 60
+            assert stored["keypadSettings"]["nightIndicatorBrightness"] == 1
         elif collection == "sirens":
             assert stored["sirenStatus"]["isActive"] is False
             assert stored["volume"] == 50
@@ -560,7 +567,7 @@ class TestProtectSecurityDeviceFamilies:
         )
 
         keypad = coordinator.data["fobs"]["fob_1"]["keypadSettings"]
-        assert keypad == {"beepEnabled": True, "beepVolume": 20}
+        assert keypad == {**SAMPLE_KEYPAD_FOB["keypadSettings"], "beepVolume": 20}
 
     def test_siren_frame_deep_merges_siren_status(
         self, coordinator: UnifiInsightsProtectCoordinator
