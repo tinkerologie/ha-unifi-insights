@@ -583,6 +583,7 @@ class TestFobKeypadIndicatorSensors:
 
         assert entity.native_value == expected
         assert entity.native_unit_of_measurement == UnitOfTime.SECONDS
+        assert entity.device_class == SensorDeviceClass.DURATION
         assert entity.entity_registry_enabled_default is False
         assert entity.entity_category == EntityCategory.DIAGNOSTIC
 

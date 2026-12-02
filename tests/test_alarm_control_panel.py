@@ -1519,11 +1519,12 @@ def test_external_arm_profile_attributes_and_pin_exclusion() -> None:
     [
         {},
         {"arms_without_pin": None, "skips_pin_lockout": None},
+        {"arms_without_pin": "false", "skips_pin_lockout": 1},
     ],
-    ids=["before-7.4.112", "null"],
+    ids=["before-7.4.112", "null", "not-bool"],
 )
 def test_external_arm_profile_pin_flags_absent(profile_flags: dict[str, Any]) -> None:
-    """PIN behaviour flags are left out when Protect does not report them."""
+    """PIN behaviour flags are left out when absent, null or not a bool."""
     coord = MagicMock()
     coord.data = {
         "protect": {

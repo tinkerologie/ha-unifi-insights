@@ -127,6 +127,13 @@ class TestProtectSecurityDeviceFamilies:
         assert stored["state"] == "CONNECTED"
         if collection == "fobs":
             assert stored["keypadSettings"]["beepVolume"] == 60
+            # Protect 7.4.112 indicator settings survive the alias-keyed dump.
+            assert stored["keypadSettings"]["armIndicatorEnabled"] is True
+            assert stored["keypadSettings"]["armIndicatorInterval"] == 5
+            assert stored["keypadSettings"]["armIndicatorBrightness"] == 40
+            assert stored["keypadSettings"]["nightIndicatorEnabled"] is False
+            assert stored["keypadSettings"]["nightIndicatorInterval"] == 60
+            assert stored["keypadSettings"]["nightIndicatorBrightness"] == 1
         elif collection == "sirens":
             assert stored["sirenStatus"]["isActive"] is False
             assert stored["volume"] == 50
