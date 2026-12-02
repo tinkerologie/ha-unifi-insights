@@ -3,6 +3,8 @@
 Monitor and control UniFi devices from Home Assistant. UniFi Insights adds
 entities, actions, and six dashboard cards.
 
+<!-- ha-marketplace:exclude-start -->
+
 <!-- BADGES:START -->
 
 [![Marketplace and HACS](https://img.shields.io/badge/Marketplace%20%7C%20HACS-Default-orange.svg)](https://www.hacs.xyz/docs/marketplace/)
@@ -19,6 +21,8 @@ entities, actions, and six dashboard cards.
 - **Products** · [Overview](#overview) · [Supported UniFi products](#supported-unifi-products)
 - **Home Assistant** · [Automation blueprints](#automation-blueprints) · [Dashboard cards](#dashboard-cards)
 - **Help** · [Troubleshooting](#troubleshooting) · [Contributing](#contributing) · [License](#license)
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Overview
 
@@ -66,6 +70,8 @@ The integration also works if the console runs only Network, Protect, or InnerSp
   Sensor mounting orientation, anti-flicker video mode, and external alarm manager
   panel gating require Protect 7.4.96 or later.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Installation
 
 ### Marketplace (Home Assistant 2026.11 and newer, recommended)
@@ -110,6 +116,8 @@ sha256sum -c SHA256SUMS
 ```
 
 On macOS, use `shasum -a 256 -c SHA256SUMS` for the checksum check.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
@@ -1426,12 +1434,16 @@ within one report. The report keeps device, site, and camera names.
 The Mobility section gives counts, for example router counts by state and
 model. It omits workspace names, router names, addresses, and locations.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Contributing
 
 Read the [contributor guide](CONTRIBUTING.md). Open an issue before you submit a change.
 
 The [domain glossary](GLOSSARY.md) and [architecture decisions](docs/development/DECISIONS.md)
 give the project terms and describe the design of the integration.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## License
 
