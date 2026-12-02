@@ -560,7 +560,7 @@ class TestProtectSecurityDeviceFamilies:
         )
 
         keypad = coordinator.data["fobs"]["fob_1"]["keypadSettings"]
-        assert keypad == {"beepEnabled": True, "beepVolume": 20}
+        assert keypad == {**SAMPLE_KEYPAD_FOB["keypadSettings"], "beepVolume": 20}
 
     def test_siren_frame_deep_merges_siren_status(
         self, coordinator: UnifiInsightsProtectCoordinator

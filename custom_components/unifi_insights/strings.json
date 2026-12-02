@@ -769,6 +769,18 @@
       "fob_keypad_beep_volume": {
         "name": "Keypad Beep Volume"
       },
+      "fob_keypad_arm_indicator_interval": {
+        "name": "Keypad Arm Indicator Interval"
+      },
+      "fob_keypad_arm_indicator_brightness": {
+        "name": "Keypad Arm Indicator Brightness"
+      },
+      "fob_keypad_night_indicator_interval": {
+        "name": "Keypad Night Indicator Interval"
+      },
+      "fob_keypad_night_indicator_brightness": {
+        "name": "Keypad Night Indicator Brightness"
+      },
       "fob_arm_control": {
         "name": "Arm Control",
         "state": {
@@ -856,6 +868,12 @@
       },
       "fob_keypad_beep": {
         "name": "Keypad Beep"
+      },
+      "fob_keypad_arm_indicator": {
+        "name": "Keypad Arm Indicator"
+      },
+      "fob_keypad_night_indicator": {
+        "name": "Keypad Night Indicator"
       },
       "camera_microphone": {
         "name": "Microphone"

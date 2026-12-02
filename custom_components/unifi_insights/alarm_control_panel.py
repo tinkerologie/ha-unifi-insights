@@ -321,6 +321,12 @@ class UnifiProtectExternalArmProfileAlarmControlPanel(
             return None
         attrs = {
             "has_pin": get_field(profile, "hasPin", "has_pin"),
+            "arms_without_pin": get_field(
+                profile, "armsWithoutPin", "arms_without_pin"
+            ),
+            "skips_pin_lockout": get_field(
+                profile, "skipsPinLockout", "skips_pin_lockout"
+            ),
             "alarm_ids": get_field(profile, "alarmIds", "alarm_ids"),
             "state_set_at": get_field(profile, "stateSetAt", "state_set_at"),
             "state_promotion_due_at": get_field(

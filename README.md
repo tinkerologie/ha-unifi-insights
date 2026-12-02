@@ -587,12 +587,15 @@ It records a warning. The guest network uses the time and limits from UniFi.
   `featureFlags.useExternalAlarmManager` (Protect 7.4.96+), the local NVR alarm
   panel is hidden or made unavailable, and individual `alarm_control_panel`
   entities are created for each external arm profile (supporting arm away and
-  disarm; profile CRUD and PIN management stay in UniFi OS).
+  disarm; profile CRUD and PIN management stay in UniFi OS). On Protect
+  7.4.112 and later, each profile panel also shows the `arms_without_pin` and
+  `skips_pin_lockout` attributes.
 - **Speakers.** Protect speakers provide a **Stop siren** button to stop an
   active siren (Protect 7.4.96+).
 - **Security devices.** The integration shows alarm hub tamper, Thread
   network status, and keypad fob settings. Thread and keypad fob data
-  need Protect 7.3.70 or later. These entities are read-only.
+  need Protect 7.3.70 or later. The keypad Arm and Night key indicator
+  settings need Protect 7.4.112 or later. These entities are read-only.
 - **Live views.** Actions create a live view or select one on a viewer.
 
 ### Protect entities
@@ -620,6 +623,7 @@ It records a warning. The guest network uses the time and limits from UniFi.
 | Thread Network                                                                                                       | Binary sensor         | On when a gateway's Thread network reports a problem                                                        |
 | Thread Role, Thread Joined Devices                                                                                   | Sensor                | Thread gateways, diagnostic                                                                                 |
 | Keypad Beep, Keypad Beep Volume, Arm Control                                                                         | Binary sensor, sensor | Keypad fobs, diagnostic, disabled by default                                                                |
+| Keypad Arm Indicator, Keypad Night Indicator, and their Interval and Brightness                                      | Binary sensor, sensor | Keypad fobs (Protect 7.4.112+), diagnostic, disabled by default                                             |
 | Siren (named after the device)                                                                                       | Siren                 | Protect sirens: sound for 5, 10, 20 or 30 seconds, with volume                                              |
 | Stop siren                                                                                                           | Button                | Protect speakers: stop an active siren (Protect 7.4.96+)                                                    |
 | Alarm                                                                                                                | Alarm control panel   | NVRs that report an arm mode: arm away and disarm with the selected arm profile                             |

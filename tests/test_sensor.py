@@ -1446,6 +1446,10 @@ class TestAsyncSetupEntry:
             "thread_role",
             "thread_joined_devices",
             "fob_keypad_beep_volume",
+            "fob_keypad_arm_indicator_interval",
+            "fob_keypad_arm_indicator_brightness",
+            "fob_keypad_night_indicator_interval",
+            "fob_keypad_night_indicator_brightness",
             "fob_arm_control",
         }
 

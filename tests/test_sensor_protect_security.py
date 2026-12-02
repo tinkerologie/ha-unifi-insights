@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 
 from custom_components.unifi_insights.binary_sensor import (
     UnifiProtectBinarySensor,
@@ -116,6 +116,8 @@ class TestDiscovery:
             ("alarm_hub", "alarm_hub_1", "alarm_hub_device_tamper"),
             ("link_station", "link_station_thread", "thread_network_problem"),
             ("fob", "fob_1", "fob_keypad_beep"),
+            ("fob", "fob_1", "fob_keypad_arm_indicator"),
+            ("fob", "fob_1", "fob_keypad_night_indicator"),
         }
 
     def test_sensors_created_only_where_supported(self, hass: HomeAssistant) -> None:
@@ -126,6 +128,10 @@ class TestDiscovery:
             ("link_station", "link_station_thread", "thread_role"),
             ("link_station", "link_station_thread", "thread_joined_devices"),
             ("fob", "fob_1", "fob_keypad_beep_volume"),
+            ("fob", "fob_1", "fob_keypad_arm_indicator_interval"),
+            ("fob", "fob_1", "fob_keypad_arm_indicator_brightness"),
+            ("fob", "fob_1", "fob_keypad_night_indicator_interval"),
+            ("fob", "fob_1", "fob_keypad_night_indicator_brightness"),
             ("fob", "fob_1", "fob_arm_control"),
         }
 
@@ -169,7 +175,7 @@ class TestDiscovery:
         first = discover_protect_security_sensors(coordinator, known)
         again = discover_protect_security_sensors(coordinator, known)
 
-        assert len(first) == 4
+        assert len(first) == 8
         assert again == []
 
     def test_nothing_without_protect_client_or_collections(
@@ -508,6 +514,116 @@ class TestThreadJoinedDevices:
         assert entity.state_class == SensorStateClass.MEASUREMENT
         assert entity.native_unit_of_measurement is None
         assert not entity.extra_state_attributes
+
+
+class TestFobKeypadIndicators:
+    """fob_keypad_arm_indicator and fob_keypad_night_indicator (Protect 7.4.112)."""
+
+    @pytest.mark.parametrize(
+        ("key", "field"),
+        [
+            ("fob_keypad_arm_indicator", "armIndicatorEnabled"),
+            ("fob_keypad_night_indicator", "nightIndicatorEnabled"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("value", "expected"), [(True, True), (False, False), (None, None), (1, None)]
+    )
+    def test_state(
+        self, hass: HomeAssistant, key: str, field: str, value: Any, expected: Any
+    ) -> None:
+        """The enabled flag as reported; non-bools are unknown."""
+        fob = copy.deepcopy(SAMPLE_KEYPAD_FOB)
+        fob["keypadSettings"][field] = value
+        coordinator = _coordinator(hass, fobs={"fob_1": fob})
+
+        entity = _binary(coordinator, "fob", "fob_1", key)
+
+        assert entity.is_on is expected
+        assert entity.entity_registry_enabled_default is False
+        assert entity.entity_category == EntityCategory.DIAGNOSTIC
+
+    @pytest.mark.parametrize(
+        "key", ["fob_keypad_arm_indicator", "fob_keypad_night_indicator"]
+    )
+    def test_older_console_reads_unknown(self, hass: HomeAssistant, key: str) -> None:
+        """Consoles before 7.4.112 omit the keys, so the state is unknown."""
+        fob = copy.deepcopy(SAMPLE_KEYPAD_FOB)
+        fob["keypadSettings"] = {"beepEnabled": True, "beepVolume": 60}
+        coordinator = _coordinator(hass, fobs={"fob_1": fob})
+
+        entity = _binary(coordinator, "fob", "fob_1", key)
+
+        assert entity.is_on is None
+
+
+class TestFobKeypadIndicatorSensors:
+    """Arm/Night key indicator interval and brightness sensors (Protect 7.4.112)."""
+
+    @pytest.mark.parametrize(
+        ("key", "field"),
+        [
+            ("fob_keypad_arm_indicator_interval", "armIndicatorInterval"),
+            ("fob_keypad_night_indicator_interval", "nightIndicatorInterval"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(1, 1), (30, 30), (60, 60), (0, None), (61, None), (True, None), ("5", None)],
+    )
+    def test_interval(
+        self, hass: HomeAssistant, key: str, field: str, value: Any, expected: Any
+    ) -> None:
+        """1-60 seconds per spec; anything else is unknown."""
+        fob = copy.deepcopy(SAMPLE_KEYPAD_FOB)
+        fob["keypadSettings"][field] = value
+        coordinator = _coordinator(hass, fobs={"fob_1": fob})
+
+        entity = _sensor(coordinator, "fob", "fob_1", key)
+
+        assert entity.native_value == expected
+        assert entity.native_unit_of_measurement == UnitOfTime.SECONDS
+        assert entity.entity_registry_enabled_default is False
+        assert entity.entity_category == EntityCategory.DIAGNOSTIC
+
+    @pytest.mark.parametrize(
+        ("key", "field"),
+        [
+            ("fob_keypad_arm_indicator_brightness", "armIndicatorBrightness"),
+            ("fob_keypad_night_indicator_brightness", "nightIndicatorBrightness"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(1, 1), (100, 100), (0, None), (101, None), (False, None), (None, None)],
+    )
+    def test_brightness(
+        self, hass: HomeAssistant, key: str, field: str, value: Any, expected: Any
+    ) -> None:
+        """1-100 % per spec; anything else is unknown."""
+        fob = copy.deepcopy(SAMPLE_KEYPAD_FOB)
+        fob["keypadSettings"][field] = value
+        coordinator = _coordinator(hass, fobs={"fob_1": fob})
+
+        entity = _sensor(coordinator, "fob", "fob_1", key)
+
+        assert entity.native_value == expected
+        assert entity.native_unit_of_measurement == PERCENTAGE
+        assert entity.entity_registry_enabled_default is False
+
+    def test_fob_without_keypad_settings_reads_unknown(
+        self, hass: HomeAssistant
+    ) -> None:
+        """A keypad fob with no keypadSettings reports unknown values."""
+        fob = copy.deepcopy(SAMPLE_KEYPAD_FOB)
+        fob["keypadSettings"] = None
+        coordinator = _coordinator(hass, fobs={"fob_1": fob})
+
+        entity = _sensor(
+            coordinator, "fob", "fob_1", "fob_keypad_arm_indicator_interval"
+        )
+
+        assert entity.native_value is None
 
 
 class TestFobSensors:

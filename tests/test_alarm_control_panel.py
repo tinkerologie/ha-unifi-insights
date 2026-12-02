@@ -1484,6 +1484,8 @@ def test_external_arm_profile_attributes_and_pin_exclusion() -> None:
                     "title": "Perimeter",
                     "state": "armed",
                     "has_pin": True,
+                    "arms_without_pin": False,
+                    "skips_pin_lockout": True,
                     "alarm_ids": ["a1", "a2"],
                     "state_set_at": "2026-04-10T12:00:00Z",
                     "state_promotion_due_at": "2026-04-10T12:01:00Z",
@@ -1502,12 +1504,70 @@ def test_external_arm_profile_attributes_and_pin_exclusion() -> None:
     attrs = panel.extra_state_attributes
     assert attrs is not None
     assert attrs["has_pin"] is True
+    assert attrs["arms_without_pin"] is False
+    assert attrs["skips_pin_lockout"] is True
     assert attrs["alarm_ids"] == ["a1", "a2"]
     assert attrs["state_set_at"] == "2026-04-10T12:00:00Z"
     assert attrs["state_promotion_due_at"] == "2026-04-10T12:01:00Z"
     assert attrs["active_breach_id"] == 42
     assert "pin_code" not in attrs
     assert "pin" not in attrs
+
+
+@pytest.mark.parametrize(
+    "profile_flags",
+    [
+        {},
+        {"arms_without_pin": None, "skips_pin_lockout": None},
+    ],
+    ids=["before-7.4.112", "null"],
+)
+def test_external_arm_profile_pin_flags_absent(profile_flags: dict[str, Any]) -> None:
+    """PIN behaviour flags are left out when Protect does not report them."""
+    coord = MagicMock()
+    coord.data = {
+        "protect": {
+            "available": True,
+            "nvrs": {"nvr_1": {"featureFlags": {"useExternalAlarmManager": True}}},
+            "external_arm_profiles": {
+                "p1": {"id": "p1", "title": "Perimeter", "state": "armed"}
+                | profile_flags
+            },
+        }
+    }
+    panel = UnifiProtectExternalArmProfileAlarmControlPanel(coord, "nvr_1", "p1")
+
+    attrs = panel.extra_state_attributes
+
+    assert attrs is not None
+    assert "arms_without_pin" not in attrs
+    assert "skips_pin_lockout" not in attrs
+
+
+def test_external_arm_profile_pin_flags_from_camel_case() -> None:
+    """CamelCase PIN behaviour flags are read as well."""
+    coord = MagicMock()
+    coord.data = {
+        "protect": {
+            "available": True,
+            "nvrs": {"nvr_1": {"featureFlags": {"useExternalAlarmManager": True}}},
+            "external_arm_profiles": {
+                "p1": {
+                    "id": "p1",
+                    "state": "disarmed",
+                    "armsWithoutPin": True,
+                    "skipsPinLockout": False,
+                }
+            },
+        }
+    }
+    panel = UnifiProtectExternalArmProfileAlarmControlPanel(coord, "nvr_1", "p1")
+
+    attrs = panel.extra_state_attributes
+
+    assert attrs is not None
+    assert attrs["arms_without_pin"] is True
+    assert attrs["skips_pin_lockout"] is False
 
 
 async def test_external_arm_profile_arm_and_disarm_service_calls(

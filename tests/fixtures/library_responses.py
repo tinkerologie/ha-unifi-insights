@@ -400,7 +400,17 @@ SAMPLE_KEYPAD_FOB = {
         "armProfileId": "arm_profile_away",
         "nightProfileId": None,
     },
-    "keypadSettings": {"beepEnabled": True, "beepVolume": 60},
+    # Arm/Night key indicator settings arrived in Protect 7.4.112.
+    "keypadSettings": {
+        "beepEnabled": True,
+        "beepVolume": 60,
+        "armIndicatorEnabled": True,
+        "armIndicatorInterval": 5,
+        "armIndicatorBrightness": 40,
+        "nightIndicatorEnabled": False,
+        "nightIndicatorInterval": 60,
+        "nightIndicatorBrightness": 1,
+    },
     "wirelessConnectionState": {
         "signalState": "good",
         "batteryStatus": {"percentage": 90, "isLow": False},
