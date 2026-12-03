@@ -189,6 +189,11 @@ def _drive_repair_issue_id(entry_id: str, kind: str, fault_key: str) -> str:
     return f"drive_{entry_id}_{kind}_{digest}"
 
 
+def drive_ready_signal(entry_id: str) -> str:
+    """Return the entry-scoped signal sent when Drive is added after setup."""
+    return f"{DOMAIN}_{entry_id}_drive_ready"
+
+
 def drive_pool_key(pool: Mapping[str, Any]) -> str | None:
     """Return a stable, non-empty identifier key for a Drive storage pool."""
     if pool_id := drive_non_empty_str(pool.get("id")):

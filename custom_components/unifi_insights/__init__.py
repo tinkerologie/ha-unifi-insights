@@ -20,6 +20,7 @@ from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util.hass_dict import HassKey
 from unifi_official_api import (
@@ -100,7 +101,7 @@ from .coordinators import (
     UnifiInsightsSiteManagerCoordinator,
 )
 from .coordinators.access import UnifiInsightsAccessCoordinator
-from .coordinators.drive import drive_active_child_identifiers
+from .coordinators.drive import drive_active_child_identifiers, drive_ready_signal
 from .coordinators.mobility import (
     ACCESS_UNKNOWN,
     async_hand_over_mobility,
@@ -277,43 +278,61 @@ def _async_schedule_drive_rediscovery(
     client_factory: Callable[[], UniFiDriveClient],
 ) -> None:
     """
-    Re-check Drive a few times after setup and reload the entry once it answers.
+    Re-check Drive a few times after setup and add it in place once it answers.
 
     Setup loads without Drive when, with another application already working,
     the Drive proxy answers with the UniFi OS web page or stays unreachable
     after the setup retries. A console without Drive always answers that way,
     so setup does not wait on it; a console still starting Drive answers that
-    way only for a while. These quiet re-checks tell the two apart: the first
-    time Drive answers with storage data the entry reloads with Drive, and
-    after the last re-check nothing more is scheduled. Each setup schedules
-    at most this one bounded series and keeps no state across reloads, so a
-    reload only follows a real Drive answer. Unloading the entry stops the
-    re-checks, including one already running.
+    way only for a while. These quiet re-checks tell the two apart.
+
+    The first time Drive answers and its coordinator refreshes, the Drive
+    coordinator and client join ``entry.runtime_data`` and the sensor
+    platforms add the Drive entities from ``drive_ready_signal``. The entry
+    is not reloaded, so the working applications are never interrupted.
+    After the last re-check nothing more is scheduled. Unloading the entry
+    stops the re-checks, including one already running.
     """
     cancel: CALLBACK_TYPE | None = None
     stopped = False
     attempt = 0
 
+    async def async_try_add_drive() -> bool:
+        """Probe Drive and attach it to the entry; return True when attached."""
+        client = client_factory()
+        coordinator: UnifiInsightsDriveCoordinator | None = None
+        try:
+            probe = await async_probe_drive(client)
+            if probe.status is ProbeStatus.AVAILABLE and not stopped:
+                coordinator = UnifiInsightsDriveCoordinator(
+                    hass,
+                    entry,
+                    client=client,
+                    initial_system_info=probe.drive_system_info,
+                )
+                await coordinator.async_refresh()
+        finally:
+            if stopped or coordinator is None or not coordinator.last_update_success:
+                if coordinator is not None:
+                    await coordinator.async_shutdown()
+                await _async_close_drive(client)
+                coordinator = None
+        if coordinator is None:
+            return False
+        entry.runtime_data.drive_client = client
+        entry.runtime_data.drive_coordinator = coordinator
+        _LOGGER.info("UniFi Drive is now available on this console; adding it")
+        async_dispatcher_send(hass, drive_ready_signal(entry.entry_id), coordinator)
+        return True
+
     async def recheck(_now: datetime) -> None:
         nonlocal attempt, cancel
         cancel = None
-        client = client_factory()
-        try:
-            probe = await async_probe_drive(client)
-        finally:
-            await _async_close_drive(client)
-        if stopped:
-            return
-        if probe.status is ProbeStatus.AVAILABLE:
-            _LOGGER.info(
-                "UniFi Drive is now available on this console; reloading the "
-                "entry to add Drive monitoring"
-            )
-            hass.config_entries.async_schedule_reload(entry.entry_id)
+        if await async_try_add_drive() or stopped:
             return
         attempt += 1
         if attempt < len(DRIVE_REDISCOVERY_DELAYS):
-            _LOGGER.debug("UniFi Drive still not available (%s)", probe.status)
+            _LOGGER.debug("UniFi Drive still not available")
             cancel = async_call_later(hass, DRIVE_REDISCOVERY_DELAYS[attempt], recheck)
             return
         _LOGGER.debug(

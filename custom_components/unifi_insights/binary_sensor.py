@@ -17,6 +17,7 @@ from homeassistant.const import (
     EntityCategory,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -50,7 +51,10 @@ from .const import (
     SMART_DETECT_VEHICLE,
     STORAGE_NEARLY_FULL_PERCENT,
 )
-from .coordinators.drive import UnifiInsightsDriveCoordinator
+from .coordinators.drive import (
+    UnifiInsightsDriveCoordinator,
+    drive_ready_signal,
+)
 from .data_transforms import (
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
@@ -763,6 +767,19 @@ async def async_setup_entry(
     if isinstance(drive_coordinator, UnifiInsightsDriveCoordinator):
         async_setup_drive_binary_sensors(
             hass, config_entry, drive_coordinator, async_add_entities
+        )
+    else:
+        # Drive found by a re-check after setup is added without a reload.
+        @callback
+        def _async_add_drive(coordinator: UnifiInsightsDriveCoordinator) -> None:
+            async_setup_drive_binary_sensors(
+                hass, config_entry, coordinator, async_add_entities
+            )
+
+        config_entry.async_on_unload(
+            async_dispatcher_connect(
+                hass, drive_ready_signal(config_entry.entry_id), _async_add_drive
+            )
         )
 
 

@@ -12,6 +12,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from unifi_official_api import (
@@ -424,7 +425,9 @@ async def test_drive_rediscovered_after_startup_reloads_entry_with_drive(
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.runtime_data.drive_coordinator is None
 
-    # Drive finishes starting: the next re-check reloads the entry with Drive.
+    # Drive finishes starting: the next re-check adds Drive in place, without
+    # reloading the entry and interrupting the applications already working.
+    runtime_data = entry.runtime_data
     _seed_drive(mock_drive_client)
     async_fire_time_changed(
         hass, now + DRIVE_REDISCOVERY_DELAYS[0] + DRIVE_REDISCOVERY_DELAYS[1]
@@ -432,7 +435,26 @@ async def test_drive_rediscovered_after_startup_reloads_entry_with_drive(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert entry.state is ConfigEntryState.LOADED
-    assert entry.runtime_data.drive_coordinator is not None
+    assert entry.runtime_data is runtime_data
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    assert entry.runtime_data.drive_client is not None
+    ent_reg = er.async_get(hass)
+    hub_id = coordinator.hub_identifier
+    assert ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_pool_pool-1_drive_pool_problem"
+    )
+    online = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
+    )
+    assert online is not None
+    assert hass.states.get(online) is not None
+
+    # Unloading shuts the added Drive coordinator and client down.
+    mock_drive_client.close.reset_mock()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    mock_drive_client.close.assert_awaited()
 
 
 async def test_drive_rediscovery_is_bounded_and_silent_without_drive(
@@ -525,41 +547,29 @@ async def test_drive_rediscovery_ignores_result_after_unload_mid_check(
     assert mock_drive_client.get_storage.await_count == calls
 
 
-async def test_drive_rediscovery_after_flap_reload_is_one_bounded_series(
+async def test_drive_rediscovery_keeps_checking_when_drive_refresh_fails(
     hass: HomeAssistant,
     mock_network_client: MagicMock,
     mock_protect_client: MagicMock,
     mock_drive_client: NonCallableMagicMock,
 ) -> None:
-    """A reload whose setup finds Drive gone again starts one more bounded series."""
+    """A Drive that answers the probe but fails its first refresh is not added."""
     entry = _network_console_with_drive_html(
         hass, mock_network_client, mock_protect_client, mock_drive_client
     )
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    # Drive answers the re-check, then serves the web page again at the reload.
-    answers = iter([DriveStorageInfo(pools=[DriveStoragePool(id="pool-1")])])
-
-    async def flap() -> DriveStorageInfo:
-        try:
-            return next(answers)
-        except StopIteration:
-            raise UniFiConnectionError(_DRIVE_HTML) from None
-
-    mock_drive_client.get_storage.side_effect = flap
+    _seed_drive(mock_drive_client)
+    mock_drive_client.get_device_info.side_effect = UniFiConnectionError("boom")
     now = dt_util.utcnow() + DRIVE_REDISCOVERY_DELAYS[0]
     async_fire_time_changed(hass, now)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.drive_coordinator is None
-    calls = mock_drive_client.get_storage.await_count
+    assert entry.runtime_data.drive_client is None
 
-    for delay in (*DRIVE_REDISCOVERY_DELAYS, *DRIVE_REDISCOVERY_DELAYS):
-        now += delay
-        async_fire_time_changed(hass, now)
-        await hass.async_block_till_done(wait_background_tasks=True)
-    assert mock_drive_client.get_storage.await_count == calls + len(
-        DRIVE_REDISCOVERY_DELAYS
-    )
+    mock_drive_client.get_device_info.side_effect = None
+    async_fire_time_changed(hass, now + DRIVE_REDISCOVERY_DELAYS[1])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.drive_coordinator is not None
     assert entry.state is ConfigEntryState.LOADED

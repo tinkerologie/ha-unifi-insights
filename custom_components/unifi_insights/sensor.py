@@ -34,6 +34,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import CarrierFabricData
@@ -79,7 +80,10 @@ from .const import (
     SITE_MANAGER_ISP_SAMPLE_PERIOD,
 )
 from .coordinators import UnifiInsightsFacadeCoordinator
-from .coordinators.drive import UnifiInsightsDriveCoordinator
+from .coordinators.drive import (
+    UnifiInsightsDriveCoordinator,
+    drive_ready_signal,
+)
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
 from .data_transforms import (
     RADIO_BAND_LABELS,
@@ -1710,6 +1714,19 @@ async def async_setup_entry(
     if isinstance(drive_coordinator, UnifiInsightsDriveCoordinator):
         async_setup_drive_sensors(
             hass, config_entry, drive_coordinator, async_add_entities
+        )
+    else:
+        # Drive found by a re-check after setup is added without a reload.
+        @callback
+        def _async_add_drive(coordinator: UnifiInsightsDriveCoordinator) -> None:
+            async_setup_drive_sensors(
+                hass, config_entry, coordinator, async_add_entities
+            )
+
+        config_entry.async_on_unload(
+            async_dispatcher_connect(
+                hass, drive_ready_signal(config_entry.entry_id), _async_add_drive
+            )
         )
 
     # Clean up stale port entities from previous runs
