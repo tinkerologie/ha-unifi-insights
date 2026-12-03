@@ -33,7 +33,8 @@ concurrency:
 
 jobs:
   ha-next:
-    timeout-minutes: 10
+    # The full suite takes about 8 minutes here; leave room for slow runners.
+    timeout-minutes: 20
     name: Next Home Assistant (${{ matrix.channel }})
     runs-on: ubuntu-latest
     continue-on-error: true
