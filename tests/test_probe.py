@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import aiohttp
 import pytest
@@ -21,6 +21,12 @@ from unifi_official_api import (
     UniFiTimeoutError,
 )
 from unifi_official_api.access import UniFiAccessClient
+from unifi_official_api.drive import (
+    DriveStorageInfo,
+    DriveStoragePool,
+    DriveSystemInfo,
+    UniFiDriveClient,
+)
 from unifi_official_api.innerspace import UniFiInnerSpaceClient
 from unifi_official_api.network import UniFiNetworkClient
 from unifi_official_api.protect import UniFiProtectClient
@@ -31,6 +37,7 @@ from custom_components.unifi_insights.probe import (
     _failed_probe,
     async_probe_access,
     async_probe_carrier_fabric,
+    async_probe_drive,
     async_probe_innerspace,
     async_probe_network,
     async_probe_protect,
@@ -778,3 +785,140 @@ async def test_innerspace_real_client_forbidden_routes(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert "Headers missing" not in caplog.text
     assert body not in caplog.text
+
+
+async def test_probe_drive_available_fetches_storage_and_system_info() -> None:
+    """Drive probe verifies /storage proxy before accepting and fetches system info."""
+    client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
+    storage = DriveStorageInfo(pools=[DriveStoragePool(id="pool-1", status="HEALTHY")])
+    sys_info = DriveSystemInfo(mac="AA-BB-CC-DD-EE-FF", name="Studio UNAS Pro")
+    client.get_storage = AsyncMock(return_value=storage)
+    client.get_system_info = AsyncMock(return_value=sys_info)
+
+    result = await async_probe_drive(client)
+
+    assert result.status is ProbeStatus.AVAILABLE
+    assert result.drive_system_info is sys_info
+    assert result.error is None
+    client.get_storage.assert_awaited_once_with()
+    client.get_system_info.assert_awaited_once_with()
+
+
+async def test_probe_drive_available_when_system_info_fails() -> None:
+    """Drive remains AVAILABLE even when optional /api/system lookup fails."""
+    client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
+    client.get_storage = AsyncMock(return_value=DriveStorageInfo())
+    client.get_system_info = AsyncMock(side_effect=UniFiNotFoundError("Missing", 404))
+
+    result = await async_probe_drive(client)
+
+    assert result.status is ProbeStatus.AVAILABLE
+    assert result.drive_system_info is None
+
+
+@pytest.mark.parametrize(
+    ("storage_error", "expected_status"),
+    [
+        (UniFiNotFoundError("Not found", status_code=404), ProbeStatus.UNSUPPORTED),
+        (
+            UniFiAuthenticationError("Unauthorized", status_code=401),
+            ProbeStatus.AUTH_FAILED,
+        ),
+        (
+            UniFiAuthenticationError("Forbidden", status_code=403),
+            ProbeStatus.AUTH_FAILED,
+        ),
+        (UniFiConnectionError("Redirect 302"), ProbeStatus.UNREACHABLE),
+        (UniFiTimeoutError("Timed out"), ProbeStatus.UNREACHABLE),
+        (UniFiRateLimitError("Rate limited", status_code=429), ProbeStatus.UNREACHABLE),
+        (UniFiResponseError("Bad gateway", status_code=502), ProbeStatus.UNREACHABLE),
+        (
+            UniFiResponseError("Drive storage failed validation", status_code=200),
+            ProbeStatus.ERROR,
+        ),
+        (
+            UniFiResponseError(
+                "Non-JSON response",
+                status_code=200,
+                response_body="text",
+            ),
+            ProbeStatus.UNSUPPORTED,
+        ),
+        (RuntimeError("Unexpected"), ProbeStatus.ERROR),
+    ],
+    ids=[
+        "404-unsupported",
+        "401-auth-failed",
+        "403-auth-failed",
+        "connection-3xx-html-unreachable",
+        "timeout-unreachable",
+        "429-unreachable",
+        "502-unreachable",
+        "200-malformed-error",
+        "200-non-json-unsupported",
+        "unexpected-error",
+    ],
+)
+async def test_probe_drive_does_not_trust_system_info_when_storage_fails(
+    storage_error: Exception, expected_status: ProbeStatus
+) -> None:
+    """/api/system exists on all consoles, so storage failure must reject Drive."""
+    client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
+    client.get_storage = AsyncMock(side_effect=storage_error)
+    client.get_system_info = AsyncMock(
+        return_value=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF", name="UDM Pro")
+    )
+
+    result = await async_probe_drive(client)
+
+    assert result.status is expected_status
+    assert result.error is storage_error
+    assert result.drive_system_info is None
+    client.get_system_info.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_status"),
+    [
+        (FakeResponse(404, '{"error": "not found"}'), ProbeStatus.UNSUPPORTED),
+        (FakeResponse(401, '{"error": "unauthorized"}'), ProbeStatus.AUTH_FAILED),
+        (FakeResponse(403, '{"error": "forbidden"}'), ProbeStatus.AUTH_FAILED),
+        (
+            FakeResponse(302, "", headers={"Location": "/login"}),
+            ProbeStatus.UNREACHABLE,
+        ),
+        (
+            FakeResponse(
+                200,
+                "<!doctype html><html>UniFi OS</html>",
+                headers={"Content-Type": "text/html"},
+            ),
+            ProbeStatus.UNREACHABLE,
+        ),
+        (
+            FakeResponse(
+                401, "<html>Login</html>", headers={"Content-Type": "text/html"}
+            ),
+            ProbeStatus.UNREACHABLE,
+        ),
+    ],
+    ids=[
+        "http-404",
+        "http-401-json",
+        "http-403-json",
+        "http-302-redirect",
+        "http-200-html",
+        "http-401-html",
+    ],
+)
+async def test_probe_drive_through_real_client(
+    response: FakeResponse, expected_status: ProbeStatus
+) -> None:
+    """Classify UniFiDriveClient errors (3xx/HTML -> UNREACHABLE, 401/403 -> AUTH)."""
+    client = UniFiDriveClient(
+        auth=ApiKeyAuth(api_key="test-key"),
+        base_url="https://192.168.1.50",
+        session=fake_session(response),
+    )
+    result = await async_probe_drive(client)
+    assert result.status is expected_status

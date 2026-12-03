@@ -23,6 +23,7 @@ from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api import UniFiResponseError
+from unifi_official_api.drive import DriveSystemInfo
 
 from custom_components.unifi_insights import (
     _is_console_device,
@@ -30,7 +31,10 @@ from custom_components.unifi_insights import (
     async_setup_entry,
 )
 from custom_components.unifi_insights.config_flow import UnifiInsightsConfigFlow
-from custom_components.unifi_insights.console_identity import first_non_default_site_id
+from custom_components.unifi_insights.console_identity import (
+    first_non_default_site_id,
+    resolve_drive_console_identity,
+)
 from custom_components.unifi_insights.const import (
     CONF_CLIENT_CONTROL,
     CONF_CONNECTION_TYPE,
@@ -2328,3 +2332,22 @@ def test_first_non_default_site_id_default_only_and_empty() -> None:
     assert first_non_default_site_id(["default"]) is None
     assert first_non_default_site_id([]) is None
     assert first_non_default_site_id(["default", "site2"]) == "site2"
+
+
+def test_resolve_drive_console_identity() -> None:
+    """Drive identity extracts normalized MAC and name from DriveSystemInfo or dict."""
+    assert resolve_drive_console_identity(None) == (None, None)
+    assert resolve_drive_console_identity(MagicMock()) == (None, None)
+    assert resolve_drive_console_identity(
+        DriveSystemInfo(mac="AA-BB-CC-DD-EE-FF", name="Studio UNAS")
+    ) == ("aa:bb:cc:dd:ee:ff", "Studio UNAS")
+    assert resolve_drive_console_identity(
+        DriveSystemInfo(hardware={"mac": "112233445566", "shortname": "UNAS-PRO"})
+    ) == ("11:22:33:44:55:66", "UNAS-PRO")
+    assert resolve_drive_console_identity(
+        {"normalized_mac": "AA:BB:CC:DD:EE:11", "shortname": "UNAS-DICT"}
+    ) == ("aa:bb:cc:dd:ee:11", "UNAS-DICT")
+    assert resolve_drive_console_identity({"mac": "aabb.ccdd.ee22", "name": "  "}) == (
+        "aa:bb:cc:dd:ee:22",
+        None,
+    )

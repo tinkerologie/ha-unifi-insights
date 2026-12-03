@@ -29,6 +29,7 @@ from unifi_official_api import (
 )
 from unifi_official_api.access import UniFiAccessClient
 from unifi_official_api.carrier_fabric.client import UniFiCarrierFabricClient
+from unifi_official_api.drive import UniFiDriveClient
 from unifi_official_api.innerspace import UniFiInnerSpaceClient
 from unifi_official_api.network import UniFiNetworkClient
 from unifi_official_api.protect import UniFiProtectClient
@@ -44,6 +45,7 @@ from .console_identity import (
     normalize_console_namespace,
     normalize_mac,
     resolve_console_identity,
+    resolve_drive_console_identity,
 )
 from .const import (
     CARRIER_FABRIC_REQUEST_TIMEOUT,
@@ -73,6 +75,7 @@ from .const import (
     DEFAULT_GROUP_DEVICES_BY_UPLINK,
     DEFAULT_TRACK_CLIENTS,
     DOMAIN,
+    DRIVE_DEVICE_PREFIX,
     MOBILITY_DEVICE_PREFIX,
     MOBILITY_WORKSPACE_PREFIX,
     SITE_MANAGER_ISP_DEVICE_PREFIX,
@@ -84,6 +87,7 @@ from .coordinators import (
     UnifiInsightsCarrierFabricCoordinator,
     UnifiInsightsConfigCoordinator,
     UnifiInsightsDeviceCoordinator,
+    UnifiInsightsDriveCoordinator,
     UnifiInsightsFacadeCoordinator,
     UnifiInsightsInnerSpaceCoordinator,
     UnifiInsightsMobilityCoordinator,
@@ -108,6 +112,7 @@ from .probe import (
     ProbeStatus,
     async_probe_access,
     async_probe_carrier_fabric,
+    async_probe_drive,
     async_probe_innerspace,
     async_probe_network,
     async_probe_protect,
@@ -145,6 +150,8 @@ class UnifiInsightsData:
     mobility_coordinator: UnifiInsightsMobilityCoordinator | None = None
     access_client: UniFiAccessClient | None = None
     access_coordinator: UnifiInsightsAccessCoordinator | None = None
+    drive_client: UniFiDriveClient | None = None
+    drive_coordinator: UnifiInsightsDriveCoordinator | None = None
     # Facade coordinator for backward compatibility with entity classes
     _facade_coordinator: UnifiInsightsFacadeCoordinator | None = None
     # What the last successful setup applied (see _applied_options), so an
@@ -272,9 +279,11 @@ def _raise_for_setup_probes(
     network_probe: ProbeResult,
     protect_probe: ProbeResult,
     innerspace_probe: ProbeResult | None = None,
+    *,
+    drive_probe: ProbeResult | None = None,
 ) -> None:
     """
-    Decide from the Network, Protect, and InnerSpace probes whether setup can continue.
+    Decide from Network, Protect, InnerSpace, and Drive probes whether setup continues.
 
     - No application usable and one temporarily unreachable (connection,
       timeout, 408, 429, 5xx): retry setup for as long as that lasts. These
@@ -307,6 +316,8 @@ def _raise_for_setup_probes(
     }
     if innerspace_probe is not None:
         probes["InnerSpace"] = innerspace_probe
+    if drive_probe is not None:
+        probes["Drive"] = drive_probe
     available = [
         name for name, probe in probes.items() if probe.status is ProbeStatus.AVAILABLE
     ]
@@ -372,6 +383,7 @@ def _raise_for_setup_probes(
             network_probe.error
             or protect_probe.error
             or (innerspace_probe.error if innerspace_probe is not None else None)
+            or (drive_probe.error if drive_probe is not None else None)
         )
         retry(
             "No Network sites, Protect NVR, or InnerSpace project found on console "
@@ -532,6 +544,13 @@ async def async_setup_entry(
                 timeout=30,
                 session=websession,
             )
+            _LOGGER.debug("Initializing UniFi Drive API client (LOCAL)")
+            drive_api: UniFiDriveClient | None = UniFiDriveClient(
+                auth=auth,
+                base_url=entry.data.get(CONF_HOST, DEFAULT_API_HOST),
+                timeout=30,
+                session=websession,
+            )
         else:
             _LOGGER.debug("Initializing UniFi Protect API client (REMOTE)")
             protect_api = UniFiProtectClient(
@@ -549,17 +568,26 @@ async def async_setup_entry(
                 timeout=30,
                 session=websession,
             )
+            drive_api = None
 
-        # Probe Network, Protect, and InnerSpace applications. Each result says
-        # whether the application is usable, absent, rejecting the key, or
-        # temporarily unreachable.
-        _LOGGER.debug("Validating Network, Protect, and InnerSpace API connections")
+        # Probe Network, Protect, InnerSpace, and (local) Drive applications.
+        # Each result says whether the application is usable, absent, rejecting
+        # the key, or temporarily unreachable.
+        _LOGGER.debug(
+            "Validating Network, Protect, InnerSpace, and Drive API connections"
+        )
         network_probe = await async_probe_network(network_client)
         protect_probe = await async_probe_protect(protect_api)
         innerspace_probe = await async_probe_innerspace(innerspace_api)
+        drive_probe = (
+            await async_probe_drive(drive_api) if drive_api is not None else None
+        )
         network_available = network_probe.status is ProbeStatus.AVAILABLE
         protect_available = protect_probe.status is ProbeStatus.AVAILABLE
         innerspace_available = innerspace_probe.status is ProbeStatus.AVAILABLE
+        drive_available = (
+            drive_probe is not None and drive_probe.status is ProbeStatus.AVAILABLE
+        )
         # Capture bounded evidence before closing an unused client.
         innerspace_probe_record: dict[str, str | int | bool | None] = {
             "status": innerspace_probe.status.value,
@@ -589,14 +617,26 @@ async def async_setup_entry(
                 await innerspace_api.close()
             except Exception as err:
                 _LOGGER.debug("Error closing unused InnerSpace client: %s", err)
+        drive_client: UniFiDriveClient | None = None
+        if drive_available and drive_api is not None:
+            _LOGGER.info("UniFi Drive API validated successfully")
+            drive_client = drive_api
+        elif drive_api is not None:
+            await _async_close_drive(drive_api)
 
-        _raise_for_setup_probes(
-            hass,
-            entry.entry_id,
-            network_probe,
-            protect_probe,
-            innerspace_probe=innerspace_probe,
-        )
+        try:
+            _raise_for_setup_probes(
+                hass,
+                entry.entry_id,
+                network_probe,
+                protect_probe,
+                innerspace_probe=innerspace_probe,
+                drive_probe=drive_probe,
+            )
+        except BaseException:
+            if drive_client is not None:
+                await _async_close_drive(drive_client)
+            raise
 
     # Probe failures are classified in _raise_for_setup_probes; these catch
     # anything raised while building the clients.
@@ -664,17 +704,38 @@ async def async_setup_entry(
             protect_coordinator=protect_coordinator,
         )
 
-    # Fetch initial data - config first, then device/protect/innerspace in parallel
-    _LOGGER.debug("Fetching initial data from coordinators")
-    await config_coordinator.async_config_entry_first_refresh()
+    # 5. Drive coordinator - fast updates (30 seconds) for local UNAS/Drive
+    drive_coordinator: UnifiInsightsDriveCoordinator | None = None
+    if drive_client:
+        drive_coordinator = UnifiInsightsDriveCoordinator(
+            hass=hass,
+            entry=entry,
+            client=drive_client,
+            initial_system_info=(
+                drive_probe.drive_system_info if drive_probe is not None else None
+            ),
+        )
 
-    # Device coordinator needs sites from config coordinator
-    refresh_tasks = [device_coordinator.async_config_entry_first_refresh()]
-    if protect_coordinator:
-        refresh_tasks.append(protect_coordinator.async_config_entry_first_refresh())
-    if innerspace_coordinator:
-        refresh_tasks.append(innerspace_coordinator.async_config_entry_first_refresh())
-    await asyncio.gather(*refresh_tasks)
+    # Fetch initial data - config first, then device/protect/innerspace/drive.
+    _LOGGER.debug("Fetching initial data from coordinators")
+    try:
+        await config_coordinator.async_config_entry_first_refresh()
+
+        # Device coordinator needs sites from config coordinator
+        refresh_tasks = [device_coordinator.async_config_entry_first_refresh()]
+        if protect_coordinator:
+            refresh_tasks.append(protect_coordinator.async_config_entry_first_refresh())
+        if innerspace_coordinator:
+            refresh_tasks.append(
+                innerspace_coordinator.async_config_entry_first_refresh()
+            )
+        if drive_coordinator:
+            refresh_tasks.append(drive_coordinator.async_config_entry_first_refresh())
+        await asyncio.gather(*refresh_tasks)
+    except BaseException:
+        if drive_client is not None:
+            await _async_close_drive(drive_client)
+        raise
 
     # Discover and update console identity if needed (backward compatibility)
     console_id = entry.data.get(CONF_CONSOLE_ID)
@@ -701,6 +762,16 @@ async def async_setup_entry(
             )
             if not console_name:
                 console_name = found_name
+
+    # 3rd fallback: Drive /api/system MAC only when neither Network nor Protect
+    # yielded one, preserving every existing console's unique_id.
+    if not console_mac and drive_coordinator and drive_coordinator.data:
+        drive_mac, drive_name = resolve_drive_console_identity(
+            drive_coordinator.data.get("system_info")
+        )
+        console_mac = drive_mac
+        if not console_name:
+            console_name = drive_name
 
     if (
         is_local
@@ -810,6 +881,8 @@ async def async_setup_entry(
             mobility_coordinator=mobility_coordinator,
             access_client=access_client,
             access_coordinator=access_coordinator,
+            drive_client=drive_client,
+            drive_coordinator=drive_coordinator,
             _facade_coordinator=facade_coordinator,
         )
 
@@ -835,6 +908,8 @@ async def async_setup_entry(
         entry.runtime_data.applied_options = applied_options
         entry.runtime_data.group_devices_by_uplink = _grouping_option(entry.options)
     except BaseException:
+        if drive_client is not None:
+            await _async_close_drive(drive_client)
         if site_manager_fingerprint:
             await async_release_site_manager(
                 hass, site_manager_fingerprint, entry.entry_id
@@ -947,6 +1022,14 @@ async def _async_close_access(client: UniFiAccessClient) -> None:
         _LOGGER.debug("Error closing Access client (%s)", type(err).__name__)
 
 
+async def _async_close_drive(client: UniFiDriveClient) -> None:
+    """Close the Drive client without blocking setup failure or teardown."""
+    try:
+        await client.close()
+    except Exception as err:
+        _LOGGER.debug("Error closing Drive client (%s)", type(err).__name__)
+
+
 async def async_unload_entry(
     hass: HomeAssistant, entry: UnifiInsightsConfigEntry | CarrierFabricConfigEntry
 ) -> bool:
@@ -999,6 +1082,12 @@ async def async_unload_entry(
                 await data.innerspace_client.close()
             except Exception as err:
                 _LOGGER.debug("Error closing InnerSpace client: %s", err)
+
+        # Shutdown Drive coordinator and close Drive client
+        if data.drive_coordinator:
+            await data.drive_coordinator.async_shutdown()
+        if data.drive_client:
+            await _async_close_drive(data.drive_client)
 
         # Close Network client (await the async close)
         try:
@@ -1096,6 +1185,7 @@ _NON_SITE_IDENTIFIER_PREFIXES: Final = (
     "protect_",
     "access_",
     "innerspace_",
+    DRIVE_DEVICE_PREFIX,
     MOBILITY_DEVICE_PREFIX,
     "carrier_",
     SITE_MANAGER_ISP_DEVICE_PREFIX,

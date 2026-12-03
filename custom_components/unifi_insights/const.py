@@ -134,6 +134,10 @@ ACCESS_CONFIG_KEYS: Final = (
 # changes outside Home Assistant, so the poll is the authoritative fallback.
 SCAN_INTERVAL_ACCESS = timedelta(seconds=30)
 
+# UniFi Drive coordinator - local read-only telemetry (30 seconds)
+SCAN_INTERVAL_DRIVE = timedelta(seconds=30)
+DRIVE_DEVICE_PREFIX: Final = "drive_"
+
 # Scan intervals for multi-coordinator architecture (Platinum compliance)
 # Device coordinator - fast updates for status, stats (30 seconds)
 SCAN_INTERVAL_DEVICE = timedelta(seconds=30)

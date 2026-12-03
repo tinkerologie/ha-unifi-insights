@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -21,6 +22,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_CONSOLE_NAME,
     DEVICE_TYPE_ALARM_HUB,
     DEVICE_TYPE_CAMERA,
     DEVICE_TYPE_FOB,
@@ -38,6 +40,7 @@ from .const import (
 from .coordinators import UnifiInsightsFacadeCoordinator
 from .coordinators.access import UnifiInsightsAccessCoordinator
 from .coordinators.base import CommandFailure, async_execute_command
+from .coordinators.drive import UnifiInsightsDriveCoordinator
 from .coordinators.facade import FacadeOwner
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
 
@@ -62,7 +65,7 @@ from .data_transforms import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -719,6 +722,7 @@ class UnifiSiteManagerIspEntity(CoordinatorEntity[UnifiInsightsFacadeCoordinator
 
 
 __all__ = [
+    "UnifiDriveEntity",
     "UnifiInnerSpaceEntity",
     "UnifiInsightsEntity",
     "UnifiProtectEntity",
@@ -1286,3 +1290,79 @@ def protect_security_devices(
             if isinstance(data, dict)
         )
     return devices
+
+
+# --- UniFi Drive -------------------------------------------------------------
+
+
+def _drive_non_empty_str(value: object) -> str | None:
+    """Return a stripped non-empty string, or None otherwise."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+class UnifiDriveEntity(CoordinatorEntity[UnifiInsightsDriveCoordinator]):
+    """Base entity for UniFi Drive hub, pool, and disk entities."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsDriveCoordinator,
+        description: EntityDescription,
+    ) -> None:
+        """Initialize the Drive entity on the UNAS/Drive hub device."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.hub_identifier}_{description.key}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return DeviceInfo for the UNAS/Drive hub console."""
+        data = (
+            self.coordinator.data if isinstance(self.coordinator.data, Mapping) else {}
+        )
+        device_map = (
+            data["device_info"] if isinstance(data.get("device_info"), Mapping) else {}
+        )
+        system_map = (
+            data["system_info"] if isinstance(data.get("system_info"), Mapping) else {}
+        )
+        name = (
+            _drive_non_empty_str(device_map.get("name"))
+            or _drive_non_empty_str(system_map.get("name"))
+            or _drive_non_empty_str(
+                self.coordinator.config_entry.data.get(CONF_CONSOLE_NAME)
+            )
+            or "UniFi Drive"
+        )
+        model = (
+            _drive_non_empty_str(device_map.get("model"))
+            or _drive_non_empty_str(system_map.get("shortname"))
+            or "UniFi Drive"
+        )
+        sw_version = _drive_non_empty_str(device_map.get("firmware_version"))
+        base_url = getattr(self.coordinator.client, "base_url", None)
+        configuration_url = _drive_non_empty_str(
+            str(base_url) if base_url is not None else None
+        )
+        return DeviceInfo(
+            identifiers={(DOMAIN, self.coordinator.hub_identifier)},
+            name=name,
+            manufacturer=MANUFACTURER,
+            model=model,
+            sw_version=sw_version,
+            configuration_url=configuration_url,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return True when the Drive coordinator's last core refresh succeeded."""
+        return bool(
+            self.coordinator.last_update_success
+            and isinstance(self.coordinator.data, Mapping)
+            and self.coordinator.data
+        )
