@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bump `unifi-official-api` from `3.3.1` to `3.4.0` for UniFi Protect 7.4.112+ typed PIN-list and keypad-indicator model support.
 - Removing a client tracker now also removes its standalone client device when no other entity, enabled or disabled, uses it. This applies to the Tracked clients filter, to a client type that is no longer tracked, and to turning client tracking off. Devices of switches and access points are never removed this way. [#511](https://github.com/tinkerologie/ha-unifi-insights/issues/511)
 
 ### Fixed
