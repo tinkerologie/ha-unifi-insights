@@ -525,13 +525,13 @@ async def test_drive_rediscovery_ignores_result_after_unload_mid_check(
     assert mock_drive_client.get_storage.await_count == calls
 
 
-async def test_drive_rediscovery_reload_does_not_loop_when_drive_flaps(
+async def test_drive_rediscovery_after_flap_reload_is_one_bounded_series(
     hass: HomeAssistant,
     mock_network_client: MagicMock,
     mock_protect_client: MagicMock,
     mock_drive_client: NonCallableMagicMock,
 ) -> None:
-    """A re-check reload that finds Drive gone again starts no new re-checks."""
+    """A reload whose setup finds Drive gone again starts one more bounded series."""
     entry = _network_console_with_drive_html(
         hass, mock_network_client, mock_protect_client, mock_drive_client
     )
@@ -555,16 +555,11 @@ async def test_drive_rediscovery_reload_does_not_loop_when_drive_flaps(
     assert entry.runtime_data.drive_coordinator is None
     calls = mock_drive_client.get_storage.await_count
 
-    for delay in DRIVE_REDISCOVERY_DELAYS:
+    for delay in (*DRIVE_REDISCOVERY_DELAYS, *DRIVE_REDISCOVERY_DELAYS):
         now += delay
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done(wait_background_tasks=True)
-    assert mock_drive_client.get_storage.await_count == calls
-
-    # A later ordinary reload checks for Drive again.
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    calls = mock_drive_client.get_storage.await_count
-    async_fire_time_changed(hass, now + DRIVE_REDISCOVERY_DELAYS[0] * 2)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert mock_drive_client.get_storage.await_count == calls + 1
+    assert mock_drive_client.get_storage.await_count == calls + len(
+        DRIVE_REDISCOVERY_DELAYS
+    )
+    assert entry.state is ConfigEntryState.LOADED

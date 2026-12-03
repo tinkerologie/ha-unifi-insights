@@ -268,11 +268,6 @@ DRIVE_REDISCOVERY_DELAYS: Final = (
     timedelta(minutes=4),
     timedelta(minutes=15),
 )
-# Entries reloaded by a Drive re-check. If Drive is gone again at that setup,
-# no new re-checks start, so a flapping Drive cannot reload the entry forever.
-_DRIVE_REDISCOVERY_RELOADED: HassKey[set[str]] = HassKey(
-    f"{DOMAIN}_drive_rediscovery_reloaded"
-)
 
 
 @callback
@@ -290,15 +285,11 @@ def _async_schedule_drive_rediscovery(
     so setup does not wait on it; a console still starting Drive answers that
     way only for a while. These quiet re-checks tell the two apart: the first
     time Drive answers with storage data the entry reloads with Drive, and
-    after the last re-check nothing more is scheduled. Unloading the entry
-    stops the re-checks, including one already running.
+    after the last re-check nothing more is scheduled. Each setup schedules
+    at most this one bounded series and keeps no state across reloads, so a
+    reload only follows a real Drive answer. Unloading the entry stops the
+    re-checks, including one already running.
     """
-    reloaded = hass.data.setdefault(_DRIVE_REDISCOVERY_RELOADED, set())
-    if entry.entry_id in reloaded:
-        reloaded.discard(entry.entry_id)
-        _LOGGER.debug("UniFi Drive gone again after a re-check reload; not re-checking")
-        return
-
     cancel: CALLBACK_TYPE | None = None
     stopped = False
     attempt = 0
@@ -318,7 +309,6 @@ def _async_schedule_drive_rediscovery(
                 "UniFi Drive is now available on this console; reloading the "
                 "entry to add Drive monitoring"
             )
-            reloaded.add(entry.entry_id)
             hass.config_entries.async_schedule_reload(entry.entry_id)
             return
         attempt += 1
@@ -1080,10 +1070,9 @@ async def async_setup_entry(
         hass.config_entries.async_schedule_reload(entry.entry_id)
     # Drive answered with the web page or stayed unreachable while another
     # application loaded: it may still be starting, so check again later.
-    if drive_client is not None:
-        hass.data.get(_DRIVE_REDISCOVERY_RELOADED, set()).discard(entry.entry_id)
-    elif (
-        drive_client_factory is not None
+    if (
+        drive_client is None
+        and drive_client_factory is not None
         and drive_probe is not None
         and drive_probe.status is ProbeStatus.UNREACHABLE
     ):

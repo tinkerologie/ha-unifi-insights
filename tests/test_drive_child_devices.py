@@ -1025,8 +1025,9 @@ async def test_drive_partial_storage_reply_preserves_saved_child_devices(
         is not None
     )
 
-    # Explicit empty lists clean up removed pool/disk child devices once the
-    # empty inventory is confirmed by consecutive replies.
+    # Explicit empty lists never remove child devices. Once confirmed by
+    # consecutive replies the empty inventory is published, so the devices'
+    # entities become unavailable and the user may delete the devices.
     mock_drive_client.get_storage.return_value = DriveStorageInfo(pools=[], disks=[])
     for poll in range(MAX_CONSECUTIVE_MISSING_POLLS):
         async_fire_time_changed(
@@ -1034,37 +1035,24 @@ async def test_drive_partial_storage_reply_preserves_saved_child_devices(
         )
         await hass.async_block_till_done(wait_background_tasks=True)
         if poll < MAX_CONSECUTIVE_MISSING_POLLS - 1:
-            assert dev_reg.async_get_device_by_identifier(
-                (DOMAIN, f"{hub_id}_pool_pool-1"), entry.entry_id
-            )
+            assert _state(hass, pool_1_prob).state == STATE_OFF
 
-    assert (
-        dev_reg.async_get_device_by_identifier(
-            (DOMAIN, f"{hub_id}_pool_pool-1"), entry.entry_id
+    assert _state(hass, pool_1_prob).state == STATE_UNAVAILABLE
+    for identifier in ("pool_pool-1", "disk_disk-1", "disk_disk-2"):
+        device = dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_{identifier}"), entry.entry_id
         )
-        is None
-    )
-    assert (
-        dev_reg.async_get_device_by_identifier(
-            (DOMAIN, f"{hub_id}_disk_disk-1"), entry.entry_id
-        )
-        is None
-    )
-    assert (
-        dev_reg.async_get_device_by_identifier(
-            (DOMAIN, f"{hub_id}_disk_disk-2"), entry.entry_id
-        )
-        is None
-    )
+        assert device is not None
+        assert await async_remove_config_entry_device(hass, entry, device)
 
 
-async def test_drive_null_storage_collections_need_confirmation_before_cleanup(
+async def test_drive_null_storage_collections_never_remove_child_devices(
     hass: HomeAssistant,
     mock_network_client: MagicMock,
     mock_protect_client: MagicMock,
     mock_drive_client: NonCallableMagicMock,
 ) -> None:
-    """A null/empty pools or disks reply only removes children once confirmed."""
+    """A null or empty pools/disks reply never removes child devices."""
     disk = DrivePhysicalDisk(
         bay=1, id="disk-1", name="Drive 1", status="ONLINE", smart_status="PASSED"
     )
@@ -1112,17 +1100,22 @@ async def test_drive_null_storage_collections_need_confirmation_before_cleanup(
     await poll(null_pools)
     assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
 
-    # The third consecutive empty reply confirms the removal.
+    # The third consecutive empty reply publishes the empty inventory, but an
+    # empty reply never deletes devices: the pool stays, unavailable.
     await poll(null_pools)
-    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id) is None
-    assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id)
+    pool_device = dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+    assert pool_device is not None
+    assert _state(hass, pool_problem).state == STATE_UNAVAILABLE
 
     # Disks follow the same rule independently of pools.
     empty_disks = DriveStorageInfo(pools=[pool], disks=[])
-    await poll(empty_disks)
-    await poll(empty_disks)
+    for _ in range(MAX_CONSECUTIVE_MISSING_POLLS):
+        await poll(empty_disks)
     assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id)
-    await poll(empty_disks)
+
+    # A full inventory that lists other items does remove the missing ones.
+    other = DrivePhysicalDisk(bay=2, id="disk-2", status="ONLINE")
+    await poll(DriveStorageInfo(pools=[pool], disks=[other]))
     assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id) is None
 
 
@@ -1160,11 +1153,10 @@ async def test_drive_null_reply_after_restart_keeps_saved_child_devices(
     assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
 
     now = dt_util.utcnow()
-    for poll in range(1, MAX_CONSECUTIVE_MISSING_POLLS):
-        assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+    for poll in range(1, MAX_CONSECUTIVE_MISSING_POLLS + 2):
         async_fire_time_changed(hass, now + 2 * poll * SCAN_INTERVAL_DRIVE)
         await hass.async_block_till_done(wait_background_tasks=True)
-    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id) is None
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
 
 
 async def test_drive_omitted_collection_restarts_empty_confirmation(
