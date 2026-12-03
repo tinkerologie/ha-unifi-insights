@@ -95,6 +95,7 @@ from .coordinators import (
     UnifiInsightsSiteManagerCoordinator,
 )
 from .coordinators.access import UnifiInsightsAccessCoordinator
+from .coordinators.drive import drive_active_child_identifiers
 from .coordinators.mobility import (
     ACCESS_UNKNOWN,
     async_hand_over_mobility,
@@ -1166,6 +1167,7 @@ async def async_remove_config_entry_device(
             or _is_stale_mobility_identifier(
                 identifier, runtime_data.mobility_coordinator
             )
+            or _is_stale_drive_identifier(identifier, runtime_data.drive_coordinator)
         )
         for domain, identifier in device_entry.identifiers
     ):
@@ -1308,6 +1310,27 @@ def _is_stale_mobility_identifier(
         workspace_id = identifier.removeprefix(MOBILITY_WORKSPACE_PREFIX)
         return workspace_id not in data["workspaces"]
     return identifier.removeprefix(MOBILITY_DEVICE_PREFIX) not in data["devices"]
+
+
+def _is_stale_drive_identifier(
+    identifier: str, coordinator: UnifiInsightsDriveCoordinator | None
+) -> bool:
+    """Return True if a Drive pool or disk child device is no longer reported."""
+    if not identifier.startswith(DRIVE_DEVICE_PREFIX):
+        return False
+    if coordinator is None:
+        return True
+    hub_identifier = coordinator.hub_identifier
+    if not identifier.startswith(
+        (f"{hub_identifier}_pool_", f"{hub_identifier}_disk_")
+    ):
+        return False
+    if not coordinator.last_update_success or not isinstance(coordinator.data, dict):
+        return False
+    storage = coordinator.data.get("storage")
+    if not isinstance(storage, dict):
+        return False
+    return identifier not in drive_active_child_identifiers(hub_identifier, storage)
 
 
 def _is_stale_wifi_identifier(
