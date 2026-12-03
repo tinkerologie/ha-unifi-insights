@@ -31,7 +31,7 @@ from .coordinators.carrier_fabric import (
     SERVICE_PLAN_ALLOWLIST,
     SUBSCRIBER_ALLOWLIST,
 )
-from .data_transforms import NETWORK_FACTS_KEY
+from .data_transforms import NETWORK_FACTS_KEY, get_field
 from .innerspace_transforms import build_innerspace_diagnostics_summary
 
 # CarrierFabricData is imported inside functions: __init__.py imports this
@@ -746,14 +746,6 @@ def _access_diagnostics(coordinator: UnifiInsightsAccessCoordinator) -> dict[str
 DRIVE_TO_REDACT = TO_REDACT | PERSONAL_NAMES | {"serialNo", "wwn"}
 
 
-def _drive_field(mapping: Mapping[str, Any], *keys: str) -> Any:
-    """Return the first present key value (preserving 0 and False)."""
-    for key in keys:
-        if key in mapping and mapping[key] is not None:
-            return mapping[key]
-    return None
-
-
 def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, Any]:
     """
     Build a bounded, redacted diagnostic summary for UniFi Drive.
@@ -778,20 +770,20 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
     raw_pools = storage.get("pools")
     pools = [
         {
-            "id": _drive_field(pool, "id", "poolId", "pool_id"),
+            "id": get_field(pool, "id", "poolId", "pool_id"),
             "number": pool.get("number"),
-            "raid_level": _drive_field(
+            "raid_level": get_field(
                 pool, "raid_level", "raidLevel", "raidType", "raid"
             ),
             "type": pool.get("type"),
             "status": pool.get("status"),
-            "total_bytes": _drive_field(
+            "total_bytes": get_field(
                 pool, "total_bytes", "totalBytes", "capacityBytes", "totalSize", "size"
             ),
-            "used_bytes": _drive_field(
+            "used_bytes": get_field(
                 pool, "used_bytes", "usedBytes", "usedSize", "used"
             ),
-            "free_bytes": _drive_field(
+            "free_bytes": get_field(
                 pool,
                 "free_bytes",
                 "freeBytes",
@@ -808,26 +800,26 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
     disks = [
         {
             "id": disk.get("id"),
-            "bay": _drive_field(disk, "bay", "slot", "bayNumber", "slotNumber"),
+            "bay": get_field(disk, "bay", "slot", "bayNumber", "slotNumber"),
             "model": disk.get("model"),
-            "serial": _drive_field(disk, "serial", "serialNumber", "serial_number"),
-            "firmware": _drive_field(disk, "firmware", "firmwareVersion", "fwVersion"),
-            "type": _drive_field(disk, "type", "diskType", "mediaType"),
+            "serial": get_field(disk, "serial", "serialNumber", "serial_number"),
+            "firmware": get_field(disk, "firmware", "firmwareVersion", "fwVersion"),
+            "type": get_field(disk, "type", "diskType", "mediaType"),
             "status": disk.get("status"),
-            "capacity_bytes": _drive_field(
+            "capacity_bytes": get_field(
                 disk, "capacity_bytes", "capacityBytes", "sizeBytes", "size", "capacity"
             ),
-            "temperature": _drive_field(disk, "temperature", "temp", "temperatureC"),
-            "power_on_hours": _drive_field(
+            "temperature": get_field(disk, "temperature", "temp", "temperatureC"),
+            "power_on_hours": get_field(
                 disk, "power_on_hours", "powerOnHours", "powerOnTime"
             ),
-            "smart_status": _drive_field(
+            "smart_status": get_field(
                 disk, "smart_status", "smartStatus", "smartHealth"
             ),
-            "wear_level": _drive_field(
+            "wear_level": get_field(
                 disk, "wear_level", "wearLevel", "wearPercentage", "wear"
             ),
-            "bad_sectors": _drive_field(
+            "bad_sectors": get_field(
                 disk,
                 "bad_sectors",
                 "badSectors",
@@ -843,21 +835,21 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
     cache_slots = [
         {
             "id": slot.get("id"),
-            "slot": _drive_field(slot, "slot", "bay", "slotNumber"),
+            "slot": get_field(slot, "slot", "bay", "slotNumber"),
             "model": slot.get("model"),
             "type": slot.get("type"),
             "status": slot.get("status"),
-            "capacity_bytes": _drive_field(
+            "capacity_bytes": get_field(
                 slot, "capacity_bytes", "capacityBytes", "sizeBytes", "size"
             ),
-            "temperature": _drive_field(slot, "temperature", "temp", "temperatureC"),
-            "wear_level": _drive_field(slot, "wear_level", "wearLevel", "wear"),
+            "temperature": get_field(slot, "temperature", "temp", "temperatureC"),
+            "wear_level": get_field(slot, "wear_level", "wearLevel", "wear"),
         }
         for slot in (raw_cache_slots if isinstance(raw_cache_slots, list) else ())
         if isinstance(slot, Mapping)
     ]
 
-    raw_profiles = _drive_field(
+    raw_profiles = get_field(
         fan_control, "available_profiles", "availableProfiles", "profiles", "modes"
     )
     available_profiles = (
@@ -874,14 +866,14 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
         "system_info": {
             "mac": system_info.get("mac"),
             "normalized_mac": system_info.get("normalized_mac"),
-            "device_state": _drive_field(system_info, "device_state", "deviceState"),
-            "cloud_connected": _drive_field(
+            "device_state": get_field(system_info, "device_state", "deviceState"),
+            "cloud_connected": get_field(
                 system_info, "cloud_connected", "cloudConnected"
             ),
         },
         "device_info": {
             "model": device_info.get("model"),
-            "firmware_version": _drive_field(
+            "firmware_version": get_field(
                 device_info,
                 "firmware_version",
                 "firmwareVersion",
@@ -889,40 +881,40 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
                 "osVersion",
                 "version",
             ),
-            "drive_version": _drive_field(
+            "drive_version": get_field(
                 device_info, "drive_version", "driveVersion", "appVersion"
             ),
-            "cpu_usage": _drive_field(
+            "cpu_usage": get_field(
                 device_info, "cpu_usage", "cpuUsage", "cpuPercent", "cpuUtilization"
             ),
-            "cpu_temperature": _drive_field(
+            "cpu_temperature": get_field(
                 device_info, "cpu_temperature", "cpuTemperature", "cpuTemp"
             ),
-            "memory_usage": _drive_field(
+            "memory_usage": get_field(
                 device_info, "memory_usage", "memoryUsage", "memoryPercent"
             ),
-            "memory_total_bytes": _drive_field(
+            "memory_total_bytes": get_field(
                 device_info,
                 "memory_total_bytes",
                 "memoryTotalBytes",
                 "totalMemoryBytes",
                 "totalMemory",
             ),
-            "memory_used_bytes": _drive_field(
+            "memory_used_bytes": get_field(
                 device_info,
                 "memory_used_bytes",
                 "memoryUsedBytes",
                 "usedMemoryBytes",
                 "usedMemory",
             ),
-            "nic_link_speed": _drive_field(
+            "nic_link_speed": get_field(
                 device_info,
                 "nic_link_speed",
                 "nicLinkSpeed",
                 "linkSpeed",
                 "nicSpeedMbps",
             ),
-            "uptime_seconds": _drive_field(
+            "uptime_seconds": get_field(
                 device_info, "uptime_seconds", "uptimeSeconds", "uptime"
             ),
         },
@@ -932,7 +924,7 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
             "cache_slots": cache_slots,
         },
         "network_io": {
-            "rx_bytes_per_sec": _drive_field(
+            "rx_bytes_per_sec": get_field(
                 network_io,
                 "rx_bytes_per_sec",
                 "rxBytesPerSec",
@@ -940,7 +932,7 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
                 "rx",
                 "rxBytes",
             ),
-            "tx_bytes_per_sec": _drive_field(
+            "tx_bytes_per_sec": get_field(
                 network_io,
                 "tx_bytes_per_sec",
                 "txBytesPerSec",
@@ -950,7 +942,7 @@ def _drive_diagnostics(coordinator: UnifiInsightsDriveCoordinator) -> dict[str, 
             ),
         },
         "fan_control": {
-            "active_profile": _drive_field(
+            "active_profile": get_field(
                 fan_control, "active_profile", "activeProfile", "profile", "mode"
             ),
             "available_profiles": available_profiles,

@@ -56,6 +56,7 @@ from .data_transforms import (
     device_kind,
     device_online_state,
     device_serviceable,
+    drive_non_empty_str,
     first_not_none,
     get_field,
     get_site_gateway_id,
@@ -726,7 +727,9 @@ class UnifiSiteManagerIspEntity(CoordinatorEntity[UnifiInsightsFacadeCoordinator
 
 
 __all__ = [
+    "UnifiDriveDiskEntity",
     "UnifiDriveEntity",
+    "UnifiDrivePoolEntity",
     "UnifiInnerSpaceEntity",
     "UnifiInsightsEntity",
     "UnifiProtectEntity",
@@ -1299,15 +1302,6 @@ def protect_security_devices(
 # --- UniFi Drive -------------------------------------------------------------
 
 
-def _drive_non_empty_str(value: object) -> str | None:
-    """Return a stripped non-empty string, or None otherwise."""
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped:
-            return stripped
-    return None
-
-
 def drive_hub_device_fields(
     coordinator: UnifiInsightsDriveCoordinator,
 ) -> dict[str, Any]:
@@ -1325,14 +1319,14 @@ def drive_hub_device_fields(
         data["system_info"] if isinstance(data.get("system_info"), Mapping) else {}
     )
     name = (
-        _drive_non_empty_str(device_map.get("name"))
-        or _drive_non_empty_str(system_map.get("name"))
-        or _drive_non_empty_str(coordinator.config_entry.data.get(CONF_CONSOLE_NAME))
+        drive_non_empty_str(device_map.get("name"))
+        or drive_non_empty_str(system_map.get("name"))
+        or drive_non_empty_str(coordinator.config_entry.data.get(CONF_CONSOLE_NAME))
         or "UniFi Drive"
     )
     model = (
-        _drive_non_empty_str(device_map.get("model"))
-        or _drive_non_empty_str(system_map.get("shortname"))
+        drive_non_empty_str(device_map.get("model"))
+        or drive_non_empty_str(system_map.get("shortname"))
         or "UniFi Drive"
     )
     fields: dict[str, Any] = {
@@ -1341,10 +1335,10 @@ def drive_hub_device_fields(
         "manufacturer": MANUFACTURER,
         "model": model,
     }
-    if sw_version := _drive_non_empty_str(device_map.get("firmware_version")):
+    if sw_version := drive_non_empty_str(device_map.get("firmware_version")):
         fields["sw_version"] = sw_version
     base_url = getattr(coordinator.client, "base_url", None)
-    if configuration_url := _drive_non_empty_str(
+    if configuration_url := drive_non_empty_str(
         str(base_url) if base_url is not None else None
     ):
         fields["configuration_url"] = configuration_url
@@ -1472,7 +1466,7 @@ class UnifiDrivePoolEntity(UnifiDriveEntity):
             if isinstance(number, int) and not isinstance(number, bool)
             else f"Storage Pool {self._pool_key}"
         )
-        name = _drive_non_empty_str(pool.get("name")) or default_name
+        name = drive_non_empty_str(pool.get("name")) or default_name
         return DeviceInfo(
             identifiers={
                 (DOMAIN, f"{self.coordinator.hub_identifier}_pool_{self._pool_key}")
@@ -1521,11 +1515,11 @@ class UnifiDriveDiskEntity(UnifiDriveEntity):
         bay = disk.get("bay")
         has_bay = (
             isinstance(bay, int) and not isinstance(bay, bool)
-        ) or _drive_non_empty_str(bay) is not None
+        ) or drive_non_empty_str(bay) is not None
         default_name = (
             f"Drive Bay {bay}" if has_bay else f"Physical Disk {self._disk_key}"
         )
-        name = _drive_non_empty_str(disk.get("name")) or default_name
+        name = drive_non_empty_str(disk.get("name")) or default_name
         fields: dict[str, Any] = {
             "identifiers": {
                 (DOMAIN, f"{self.coordinator.hub_identifier}_disk_{self._disk_key}")
@@ -1533,11 +1527,11 @@ class UnifiDriveDiskEntity(UnifiDriveEntity):
             "via_device_id": self._hub_device_id,
             "name": name,
             "manufacturer": MANUFACTURER,
-            "model": _drive_non_empty_str(disk.get("model")) or "Physical Disk",
+            "model": drive_non_empty_str(disk.get("model")) or "Physical Disk",
         }
-        if sw_version := _drive_non_empty_str(disk.get("firmware")):
+        if sw_version := drive_non_empty_str(disk.get("firmware")):
             fields["sw_version"] = sw_version
-        if serial_number := _drive_non_empty_str(disk.get("serial")):
+        if serial_number := drive_non_empty_str(disk.get("serial")):
             fields["serial_number"] = serial_number
         device_info: DeviceInfo = DeviceInfo(**fields)  # type: ignore[typeddict-item, unused-ignore]
         return device_info

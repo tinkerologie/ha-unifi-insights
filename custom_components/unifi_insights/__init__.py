@@ -387,14 +387,17 @@ def _raise_for_setup_probes(
             or (drive_probe.error if drive_probe is not None else None)
         )
         retry(
-            "No Network sites, Protect NVR, or InnerSpace project found on console "
-            "yet, retrying in case it is still starting",
+            "No Network sites, Protect NVR, InnerSpace project, or UniFi Drive "
+            "found on console yet, retrying in case it is still starting",
             first_err,
             _INCONCLUSIVE,
         )
 
     _clear_setup_probe_attempts(hass, entry_id)
-    msg = "No Network sites, Protect NVR, or InnerSpace project found on console"
+    msg = (
+        "No Network sites, Protect NVR, InnerSpace project, or UniFi Drive "
+        "found on console"
+    )
     _LOGGER.error(msg)
     raise ConfigEntryAuthFailed(msg)
 

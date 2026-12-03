@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -50,17 +50,20 @@ from .const import (
     SMART_DETECT_VEHICLE,
     STORAGE_NEARLY_FULL_PERCENT,
 )
-from .coordinators.drive import (
-    UnifiInsightsDriveCoordinator,
-    drive_status_is_problem,
-    drive_storage_counts,
-)
+from .coordinators.drive import UnifiInsightsDriveCoordinator
 from .data_transforms import (
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
     NetworkPortFacts,
     always_true,
     device_facts,
+    drive_disk_problem,
+    drive_disk_problem_attributes,
+    drive_hub_online,
+    drive_pool_problem,
+    drive_pool_problem_attributes,
+    drive_storage_problem,
+    drive_storage_problem_attributes,
     fullest_persistent_storage_mount,
     get_port_label,
     has_keypad,
@@ -1373,46 +1376,6 @@ def discover_protect_security_binary_sensors(
 
 # --- UniFi Drive -------------------------------------------------------------
 
-_DRIVE_OFFLINE_STATES: Final = frozenset(
-    {"offline", "disconnected", "down", "stopped", "unavailable", "error"}
-)
-
-
-def _drive_hub_online(data: Mapping[str, Any]) -> bool:
-    """Return True when the Drive console reports an online/active state."""
-    system_info = data.get("system_info")
-    device_state = (
-        system_info.get("device_state") if isinstance(system_info, Mapping) else None
-    )
-    if isinstance(device_state, str) and device_state.strip():
-        return device_state.strip().lower() not in _DRIVE_OFFLINE_STATES
-    return True
-
-
-def _drive_storage_problem(data: Mapping[str, Any]) -> bool | None:
-    """Return True when any Drive pool or disk reports a degraded/failing state."""
-    counts = drive_storage_counts(data)
-    if counts is None:
-        return None
-    _, _, degraded_pools, unhealthy_disks = counts
-    return degraded_pools > 0 or unhealthy_disks > 0
-
-
-def _drive_storage_problem_attributes(
-    data: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    """Return safe summary counts for the Drive storage problem sensor."""
-    counts = drive_storage_counts(data)
-    if counts is None:
-        return None
-    pool_count, disk_count, degraded_pools, unhealthy_disks = counts
-    return {
-        "pool_count": pool_count,
-        "disk_count": disk_count,
-        "degraded_pools": degraded_pools,
-        "unhealthy_disks": unhealthy_disks,
-    }
-
 
 @dataclass(frozen=True, kw_only=True)
 class UnifiDriveBinarySensorEntityDescription(BinarySensorEntityDescription):
@@ -1427,64 +1390,24 @@ DRIVE_HUB_BINARY_SENSORS: tuple[UnifiDriveBinarySensorEntityDescription, ...] = 
         key="drive_online",
         translation_key="drive_online",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
-        value_fn=_drive_hub_online,
+        value_fn=drive_hub_online,
     ),
     UnifiDriveBinarySensorEntityDescription(
         key="drive_storage_problem",
         translation_key="drive_storage_problem",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        value_fn=_drive_storage_problem,
-        attributes_fn=_drive_storage_problem_attributes,
+        value_fn=drive_storage_problem,
+        attributes_fn=drive_storage_problem_attributes,
     ),
 )
-
-
-def _drive_pool_problem(pool: Mapping[str, Any]) -> bool | None:
-    """Return True when a Drive storage pool reports a problem status."""
-    status = pool.get("status")
-    if not isinstance(status, str) or not status.strip():
-        return None
-    return drive_status_is_problem(status)
-
-
-def _drive_pool_problem_attributes(pool: Mapping[str, Any]) -> dict[str, Any]:
-    """Return safe attributes for a Drive pool problem binary sensor."""
-    return present_attributes(
-        pool_number=pool.get("number"),
-        pool_type=pool.get("type"),
-        status=pool.get("status"),
-        raid_level=pool.get("raid_level"),
-    )
-
-
-def _drive_disk_problem(disk: Mapping[str, Any]) -> bool | None:
-    """Return True when a Drive physical disk reports a problem or bad SMART."""
-    status = disk.get("status")
-    smart_status = disk.get("smart_status")
-    has_status = isinstance(status, str) and bool(status.strip())
-    has_smart = isinstance(smart_status, str) and bool(smart_status.strip())
-    if not has_status and not has_smart:
-        return None
-    return drive_status_is_problem(status) or drive_status_is_problem(smart_status)
-
-
-def _drive_disk_problem_attributes(disk: Mapping[str, Any]) -> dict[str, Any]:
-    """Return safe attributes for a Drive disk problem binary sensor (no serial)."""
-    return present_attributes(
-        bay=disk.get("bay"),
-        disk_type=disk.get("type"),
-        status=disk.get("status"),
-        smart_status=disk.get("smart_status"),
-    )
-
 
 DRIVE_POOL_BINARY_SENSORS: tuple[UnifiDriveBinarySensorEntityDescription, ...] = (
     UnifiDriveBinarySensorEntityDescription(
         key="drive_pool_problem",
         translation_key="drive_pool_problem",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        value_fn=_drive_pool_problem,
-        attributes_fn=_drive_pool_problem_attributes,
+        value_fn=drive_pool_problem,
+        attributes_fn=drive_pool_problem_attributes,
     ),
 )
 
@@ -1493,8 +1416,8 @@ DRIVE_DISK_BINARY_SENSORS: tuple[UnifiDriveBinarySensorEntityDescription, ...] =
         key="drive_disk_problem",
         translation_key="drive_disk_problem",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        value_fn=_drive_disk_problem,
-        attributes_fn=_drive_disk_problem_attributes,
+        value_fn=drive_disk_problem,
+        attributes_fn=drive_disk_problem_attributes,
     ),
 )
 
