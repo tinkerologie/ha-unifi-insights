@@ -69,7 +69,7 @@ def _seed_drive(mock_drive_client: NonCallableMagicMock) -> None:
         mac="AA-BB-CC-DD-EE-77",
         name="Studio UNAS Pro",
         shortname="UNASPRO",
-        device_state="ONLINE",
+        deviceState="ONLINE",
     )
 
 

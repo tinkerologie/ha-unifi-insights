@@ -58,7 +58,7 @@ from custom_components.unifi_insights.sensor import (
 if TYPE_CHECKING:
     from unittest.mock import MagicMock, NonCallableMagicMock
 
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import HomeAssistant, State
 
 pytestmark = pytest.mark.usefixtures(
     "enable_custom_integrations",
@@ -155,7 +155,7 @@ def _setup_drive_only_mocks(
         mac="AA:BB:CC:DD:EE:99",
         name="Studio UNAS Pro",
         shortname="UNASPRO",
-        device_state="ONLINE",
+        deviceState="ONLINE",
     )
     mock_drive_client.get_network_io.side_effect = None
     mock_drive_client.get_network_io.return_value = network_io or DriveNetworkIO(
@@ -191,6 +191,12 @@ def _sensor_eid(hass: HomeAssistant, hub_id: str, key: str) -> str:
     eid = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{hub_id}_{key}")
     assert eid is not None, f"Missing sensor entity for key {key}"
     return eid
+
+
+def _sensor_state(hass: HomeAssistant, hub_id: str, key: str) -> State:
+    state = hass.states.get(_sensor_eid(hass, hub_id, key))
+    assert state is not None, f"Missing state for sensor key {key}"
+    return state
 
 
 async def test_drive_hub_sensors_enabled_and_diagnostic_tiers(
@@ -230,52 +236,49 @@ async def test_drive_hub_sensors_enabled_and_diagnostic_tiers(
             assert reg_entry.disabled_by is None
 
     # Check enabled-by-default sensor states and units.
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_usage")).state)
-        == 25.0
-    )
-    used = hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_used"))
+    assert float(_sensor_state(hass, hub_id, "drive_storage_usage").state) == 25.0
+    used = _sensor_state(hass, hub_id, "drive_storage_used")
     assert float(used.state) == pytest.approx(6.0)
     assert used.attributes["unit_of_measurement"] == UnitOfInformation.TERABYTES
     assert used.attributes["device_class"] == SensorDeviceClass.DATA_SIZE
     assert used.attributes["state_class"] == SensorStateClass.MEASUREMENT
 
-    free = hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_free"))
+    free = _sensor_state(hass, hub_id, "drive_storage_free")
     assert float(free.state) == pytest.approx(18.0)
     assert free.attributes["unit_of_measurement"] == UnitOfInformation.TERABYTES
 
-    total = hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_total"))
+    total = _sensor_state(hass, hub_id, "drive_storage_total")
     assert float(total.state) == pytest.approx(24.0)
     assert total.attributes["unit_of_measurement"] == UnitOfInformation.TERABYTES
 
-    risk = hass.states.get(_sensor_eid(hass, hub_id, "drive_disks_at_risk"))
+    risk = _sensor_state(hass, hub_id, "drive_disks_at_risk")
     assert risk.state == "0"
     assert risk.attributes["state_class"] == SensorStateClass.MEASUREMENT
 
-    cpu = hass.states.get(_sensor_eid(hass, hub_id, "drive_cpu_usage"))
+    cpu = _sensor_state(hass, hub_id, "drive_cpu_usage")
     assert float(cpu.state) == pytest.approx(22.4)
     assert cpu.attributes["unit_of_measurement"] == PERCENTAGE
 
-    temp = hass.states.get(_sensor_eid(hass, hub_id, "drive_cpu_temperature"))
+    temp = _sensor_state(hass, hub_id, "drive_cpu_temperature")
     assert float(temp.state) == pytest.approx(48.5)
     assert temp.attributes["device_class"] == SensorDeviceClass.TEMPERATURE
     assert temp.attributes["unit_of_measurement"] == UnitOfTemperature.CELSIUS
 
-    mem = hass.states.get(_sensor_eid(hass, hub_id, "drive_memory_usage"))
+    mem = _sensor_state(hass, hub_id, "drive_memory_usage")
     assert float(mem.state) == pytest.approx(37.6)
     assert mem.attributes["unit_of_measurement"] == PERCENTAGE
 
-    rx = hass.states.get(_sensor_eid(hass, hub_id, "drive_network_rx_rate"))
+    rx = _sensor_state(hass, hub_id, "drive_network_rx_rate")
     assert float(rx.state) == pytest.approx(10.0)
     assert rx.attributes["device_class"] == SensorDeviceClass.DATA_RATE
     assert rx.attributes["unit_of_measurement"] == UnitOfDataRate.MEGABITS_PER_SECOND
 
-    tx = hass.states.get(_sensor_eid(hass, hub_id, "drive_network_tx_rate"))
+    tx = _sensor_state(hass, hub_id, "drive_network_tx_rate")
     assert float(tx.state) == pytest.approx(5.0)
     assert tx.attributes["device_class"] == SensorDeviceClass.DATA_RATE
     assert tx.attributes["unit_of_measurement"] == UnitOfDataRate.MEGABITS_PER_SECOND
 
-    fan = hass.states.get(_sensor_eid(hass, hub_id, "drive_fan_profile"))
+    fan = _sensor_state(hass, hub_id, "drive_fan_profile")
     assert fan.state == "balanced"
     assert fan.attributes["available_profiles"] == ["quiet", "balanced", "cooling"]
 
@@ -285,25 +288,19 @@ async def test_drive_hub_sensors_enabled_and_diagnostic_tiers(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert hass.states.get(_sensor_eid(hass, hub_id, "drive_pool_count")).state == "1"
-    nic = hass.states.get(_sensor_eid(hass, hub_id, "drive_nic_link_speed"))
+    assert _sensor_state(hass, hub_id, "drive_pool_count").state == "1"
+    nic = _sensor_state(hass, hub_id, "drive_nic_link_speed")
     assert float(nic.state) == pytest.approx(10000.0)
     assert nic.attributes["device_class"] == SensorDeviceClass.DATA_RATE
     assert nic.attributes["unit_of_measurement"] == UnitOfDataRate.MEGABITS_PER_SECOND
 
-    uptime = hass.states.get(_sensor_eid(hass, hub_id, "drive_uptime"))
+    uptime = _sensor_state(hass, hub_id, "drive_uptime")
     assert float(uptime.state) == pytest.approx(10.0)
     assert uptime.attributes["device_class"] == SensorDeviceClass.DURATION
     assert uptime.attributes["unit_of_measurement"] == UnitOfTime.DAYS
 
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_firmware_version")).state
-        == "4.1.11"
-    )
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_app_version")).state
-        == "1.18.2"
-    )
+    assert _sensor_state(hass, hub_id, "drive_firmware_version").state == "4.1.11"
+    assert _sensor_state(hass, hub_id, "drive_app_version").state == "1.18.2"
 
 
 async def test_drive_hub_memory_fallback_zero_values_and_multi_pool_risk(
@@ -366,50 +363,25 @@ async def test_drive_hub_memory_fallback_zero_values_and_multi_pool_risk(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_usage")).state)
-        == 0.0
-    )
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_used")).state)
-        == 0.0
-    )
+    assert float(_sensor_state(hass, hub_id, "drive_storage_usage").state) == 0.0
+    assert float(_sensor_state(hass, hub_id, "drive_storage_used").state) == 0.0
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_free")).state
+        _sensor_state(hass, hub_id, "drive_storage_free").state
     ) == pytest.approx(20.0)
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_total")).state
+        _sensor_state(hass, hub_id, "drive_storage_total").state
     ) == pytest.approx(20.0)
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_disks_at_risk")).state == "2"
-    )
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_cpu_usage")).state)
-        == 0.0
-    )
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_cpu_temperature")).state)
-        == 0.0
-    )
+    assert _sensor_state(hass, hub_id, "drive_disks_at_risk").state == "2"
+    assert float(_sensor_state(hass, hub_id, "drive_cpu_usage").state) == 0.0
+    assert float(_sensor_state(hass, hub_id, "drive_cpu_temperature").state) == 0.0
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_memory_usage")).state
+        _sensor_state(hass, hub_id, "drive_memory_usage").state
     ) == pytest.approx(25.0)
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_network_rx_rate")).state)
-        == 0.0
-    )
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_network_tx_rate")).state)
-        == 0.0
-    )
-    assert hass.states.get(_sensor_eid(hass, hub_id, "drive_pool_count")).state == "2"
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_nic_link_speed")).state)
-        == 0.0
-    )
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_uptime")).state) == 0.0
-    )
+    assert float(_sensor_state(hass, hub_id, "drive_network_rx_rate").state) == 0.0
+    assert float(_sensor_state(hass, hub_id, "drive_network_tx_rate").state) == 0.0
+    assert _sensor_state(hass, hub_id, "drive_pool_count").state == "2"
+    assert float(_sensor_state(hass, hub_id, "drive_nic_link_speed").state) == 0.0
+    assert float(_sensor_state(hass, hub_id, "drive_uptime").state) == 0.0
 
 
 async def test_drive_hub_optional_read_isolation_and_recovery(
@@ -437,24 +409,16 @@ async def test_drive_hub_optional_read_isolation_and_recovery(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_network_rx_rate")).state
-        == STATE_UNAVAILABLE
+        _sensor_state(hass, hub_id, "drive_network_rx_rate").state == STATE_UNAVAILABLE
     )
     assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_network_tx_rate")).state
-        == STATE_UNAVAILABLE
+        _sensor_state(hass, hub_id, "drive_network_tx_rate").state == STATE_UNAVAILABLE
     )
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_fan_profile")).state
-        == "balanced"
+    assert _sensor_state(hass, hub_id, "drive_fan_profile").state == "balanced"
+    assert float(_sensor_state(hass, hub_id, "drive_cpu_usage").state) == pytest.approx(
+        22.4
     )
-    assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_cpu_usage")).state
-    ) == pytest.approx(22.4)
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_usage")).state)
-        == 25.0
-    )
+    assert float(_sensor_state(hass, hub_id, "drive_storage_usage").state) == 25.0
 
     # 2. Recover network-io and fail fan-control with 403; rx/tx/core stay available.
     mock_drive_client.get_network_io.side_effect = None
@@ -465,17 +429,14 @@ async def test_drive_hub_optional_read_isolation_and_recovery(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_network_rx_rate")).state
+        _sensor_state(hass, hub_id, "drive_network_rx_rate").state
     ) == pytest.approx(10.0)
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_network_tx_rate")).state
+        _sensor_state(hass, hub_id, "drive_network_tx_rate").state
     ) == pytest.approx(5.0)
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_fan_profile")).state
-        == STATE_UNAVAILABLE
-    )
+    assert _sensor_state(hass, hub_id, "drive_fan_profile").state == STATE_UNAVAILABLE
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_total")).state
+        _sensor_state(hass, hub_id, "drive_storage_total").state
     ) == pytest.approx(24.0)
 
     # 3. Core failure marks ALL Drive sensors unavailable; recovery restores all.
@@ -485,25 +446,17 @@ async def test_drive_hub_optional_read_isolation_and_recovery(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     for key in _ENABLED_KEYS:
-        assert (
-            hass.states.get(_sensor_eid(hass, hub_id, key)).state == STATE_UNAVAILABLE
-        )
+        assert _sensor_state(hass, hub_id, key).state == STATE_UNAVAILABLE
 
     mock_drive_client.get_storage.side_effect = None
     async_fire_time_changed(hass, initial_time + 8 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_fan_profile")).state
-        == "balanced"
-    )
+    assert _sensor_state(hass, hub_id, "drive_fan_profile").state == "balanced"
     assert float(
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_network_rx_rate")).state
+        _sensor_state(hass, hub_id, "drive_network_rx_rate").state
     ) == pytest.approx(10.0)
-    assert (
-        float(hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_usage")).state)
-        == 25.0
-    )
+    assert float(_sensor_state(hass, hub_id, "drive_storage_usage").state) == 25.0
 
 
 @pytest.mark.parametrize(
@@ -558,19 +511,10 @@ async def test_drive_hub_nic_speed_formats_and_sparse_edge_cases(
     await hass.async_block_till_done()
 
     # Verify empty pools yield 0 pool count and unknown storage capacities/usage.
-    assert hass.states.get(_sensor_eid(hass, hub_id, "drive_pool_count")).state == "0"
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_storage_usage")).state
-        == STATE_UNKNOWN
-    )
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_memory_usage")).state
-        == STATE_UNKNOWN
-    )
-    assert (
-        hass.states.get(_sensor_eid(hass, hub_id, "drive_fan_profile")).state
-        == STATE_UNKNOWN
-    )
+    assert _sensor_state(hass, hub_id, "drive_pool_count").state == "0"
+    assert _sensor_state(hass, hub_id, "drive_storage_usage").state == STATE_UNKNOWN
+    assert _sensor_state(hass, hub_id, "drive_memory_usage").state == STATE_UNKNOWN
+    assert _sensor_state(hass, hub_id, "drive_fan_profile").state == STATE_UNKNOWN
 
     nic_desc = next(d for d in DRIVE_HUB_SENSORS if d.key == "drive_nic_link_speed")
     coordinator.data = {
