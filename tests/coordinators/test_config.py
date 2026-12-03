@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 from homeassistant.const import CONF_API_KEY
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
@@ -53,8 +54,11 @@ from custom_components.unifi_insights.const import (
     SCAN_INTERVAL_CONFIG,
 )
 from custom_components.unifi_insights.coordinators.config import (
+    CONFIG_SECTION_STALE_ISSUE_PREFIX,
     LEGACY_REMAP_COOLDOWN,
     RULE_REFRESH_RETRY_DELAY,
+    SECTION_BACKOFF_BASE_SECONDS,
+    SECTION_BACKOFF_MAX_SECONDS,
     WINDOW_1D_MS,
     WINDOW_1H_MS,
     WINDOW_1M_MS,
@@ -3198,3 +3202,292 @@ class TestCopyOnWritePublish:
         assert result == []
         assert sentinel not in caplog.text
         assert "UniFiAuthenticationError(403)" in caplog.text
+
+
+class TestSectionBackoffAndStaleVisibility:
+    """Per-section backoff, Repair issues, debug logging, and diagnostics summary."""
+
+    async def test_backoff_skips_polls_caps_delay_and_recovers(
+        self,
+        hass: HomeAssistant,
+        seeded_owners: SeededOwners,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Persistent firewall_rules HTTP 500 backs off, raises Repair, and clears."""
+        config = seeded_owners.config
+        client = seeded_owners.network_client
+        now = 1000.0
+        config._clock = lambda: now
+
+        client.firewall.list_rules = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "fw1", "name": "Allow LAN", "enabled": True})
+            ]
+        )
+        await config.async_refresh()
+        previous_rules = copy.deepcopy(config.data["firewall_rules"][SITE_ID])
+        assert previous_rules
+        working_list = client.firewall.list_rules
+        issue_reg = ir.async_get(hass)
+        issue_id = f"{CONFIG_SECTION_STALE_ISSUE_PREFIX}{config.config_entry.entry_id}"
+
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+
+        # 1st failure: logs WARNING + structured DEBUG, no backoff yet, no Repair issue.
+        with caplog.at_level(logging.DEBUG):
+            await config.async_refresh()
+
+        assert config.last_update_success is True
+        assert config.data["firewall_rules"][SITE_ID] == previous_rules
+        assert ("firewall_rules", SITE_ID) in config.failed_sections
+        assert client.firewall.list_rules.await_count == 1
+        assert "status=500" in caplog.text
+        assert "failures=1" in caplog.text
+        assert issue_reg.async_get_issue(DOMAIN, issue_id) is None
+
+        summary1 = config.section_failure_summary()
+        assert summary1 == [
+            {
+                "section": "firewall_rules",
+                "site_index": 0,
+                "error_category": "UniFiResponseError(500)",
+                "status_code": 500,
+                "consecutive_failures": 1,
+                "backoff_active": False,
+                "stale_data_retained": True,
+            }
+        ]
+
+        # 2nd consecutive failure: 600s backoff starts and Repair issue is created.
+        now += 300.0
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            await config.async_refresh()
+
+        assert client.firewall.list_rules.await_count == 2
+        assert "next_retry_in=600s" in caplog.text
+        issue = issue_reg.async_get_issue(DOMAIN, issue_id)
+        assert issue is not None
+        assert issue.severity == ir.IssueSeverity.WARNING
+        assert issue.translation_key == "config_section_stale"
+        assert issue.translation_placeholders == {
+            "entry_title": config.config_entry.title,
+            "sections": "firewall_rules",
+        }
+
+        # Poll within backoff window skips endpoint fetch and keeps stale state.
+        now += 300.0
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            await config.async_refresh()
+
+        assert client.firewall.list_rules.await_count == 2
+        assert ("firewall_rules", SITE_ID) in config.failed_sections
+        assert config.data["firewall_rules"][SITE_ID] == previous_rules
+        assert "Skipping firewall_rules fetch" in caplog.text
+        assert "retry_in=300s" in caplog.text
+
+        # Advance past 600s -> 3rd failure (1200s), 4th (2400s), 5th (3600s cap).
+        now += 300.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 3
+        assert (
+            config._section_failures[("firewall_rules", SITE_ID)].next_retry_at
+            == now + 1200
+        )
+
+        now += 1200.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 4
+        assert (
+            config._section_failures[("firewall_rules", SITE_ID)].next_retry_at
+            == now + 2400
+        )
+
+        now += 2400.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 5
+        assert (
+            config._section_failures[("firewall_rules", SITE_ID)].next_retry_at
+            == now + SECTION_BACKOFF_MAX_SECONDS
+        )
+
+        # Recovery once backoff expires clears state and deletes Repair issue.
+        now += SECTION_BACKOFF_MAX_SECONDS
+        client.firewall.list_rules = working_list
+        await config.async_refresh()
+
+        assert ("firewall_rules", SITE_ID) not in config.failed_sections
+        assert config.section_failure_summary() == []
+        assert issue_reg.async_get_issue(DOMAIN, issue_id) is None
+
+    async def test_forced_refresh_bypasses_backoff_and_resets_flag_on_error(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """Facade manual refresh bypasses section backoff and resets on error."""
+        config = seeded_owners.config
+        facade = seeded_owners.facade
+        client = seeded_owners.network_client
+        now = 2000.0
+        config._clock = lambda: now
+
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 2
+
+        # Within the 600s backoff window, facade manual refresh forces a retry.
+        now += 10.0
+        client.firewall.list_rules = AsyncMock(return_value=[])
+        await facade.async_refresh_or_raise(include_protect=False)
+
+        assert ("firewall_rules", SITE_ID) not in config.failed_sections
+        assert config._force_section_retry is False
+        assert (
+            ir.async_get(hass).async_get_issue(
+                DOMAIN,
+                f"{CONFIG_SECTION_STALE_ISSUE_PREFIX}{config.config_entry.entry_id}",
+            )
+            is None
+        )
+
+        # If sites.get_all raises during a forced refresh, the flag still resets.
+        orig_get_all = client.sites.get_all
+        client.sites.get_all = AsyncMock(side_effect=UniFiConnectionError("down"))
+        config.force_section_retry()
+        with pytest.raises(HomeAssistantError):
+            await facade.async_refresh_or_raise(include_protect=False)
+        assert config._force_section_retry is False
+        client.sites.get_all = orig_get_all
+
+    async def test_unsupported_response_and_non_int_status_code_clear_failure_state(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """Bool/non-int status_code yields None; later 404 clears failure + Repair."""
+        config = seeded_owners.config
+        client = seeded_owners.network_client
+        now = 3000.0
+        config._clock = lambda: now
+
+        err = UniFiConnectionError("socket reset")
+        err.status_code = True  # type: ignore[attr-defined]
+        client.wifi.get_all = AsyncMock(side_effect=err)
+
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+
+        summary = config.section_failure_summary()
+        assert summary[0]["section"] == "wifi"
+        assert summary[0]["status_code"] is None
+        assert summary[0]["backoff_active"] is True
+        assert summary[0]["backoff_active"] is (
+            now < now + 2 * SECTION_BACKOFF_BASE_SECONDS
+        )
+
+        issue_id = f"{CONFIG_SECTION_STALE_ISSUE_PREFIX}{config.config_entry.entry_id}"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+        # A later unsupported (404) response after backoff clears the failure state.
+        now += 2 * SECTION_BACKOFF_BASE_SECONDS
+        client.wifi.get_all = AsyncMock(
+            side_effect=UniFiNotFoundError("Not found", status_code=404)
+        )
+        await config.async_refresh()
+
+        assert config.section_failure_summary() == []
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+    async def test_repair_issue_clears_on_empty_sites_and_shutdown(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """Repair issue clears on shutdown and when no sites remain."""
+        config = seeded_owners.config
+        client = seeded_owners.network_client
+        now = 4000.0
+        config._clock = lambda: now
+
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        client.wifi.get_all = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 502", status_code=502)
+        )
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+
+        issue_reg = ir.async_get(hass)
+        issue_id = f"{CONFIG_SECTION_STALE_ISSUE_PREFIX}{config.config_entry.entry_id}"
+        issue = issue_reg.async_get_issue(DOMAIN, issue_id)
+        assert issue is not None
+        assert issue.translation_placeholders is not None
+        assert issue.translation_placeholders["sections"] == "firewall_rules, wifi"
+
+        # Empty sites response clears failures and removes Repair issue.
+        saved_sites = client.sites.get_all
+        client.sites.get_all = AsyncMock(return_value=[])
+        await config.async_refresh()
+        assert config.section_failure_summary() == []
+        assert issue_reg.async_get_issue(DOMAIN, issue_id) is None
+
+        # Recreate issue, then confirm async_shutdown deletes it.
+        client.sites.get_all = saved_sites
+        now += 300.0
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+        assert issue_reg.async_get_issue(DOMAIN, issue_id) is not None
+
+        await config.async_shutdown()
+        assert issue_reg.async_get_issue(DOMAIN, issue_id) is None
+
+    async def test_rule_write_retry_bypasses_backoff(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """Rule writes and scheduled retries bypass active section backoff."""
+        config = seeded_owners.config
+        client = seeded_owners.network_client
+        now = 5000.0
+        config._clock = lambda: now
+
+        client.firewall.list_rules = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "fw1", "name": "Allow LAN", "enabled": True})
+            ]
+        )
+        await config.async_refresh()
+
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 2
+
+        # Within the 600s backoff window, toggling a firewall rule forces a retry;
+        # when that read also fails, the 15s scheduled retry still bypasses backoff.
+        now += 10.0
+        client.firewall.update_rule = AsyncMock()
+        await config.async_set_firewall_rule_enabled(SITE_ID, "fw1", enabled=False)
+        assert client.firewall.list_rules.await_count == 3
+        assert ("firewall_rules", SITE_ID) in config._rule_refresh_retries
+
+        client.firewall.list_rules = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "fw1", "name": "Allow LAN", "enabled": False})
+            ]
+        )
+        async_fire_time_changed(
+            hass, dt_util.utcnow() + timedelta(seconds=RULE_REFRESH_RETRY_DELAY + 1)
+        )
+        await hass.async_block_till_done()
+        assert client.firewall.list_rules.await_count == 1
+        assert ("firewall_rules", SITE_ID) not in config.failed_sections
+        assert config.section_failure_summary() == []

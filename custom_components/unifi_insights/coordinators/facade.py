@@ -693,6 +693,7 @@ class UnifiInsightsFacadeCoordinator(DataUpdateCoordinator[FacadeData]):
 
     async def async_refresh_or_raise(self, *, include_protect: bool = True) -> None:
         """Refresh the sub-coordinators, raising if any of them failed."""
+        self._config_coordinator.force_section_retry()
         failures = await self._async_refresh_children(include_protect=include_protect)
         if failures:
             joined = ", ".join(failures)

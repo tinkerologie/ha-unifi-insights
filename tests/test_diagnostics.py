@@ -2107,3 +2107,41 @@ def test_diagnostics_redacts_classic_device_id_on_network_led() -> None:
     record = _redact_coordinator_data(raw)["devices"]["site"]["ap"]
     assert record == {"led_device_id": REDACTED, "led_override": "off"}
     assert raw["devices"]["site"]["ap"]["led_device_id"] == "classic-ap-id"
+
+
+async def test_diagnostics_includes_privacy_safe_config_section_failures(
+    hass: HomeAssistant,
+) -> None:
+    """Diagnostics includes section failures with site_index and no raw site IDs."""
+    summary_payload = [
+        {
+            "section": "firewall_rules",
+            "site_index": 0,
+            "error_category": "UniFiResponseError(500)",
+            "status_code": 500,
+            "consecutive_failures": 3,
+            "backoff_active": True,
+            "stale_data_retained": True,
+        }
+    ]
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.runtime_data = _runtime(None)
+    entry.runtime_data.config_coordinator = SimpleNamespace(
+        section_failure_summary=lambda: summary_payload
+    )
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert diagnostics["config_section_failures"] == summary_payload
+
+
+async def test_diagnostics_config_section_failures_defaults_empty(
+    hass: HomeAssistant,
+) -> None:
+    """Diagnostics defaults config_section_failures to [] without config coordinator."""
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.runtime_data = _runtime(None)
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert diagnostics["config_section_failures"] == []
