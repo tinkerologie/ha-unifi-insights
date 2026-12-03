@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-03
+
 ### Added
 
 - Add the **Keypad Arm Indicator** and **Keypad Night Indicator** binary sensors and the **Keypad Arm Indicator Interval**, **Keypad Arm Indicator Brightness**, **Keypad Night Indicator Interval** and **Keypad Night Indicator Brightness** sensors for keypad fobs (Protect 7.4.112+). They are diagnostic and disabled by default. The interval sensors are durations in seconds. An interval outside 1-60 seconds, or a brightness outside 1-100 %, reads as unknown. Consoles older than 7.4.112 do not report these settings, so the entities read as unknown there. [#542](https://github.com/tinkerologie/ha-unifi-insights/issues/542)
