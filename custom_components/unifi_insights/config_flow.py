@@ -48,7 +48,9 @@ from yarl import URL
 from .console_identity import (
     DEFAULT_SITE_ID,
     SiteEntityIdentityError,
+    async_rekey_drive_records,
     async_rekey_site_entities,
+    async_restore_drive_records,
     async_restore_site_entity_identities,
     device_fields,
     normalize_console_namespace,
@@ -369,7 +371,7 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             _probe_network_and_extract,
         )
-        if network.status is ProbeStatus.AVAILABLE:
+        if network.status is ProbeStatus.AVAILABLE and "mac" in console_info:
             return True, None, console_info
 
         # 2. Probe Protect API
@@ -403,41 +405,45 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                             )
             return res
 
-        protect = await async_probe_with_client(
-            UniFiProtectClient(
-                auth=auth,
-                base_url=host,
-                connection_type=ConnectionType.LOCAL,
-                timeout=30,
-            ),
-            _probe_protect_and_extract,
-        )
-        if protect.status is ProbeStatus.AVAILABLE:
-            return True, None, console_info
-
-        # 3. Probe InnerSpace API
+        protect: ProbeResult | None = None
+        innerspace: ProbeResult | None = None
         session = async_get_clientsession(self.hass, verify_ssl=verify_ssl)
-        innerspace = await async_probe_with_client(
-            UniFiInnerSpaceClient(
-                auth=auth,
-                base_url=host,
-                connection_type=ConnectionType.LOCAL,
-                timeout=30,
-                session=session,
-            ),
-            async_probe_innerspace,
-        )
-        if innerspace.status is ProbeStatus.AVAILABLE:
-            host_id = normalize_console_namespace(
-                host, credentials=(api_key, *access_tokens)
+        if network.status is not ProbeStatus.AVAILABLE:
+            protect = await async_probe_with_client(
+                UniFiProtectClient(
+                    auth=auth,
+                    base_url=host,
+                    connection_type=ConnectionType.LOCAL,
+                    timeout=30,
+                ),
+                _probe_protect_and_extract,
             )
-            if host_id:
-                console_info["id"] = host_id
-                console_info["name"] = "UniFi InnerSpace"
+            if protect.status is ProbeStatus.AVAILABLE and "mac" in console_info:
                 return True, None, console_info
-            return False, "console_identity_unavailable", {}
 
-        # 4. Probe UniFi Drive API (local only; 3rd console MAC fallback)
+            # 3. Probe InnerSpace API
+            if protect.status is not ProbeStatus.AVAILABLE:
+                innerspace = await async_probe_with_client(
+                    UniFiInnerSpaceClient(
+                        auth=auth,
+                        base_url=host,
+                        connection_type=ConnectionType.LOCAL,
+                        timeout=30,
+                        session=session,
+                    ),
+                    async_probe_innerspace,
+                )
+                if innerspace.status is ProbeStatus.AVAILABLE:
+                    host_id = normalize_console_namespace(
+                        host, credentials=(api_key, *access_tokens)
+                    )
+                    if host_id:
+                        console_info["id"] = host_id
+                    console_info["name"] = "UniFi InnerSpace"
+
+        # 4. Probe UniFi Drive API (local only; 3rd console MAC fallback).
+        # Also probed when Network, Protect, or InnerSpace succeeded without a MAC
+        # so multi-app consoles resolve the Drive MAC instead of falling back to host.
         drive = await async_probe_with_client(
             UniFiDriveClient(
                 auth=auth,
@@ -446,6 +452,12 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 session=session,
             ),
             async_probe_drive,
+        )
+        primary_available = network.status is ProbeStatus.AVAILABLE or (
+            protect is not None and protect.status is ProbeStatus.AVAILABLE
+        )
+        innerspace_available = (
+            innerspace is not None and innerspace.status is ProbeStatus.AVAILABLE
         )
         if drive.status is ProbeStatus.AVAILABLE:
             drive_mac, drive_name = resolve_drive_console_identity(
@@ -457,20 +469,31 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
             if drive_mac:
                 console_info["id"] = drive_mac
                 console_info["mac"] = drive_mac
-                console_info["name"] = drive_name or "UniFi Drive"
+                console_info.setdefault("name", drive_name or "UniFi Drive")
                 return True, None, console_info
-            host_id = normalize_console_namespace(
-                host, credentials=(api_key, *access_tokens)
-            )
-            if host_id:
-                console_info["id"] = host_id
-                console_info["name"] = drive_name or "UniFi Drive"
+            if not primary_available and "id" not in console_info:
+                host_id = normalize_console_namespace(
+                    host, credentials=(api_key, *access_tokens)
+                )
+                if host_id:
+                    console_info["id"] = host_id
+            if primary_available or "id" in console_info:
+                console_info.setdefault("name", drive_name or "UniFi Drive")
+                return True, None, console_info
+            return False, "console_identity_unavailable", {}
+
+        if primary_available:
+            return True, None, console_info
+        if innerspace_available:
+            if "id" in console_info:
                 return True, None, console_info
             return False, "console_identity_unavailable", {}
 
         return (
             False,
-            self._flow_error_for_probes(network, protect, innerspace, drive),
+            self._flow_error_for_probes(
+                *(p for p in (network, protect, innerspace, drive) if p is not None)
+            ),
             console_info,
         )
 
@@ -999,6 +1022,13 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
         updates = async_rekey_site_entities(
             self.hass, entry, console_id, pending_api_key=data.get(CONF_API_KEY)
         )
+        try:
+            drive_updates = async_rekey_drive_records(
+                self.hass, entry, console_id, pending_api_key=data.get(CONF_API_KEY)
+            )
+        except Exception:
+            async_restore_site_entity_identities(self.hass, entry, updates)
+            raise
         kwargs: dict[str, Any] = {"data": data}
         if unique_id is not None:
             kwargs["unique_id"] = unique_id
@@ -1029,6 +1059,7 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
             except Exception:
                 _LOGGER.warning("Unable to fully restore saved connection settings")
             finally:
+                async_restore_drive_records(self.hass, entry, drive_updates)
                 async_restore_site_entity_identities(self.hass, entry, updates)
             raise
 

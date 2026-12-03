@@ -928,3 +928,122 @@ def test_drive_child_translations_and_icons_defined() -> None:
         assert strings["sensor"][key]["name"]
         assert en["sensor"][key] == strings["sensor"][key]
         assert icons["sensor"][key]["default"].startswith("mdi:")
+
+
+async def test_drive_partial_storage_reply_preserves_saved_child_devices(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Partial DriveStorageInfo replies keep omitted pools/disks; [] cleans up."""
+    _setup_drive_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")],
+            disks=[
+                DrivePhysicalDisk(
+                    bay=1,
+                    id="disk-1",
+                    name="Drive 1",
+                    status="ONLINE",
+                    smart_status="PASSED",
+                )
+            ],
+        ),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    hub_id = coordinator.hub_identifier
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    initial_time = dt_util.utcnow()
+
+    # Partial reply omitting pools preserves pool-1 child device & entities
+    mock_drive_client.get_storage.return_value = DriveStorageInfo(
+        disks=[
+            DrivePhysicalDisk(
+                bay=1,
+                id="disk-1",
+                name="Drive 1",
+                status="ONLINE",
+                smart_status="PASSED",
+            ),
+            DrivePhysicalDisk(
+                bay=2,
+                id="disk-2",
+                name="Drive 2",
+                status="ONLINE",
+                smart_status="PASSED",
+            ),
+        ]
+    )
+    async_fire_time_changed(hass, initial_time + 2 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_pool_pool-1"), entry.entry_id
+        )
+        is not None
+    )
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_disk_disk-2"), entry.entry_id
+        )
+        is not None
+    )
+    pool_1_prob = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_pool_pool-1_drive_pool_problem"
+    )
+    assert _state(hass, pool_1_prob).state == STATE_OFF
+
+    # Partial reply omitting disks preserves disk-1 and disk-2 child devices
+    mock_drive_client.get_storage.return_value = DriveStorageInfo(
+        pools=[DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")]
+    )
+    async_fire_time_changed(hass, initial_time + 4 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_disk_disk-1"), entry.entry_id
+        )
+        is not None
+    )
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_disk_disk-2"), entry.entry_id
+        )
+        is not None
+    )
+
+    # Explicit empty lists clean up removed pool/disk child devices
+    mock_drive_client.get_storage.return_value = DriveStorageInfo(pools=[], disks=[])
+    async_fire_time_changed(hass, initial_time + 6 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_pool_pool-1"), entry.entry_id
+        )
+        is None
+    )
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_disk_disk-1"), entry.entry_id
+        )
+        is None
+    )
+    assert (
+        dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{hub_id}_disk_disk-2"), entry.entry_id
+        )
+        is None
+    )

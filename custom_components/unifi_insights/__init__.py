@@ -40,11 +40,13 @@ from .access_webhook import (
     async_unload_access_webhook,
 )
 from .console_identity import (
+    async_rekey_drive_records,
     build_cloud_site_id,
     is_console_device,
     normalize_console_namespace,
     normalize_mac,
     resolve_console_identity,
+    resolve_console_namespace,
     resolve_drive_console_identity,
 )
 from .const import (
@@ -823,6 +825,12 @@ async def async_setup_entry(
         updates["title"] = f"UniFi - {console_name}"
 
     if updates:
+        if (
+            "data" in updates
+            and console_id
+            and resolve_console_namespace(entry) is not None
+        ):
+            async_rekey_drive_records(hass, entry, console_id)
         hass.config_entries.async_update_entry(entry, **updates)
 
     # Start the real-time Protect WebSocket subscription (additive to the

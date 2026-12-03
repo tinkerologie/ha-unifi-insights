@@ -33,6 +33,7 @@ from .const import (
     CONF_CONSOLE_ID,
     CONSOLE_DEVICE_TOKENS,
     DOMAIN,
+    DRIVE_DEVICE_PREFIX,
     SITE_ENTITY_SUFFIXES,
     SITE_MANAGER_ISP_DEVICE_PREFIX,
 )
@@ -350,12 +351,14 @@ class SiteEntityIdentityError(ValueError):
 type SiteEntityIdentityUpdates = tuple[tuple[er.RegistryEntry, str], ...]
 
 
-def async_restore_site_entity_identities(
+def _restore_entity_unique_ids(
     hass: HomeAssistant,
     entry: ConfigEntry,
     updates: SiteEntityIdentityUpdates,
+    *,
+    require_matching_translation_key: bool,
 ) -> bool:
-    """Restore exact owned rows after a synchronous transition failure."""
+    """Restore owned entity registry unique IDs after a transition failure."""
     registry = er.async_get(hass)
     restored = True
     for previous, target in reversed(updates):
@@ -367,7 +370,10 @@ def async_restore_site_entity_identities(
                 or current.config_entry_id != entry.entry_id
                 or current.domain != previous.domain
                 or current.platform != previous.platform
-                or current.translation_key != previous.translation_key
+                or (
+                    require_matching_translation_key
+                    and current.translation_key != previous.translation_key
+                )
             ):
                 restored = False
                 continue
@@ -388,6 +394,18 @@ def async_restore_site_entity_identities(
             # A native update may raise after mutation. Continue attempting every
             # other row without claiming that save scheduling succeeded.
             restored = False
+    return restored
+
+
+def async_restore_site_entity_identities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    updates: SiteEntityIdentityUpdates,
+) -> bool:
+    """Restore exact owned rows after a synchronous transition failure."""
+    restored = _restore_entity_unique_ids(
+        hass, entry, updates, require_matching_translation_key=True
+    )
     if not restored:
         _LOGGER.warning("Unable to fully roll back logical-site registry identities")
     return restored
@@ -460,6 +478,157 @@ def async_rekey_site_entities(
         async_restore_site_entity_identities(hass, entry, tuple(attempted))
         raise
     return tuple(attempted)
+
+
+type DriveDeviceIdentityUpdates = tuple[
+    tuple[str, set[tuple[str, str]], set[tuple[str, str]]], ...
+]
+type DriveRecordIdentityUpdates = tuple[
+    DriveDeviceIdentityUpdates,
+    SiteEntityIdentityUpdates,
+]
+
+
+def async_restore_drive_records(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    updates: DriveRecordIdentityUpdates,
+) -> bool:
+    """Restore migrated Drive device identifiers and entity unique IDs on rollback."""
+    device_updates, entity_updates = updates
+    dev_reg = dr.async_get(hass)
+    restored = _restore_entity_unique_ids(
+        hass, entry, entity_updates, require_matching_translation_key=False
+    )
+
+    for device_id, previous_identifiers, target_identifiers in reversed(device_updates):
+        try:
+            current_device = dev_reg.async_get(device_id)
+            if (
+                current_device is None
+                or current_device.config_entry_id != entry.entry_id
+            ):
+                restored = False
+                continue
+            if current_device.identifiers == previous_identifiers:
+                continue
+            if current_device.identifiers != target_identifiers:
+                restored = False
+                continue
+            if any(
+                (
+                    occupied_device := dev_reg.async_get_device_by_identifier(
+                        (domain, identifier), entry.entry_id
+                    )
+                )
+                is not None
+                and occupied_device.id != device_id
+                for domain, identifier in previous_identifiers
+                if domain == DOMAIN
+            ):
+                restored = False
+                continue
+            dev_reg.async_update_device(
+                device_id, new_identifiers=set(previous_identifiers)
+            )
+        except Exception:
+            restored = False
+
+    if not restored:
+        _LOGGER.warning("Unable to fully roll back Drive registry identities")
+    return restored
+
+
+def async_rekey_drive_records(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    new_console_id: Any,
+    *,
+    pending_api_key: Any = None,
+) -> DriveRecordIdentityUpdates:
+    """Migrate Drive device identifiers and entity unique IDs on namespace change."""
+    old = resolve_console_namespace(entry)
+    new = normalize_console_namespace(
+        new_console_id,
+        credentials=(entry.data.get(CONF_API_KEY), pending_api_key),
+    )
+    if old is None or new is None or old == new:
+        return ((), ())
+
+    old_hub = f"{DRIVE_DEVICE_PREFIX}{old}"
+    new_hub = f"{DRIVE_DEVICE_PREFIX}{new}"
+    old_prefix = f"{old_hub}_"
+
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    device_updates: list[tuple[str, set[tuple[str, str]], set[tuple[str, str]]]] = []
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        if not any(
+            domain == DOMAIN
+            and (identifier == old_hub or identifier.startswith(old_prefix))
+            for domain, identifier in device.identifiers
+        ):
+            continue
+        new_identifiers: set[tuple[str, str]] = set()
+        conflict = False
+        for domain, identifier in device.identifiers:
+            if domain == DOMAIN and (
+                identifier == old_hub or identifier.startswith(old_prefix)
+            ):
+                target_identifier = f"{new_hub}{identifier[len(old_hub) :]}"
+                occupied = dev_reg.async_get_device_by_identifier(
+                    (DOMAIN, target_identifier), entry.entry_id
+                )
+                if occupied is not None and occupied.id != device.id:
+                    _LOGGER.warning(
+                        "Skipping Drive device migration: target identifier is occupied"
+                    )
+                    conflict = True
+                    break
+                new_identifiers.add((DOMAIN, target_identifier))
+            else:
+                new_identifiers.add((domain, identifier))
+        if conflict or new_identifiers == device.identifiers:
+            continue
+        device_updates.append((device.id, set(device.identifiers), new_identifiers))
+
+    entity_updates: list[tuple[er.RegistryEntry, str]] = []
+    for entity in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if entity.platform != DOMAIN or not entity.unique_id.startswith(old_prefix):
+            continue
+        target_unique_id = f"{new_hub}{entity.unique_id[len(old_hub) :]}"
+        occupied_entity_id = ent_reg.async_get_entity_id(
+            entity.domain, DOMAIN, target_unique_id
+        )
+        if occupied_entity_id is not None and occupied_entity_id != entity.entity_id:
+            _LOGGER.warning(
+                "Skipping Drive entity migration: target identity is occupied"
+            )
+            continue
+        entity_updates.append((entity, target_unique_id))
+
+    attempted_devices: list[tuple[str, set[tuple[str, str]], set[tuple[str, str]]]] = []
+    attempted_entities: list[tuple[er.RegistryEntry, str]] = []
+    try:
+        for device_id, previous_identifiers, target_identifiers in device_updates:
+            attempted_devices.append(
+                (device_id, previous_identifiers, target_identifiers)
+            )
+            dev_reg.async_update_device(
+                device_id, new_identifiers=set(target_identifiers)
+            )
+        for entity, target_unique_id in entity_updates:
+            attempted_entities.append((entity, target_unique_id))
+            ent_reg.async_update_entity(
+                entity.entity_id, new_unique_id=target_unique_id
+            )
+    except Exception:
+        async_restore_drive_records(
+            hass, entry, (tuple(attempted_devices), tuple(attempted_entities))
+        )
+        raise
+    return (tuple(attempted_devices), tuple(attempted_entities))
 
 
 def async_get_device_entry(

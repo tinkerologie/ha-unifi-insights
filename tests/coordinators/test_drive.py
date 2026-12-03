@@ -423,6 +423,7 @@ async def test_drive_coordinator_html_redirect_through_real_client_does_not_reau
                 headers={"Content-Type": "text/html"},
             ),
             FakeResponse(200, '{"model": "UNAS Pro"}'),
+            FakeResponse(200, '{"deviceState": "ONLINE"}'),
             FakeResponse(200, '{"rxBytesPerSec": 0}'),
             FakeResponse(200, '{"activeProfile": "balanced"}'),
         ),
@@ -436,3 +437,100 @@ async def test_drive_coordinator_html_redirect_through_real_client_does_not_reau
 
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
+
+
+async def test_drive_coordinator_partial_storage_preserves_omitted_collections(
+    hass: HomeAssistant,
+) -> None:
+    """Partial DriveStorageInfo preserves omitted collections; explicit [] clears."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    assert len(coordinator.data["storage"]["pools"]) == 1
+    assert len(coordinator.data["storage"]["disks"]) == 1
+
+    # Partial reply with only disks (pools omitted in JSON / model_fields_set)
+    client.get_storage = AsyncMock(
+        return_value=DriveStorageInfo.model_validate(
+            {
+                "disks": [
+                    {
+                        "bay": 2,
+                        "id": "disk-2",
+                        "name": "Drive 2",
+                        "status": "ONLINE",
+                    }
+                ]
+            }
+        )
+    )
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-1"]
+    assert [d["id"] for d in coordinator.data["storage"]["disks"]] == ["disk-2"]
+
+    # Partial reply with only pools (disks omitted)
+    client.get_storage = AsyncMock(
+        return_value=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-2", name="Backup", status="HEALTHY")]
+        )
+    )
+    await coordinator.async_refresh()
+
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-2"]
+    assert [d["id"] for d in coordinator.data["storage"]["disks"]] == ["disk-2"]
+
+    # Explicit empty lists DO clear existing collections
+    client.get_storage = AsyncMock(return_value=DriveStorageInfo(pools=[], disks=[]))
+    await coordinator.async_refresh()
+
+    assert coordinator.data["storage"]["pools"] == []
+    assert coordinator.data["storage"]["disks"] == []
+
+
+async def test_drive_coordinator_refreshes_system_info_and_caches_on_error(
+    hass: HomeAssistant,
+) -> None:
+    """System info is refreshed on every poll and cached when optional read fails."""
+    entry = _make_entry(hass)
+    client = _make_drive_client(
+        system_info=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:FF",
+            name="Studio UNAS Pro",
+            deviceState="OFFLINE",
+        )
+    )
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:FF",
+            name="Studio UNAS Pro",
+            deviceState="OFFLINE",
+        ),
+    )
+    await coordinator.async_config_entry_first_refresh()
+    assert coordinator.data["system_info"]["device_state"] == "OFFLINE"
+
+    # Subsequent poll reports ONLINE -> snapshot updates
+    client.get_system_info = AsyncMock(
+        return_value=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:FF",
+            name="Studio UNAS Pro",
+            deviceState="ONLINE",
+        )
+    )
+    await coordinator.async_refresh()
+    assert coordinator.data["system_info"]["device_state"] == "ONLINE"
+
+    # Subsequent optional system info failure preserves last cached system_info
+    client.get_system_info = AsyncMock(
+        side_effect=UniFiConnectionError("Transient error")
+    )
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    assert coordinator.data["system_info"]["device_state"] == "ONLINE"

@@ -45,7 +45,9 @@ from custom_components.unifi_insights.config_flow import UnifiInsightsConfigFlow
 from custom_components.unifi_insights.console_identity import (
     SiteEntityIdentityError,
     async_migrate_site_entity,
+    async_rekey_drive_records,
     async_rekey_site_entities,
+    async_restore_drive_records,
     async_restore_site_entity_identities,
     build_legacy_site_unique_id,
     build_site_unique_id,
@@ -2401,3 +2403,233 @@ async def test_affected_entities_retain_registry_identities_after_setup(
     finally:
         for platform in platforms.values():
             await platform.async_reset()
+
+
+async def test_rekey_and_restore_drive_records(hass, entity_registry, device_registry):
+    """Migrate Drive devices/entities in place, skip conflicts, and roll back."""
+    entry = _entry(hass, "https://192.168.1.50", "entry_drive")
+    other = _entry(hass, "aa:bb:cc:dd:ee:ff", "entry_other")
+
+    hub_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_https://192.168.1.50"), ("other", "keep")},
+        name="UNAS",
+    )
+    pool_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_https://192.168.1.50_pool_p1")},
+        via_device_id=hub_dev.id,
+        name="Main Pool",
+    )
+    disk_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_https://192.168.1.50_disk_d1")},
+        via_device_id=hub_dev.id,
+        name="Disk 1",
+    )
+    # Conflicting pool device already occupying target identifier on same entry
+    conflict_pool_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_aa:bb:cc:dd:ee:11_pool_conflict")},
+        name="Existing Target Pool",
+    )
+    occupied_old_pool_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_https://192.168.1.50_pool_conflict")},
+        name="Old Conflicting Pool",
+    )
+    # Non-Drive device must stay untouched
+    non_drive_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "site_default_sw1")},
+        name="Switch",
+    )
+
+    hub_ent = entity_registry.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        "drive_https://192.168.1.50_drive_online",
+        config_entry=entry,
+        device_id=hub_dev.id,
+    )
+    pool_ent = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "drive_https://192.168.1.50_pool_p1_drive_pool_usage",
+        config_entry=entry,
+        device_id=pool_dev.id,
+    )
+    disk_ent = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "drive_https://192.168.1.50_disk_d1_drive_disk_temperature",
+        config_entry=entry,
+        device_id=disk_dev.id,
+    )
+    # Occupied target entity unique_id on other entry -> skip migration
+    entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "drive_aa:bb:cc:dd:ee:11_disk_d1_drive_disk_status",
+        config_entry=other,
+    )
+    occupied_old_ent = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "drive_https://192.168.1.50_disk_d1_drive_disk_status",
+        config_entry=entry,
+        device_id=disk_dev.id,
+    )
+    non_drive_ent = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "https://192.168.1.50_default_site_total_clients",
+        config_entry=entry,
+    )
+
+    # No-op when old == new or invalid
+    assert async_rekey_drive_records(hass, entry, "https://192.168.1.50") == ((), ())
+    assert async_rekey_drive_records(hass, entry, None) == ((), ())
+
+    updates = async_rekey_drive_records(hass, entry, "AA-BB-CC-DD-EE-11")
+
+    assert device_registry.async_get(hub_dev.id).identifiers == {
+        (DOMAIN, "drive_aa:bb:cc:dd:ee:11"),
+        ("other", "keep"),
+    }
+    assert device_registry.async_get(pool_dev.id).identifiers == {
+        (DOMAIN, "drive_aa:bb:cc:dd:ee:11_pool_p1")
+    }
+    assert device_registry.async_get(disk_dev.id).identifiers == {
+        (DOMAIN, "drive_aa:bb:cc:dd:ee:11_disk_d1")
+    }
+    # Conflicting device skipped
+    assert device_registry.async_get(occupied_old_pool_dev.id).identifiers == {
+        (DOMAIN, "drive_https://192.168.1.50_pool_conflict")
+    }
+    assert device_registry.async_get(conflict_pool_dev.id).identifiers == {
+        (DOMAIN, "drive_aa:bb:cc:dd:ee:11_pool_conflict")
+    }
+    assert device_registry.async_get(non_drive_dev.id).identifiers == {
+        (DOMAIN, "site_default_sw1")
+    }
+
+    assert (
+        entity_registry.async_get(hub_ent.entity_id).unique_id
+        == "drive_aa:bb:cc:dd:ee:11_drive_online"
+    )
+    assert (
+        entity_registry.async_get(pool_ent.entity_id).unique_id
+        == "drive_aa:bb:cc:dd:ee:11_pool_p1_drive_pool_usage"
+    )
+    assert (
+        entity_registry.async_get(disk_ent.entity_id).unique_id
+        == "drive_aa:bb:cc:dd:ee:11_disk_d1_drive_disk_temperature"
+    )
+    assert (
+        entity_registry.async_get(occupied_old_ent.entity_id).unique_id
+        == "drive_https://192.168.1.50_disk_d1_drive_disk_status"
+    )
+    assert (
+        entity_registry.async_get(non_drive_ent.entity_id).unique_id
+        == "https://192.168.1.50_default_site_total_clients"
+    )
+
+    # Restore reverts all migrated devices and entities
+    assert async_restore_drive_records(hass, entry, updates) is True
+    assert device_registry.async_get(hub_dev.id).identifiers == {
+        (DOMAIN, "drive_https://192.168.1.50"),
+        ("other", "keep"),
+    }
+    assert (
+        entity_registry.async_get(hub_ent.entity_id).unique_id
+        == "drive_https://192.168.1.50_drive_online"
+    )
+    assert (
+        entity_registry.async_get(pool_ent.entity_id).unique_id
+        == "drive_https://192.168.1.50_pool_p1_drive_pool_usage"
+    )
+
+    # Failure mid-migration rolls back earlier updates
+    native_ent_update = entity_registry.async_update_entity
+    calls = 0
+
+    def fail_second_entity(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            err_msg = "synthetic entity failure"
+            raise RuntimeError(err_msg)
+        return native_ent_update(*args, **kwargs)
+
+    with (
+        patch.object(
+            entity_registry, "async_update_entity", side_effect=fail_second_entity
+        ),
+        pytest.raises(RuntimeError, match="synthetic entity failure"),
+    ):
+        async_rekey_drive_records(hass, entry, "AA-BB-CC-DD-EE-11")
+
+    assert device_registry.async_get(hub_dev.id).identifiers == {
+        (DOMAIN, "drive_https://192.168.1.50"),
+        ("other", "keep"),
+    }
+    assert (
+        entity_registry.async_get(hub_ent.entity_id).unique_id
+        == "drive_https://192.168.1.50_drive_online"
+    )
+
+    # Edge cases for async_restore_drive_records: already restored, missing/mutated
+    # device, occupied previous identifier, and exception during device restore.
+    updates_edge = async_rekey_drive_records(hass, entry, "AA-BB-CC-DD-EE-11")
+    dev_updates, ent_updates = updates_edge
+    # Already restored device -> returns True without changing
+    device_registry.async_update_device(
+        pool_dev.id,
+        new_identifiers={(DOMAIN, "drive_https://192.168.1.50_pool_p1")},
+    )
+    assert async_restore_drive_records(hass, entry, ((dev_updates[1],), ())) is True
+
+    # Target identifiers mutated elsewhere -> returns False
+    device_registry.async_update_device(
+        pool_dev.id, new_identifiers={(DOMAIN, "drive_mutated")}
+    )
+    assert async_restore_drive_records(hass, entry, ((dev_updates[1],), ())) is False
+
+    # Missing device -> returns False
+    assert (
+        async_restore_drive_records(
+            hass,
+            entry,
+            (
+                (
+                    (
+                        "missing-device-id",
+                        {(DOMAIN, "drive_old")},
+                        {(DOMAIN, "drive_new")},
+                    ),
+                ),
+                (),
+            ),
+        )
+        is False
+    )
+
+    # Occupied previous identifier -> returns False
+    device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "drive_https://192.168.1.50_disk_d1")},
+        name="Blocker",
+    )
+    assert async_restore_drive_records(hass, entry, ((dev_updates[2],), ())) is False
+
+    # Exception during dev_reg.async_update_device -> returns False
+    with patch.object(
+        device_registry, "async_update_device", side_effect=RuntimeError("boom")
+    ):
+        assert (
+            async_restore_drive_records(hass, entry, ((dev_updates[0],), ())) is False
+        )
+
+    # Unused ent_updates check: restore remaining entities cleanly
+    assert async_restore_drive_records(hass, entry, ((), ent_updates)) is True
