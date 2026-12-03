@@ -276,6 +276,32 @@ def _innerspace_key_accepted_elsewhere(
     )
 
 
+def _drive_html_on_active_console(
+    drive_probe: ProbeResult | None,
+    *,
+    other_available: bool,
+) -> bool:
+    """
+    Return True when Drive returned a UniFi OS HTML/redirect page on an active console.
+
+    ``UniFiDriveClient`` classifies ``2xx`` HTML pages and ``3xx`` web-UI
+    redirects as ``UniFiConnectionError``. On consoles without UniFi Drive
+    installed (such as a UDM-Pro running Network/Protect), the proxy returns
+    the UniFi OS web UI HTML page for ``/proxy/drive/api/v2/storage``; once
+    another application on the same console already answered with JSON, treat
+    that HTML/redirect response as unsupported rather than retrying setup.
+    """
+    if (
+        not other_available
+        or drive_probe is None
+        or drive_probe.status is not ProbeStatus.UNREACHABLE
+        or not isinstance(drive_probe.error, UniFiConnectionError)
+    ):
+        return False
+    detail = str(drive_probe.error).lower()
+    return "html response" in detail or "redirect" in detail
+
+
 def _raise_for_setup_probes(
     hass: HomeAssistant,
     entry_id: str,
@@ -324,10 +350,15 @@ def _raise_for_setup_probes(
     available = [
         name for name, probe in probes.items() if probe.status is ProbeStatus.AVAILABLE
     ]
+    drive_html_absent = _drive_html_on_active_console(
+        drive_probe,
+        other_available=any(name != "Drive" for name in available),
+    )
     unreachable = [
         (name, probe.error)
         for name, probe in probes.items()
         if probe.status is ProbeStatus.UNREACHABLE
+        and not (name == "Drive" and drive_html_absent)
     ]
 
     def retry(msg: str, err: Exception | None, budget: str | None) -> None:
@@ -350,6 +381,13 @@ def _raise_for_setup_probes(
     if available:
         _clear_setup_probe_attempts(hass, entry_id)
         for name, probe in probes.items():
+            if name == "Drive" and drive_html_absent:
+                _LOGGER.debug(
+                    "UniFi Drive proxy returned an HTML/redirect page while another "
+                    "application is active; treating Drive as not installed on this "
+                    "console"
+                )
+                continue
             if name == "InnerSpace" and _innerspace_key_accepted_elsewhere(
                 probe, network_probe, protect_probe
             ):

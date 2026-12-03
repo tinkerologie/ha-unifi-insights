@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,7 +12,11 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant.common import MockConfigEntry
-from unifi_official_api import UniFiConnectionError, UniFiNotFoundError
+from unifi_official_api import (
+    UniFiConnectionError,
+    UniFiNotFoundError,
+    UniFiTimeoutError,
+)
 from unifi_official_api.drive import (
     DriveDeviceInfo,
     DriveStorageInfo,
@@ -244,3 +249,112 @@ async def test_setup_closes_drive_client_when_first_refresh_fails(
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
     mock_drive_client.close.assert_awaited_once()
+
+
+async def test_setup_active_console_treats_drive_html_as_unsupported_without_warning(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Non-Drive UniFi OS consoles returning 200 HTML load cleanly without warnings."""
+    mock_network_client.sites.get_all.return_value = [
+        {"id": "default", "name": "Default", "desc": "Default"}
+    ]
+    mock_network_client.devices.get_all.return_value = [
+        {
+            "id": "gw1",
+            "name": "UDM Pro",
+            "model": "UDM Pro",
+            "type": "udm",
+            "mac": "11:22:33:44:55:66",
+            "macAddress": "11:22:33:44:55:66",
+            "state": "ONLINE",
+            "is_gateway": True,
+        }
+    ]
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    mock_drive_client.get_storage.side_effect = UniFiConnectionError(
+        "UniFi Drive proxy returned HTML response (status 200); "
+        "console may be booting or updating"
+    )
+    entry = _entry(hass)
+
+    with caplog.at_level(logging.WARNING, logger="custom_components.unifi_insights"):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.drive_client is None
+    assert entry.runtime_data.drive_coordinator is None
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "custom_components.unifi_insights"
+        and record.levelno >= logging.WARNING
+    ]
+
+
+async def test_setup_drive_only_console_html_response_still_retries(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """When no other app is available, Drive HTML response triggers setup retry."""
+    mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
+        "No Network", status_code=404
+    )
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    mock_drive_client.get_storage.side_effect = UniFiConnectionError(
+        "UniFi Drive proxy returned HTML response (status 200); "
+        "console may be booting or updating"
+    )
+    entry = _entry(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.state is not ConfigEntryState.SETUP_ERROR
+
+
+async def test_setup_active_console_drive_timeout_still_retries_partial(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Real transient Drive errors (e.g. timeout) still trigger partial retry."""
+    mock_network_client.sites.get_all.return_value = [
+        {"id": "default", "name": "Default", "desc": "Default"}
+    ]
+    mock_network_client.devices.get_all.return_value = [
+        {
+            "id": "gw1",
+            "name": "UDM Pro",
+            "model": "UDM Pro",
+            "type": "udm",
+            "mac": "11:22:33:44:55:66",
+            "macAddress": "11:22:33:44:55:66",
+            "state": "ONLINE",
+            "is_gateway": True,
+        }
+    ]
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    mock_drive_client.get_storage.side_effect = UniFiTimeoutError(
+        "Timed out reaching Drive"
+    )
+    entry = _entry(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
