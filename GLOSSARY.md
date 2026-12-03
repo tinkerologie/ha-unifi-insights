@@ -17,7 +17,7 @@ Use UniFi Network only for the Network application.
 #### UniFi application
 
 A UniFi product with its own functions and access requirements. Network,
-Protect, Access, and InnerSpace are examples.
+Protect, Access, InnerSpace, and Drive are examples.
 
 Give the name of the application when it is known.
 
@@ -317,6 +317,29 @@ Use subscriber for the customer or service subscription.
 A subscriber without a service plan.
 
 Pending assignment and suspended are different subscriber states.
+
+### UniFi Drive
+
+#### UniFi Drive
+
+The UniFi application that manages storage pools, physical disks, and NAS
+system health on a UniFi OS console (such as a UNAS or UNAS Pro).
+
+Use UNAS when referring to the hardware console itself.
+
+#### Storage pool
+
+A RAID volume managed by UniFi Drive that aggregates one or more physical
+disks into shared storage capacity.
+
+Use physical disk for an individual drive installed in a console bay.
+
+#### Physical disk
+
+A drive installed in a UniFi Drive console bay with its own capacity,
+temperature, and SMART health state.
+
+Use storage pool for the RAID volume built across one or more disks.
 
 ### Home Assistant representation
 

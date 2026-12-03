@@ -40,6 +40,7 @@ Use a new ADR to change an accepted decision. Keep the previous ADR as a record.
 | [014](./adr/014-pure-network-inventory-reconciliation.md)            | Reconcile Network inventory before registry changes           | Accepted              | 2026-11-07 |
 | [015](./adr/015-defer-unified-protect-updates-subscription.md)       | Defer unified Protect updates subscription                    | Accepted              | 2026-11-10 |
 | [016](./adr/016-integration-owned-device-groups-panel.md)            | An integration-owned panel for devices grouped by uplink      | Accepted              | 2026-11-20 |
+| [017](./adr/017-unifi-drive-readonly-api-key-v1.md)                  | UniFi Drive read-only monitoring via `X-API-Key` in v1        | Accepted              | 2026-12-03 |
 
 ### Record architecture decisions
 
@@ -215,6 +216,20 @@ The integration retains two dedicated streams (`devices` and `events`).
 See [#501](https://github.com/tinkerologie/ha-unifi-insights/issues/501).
 
 [ADR-015](./adr/015-defer-unified-protect-updates-subscription.md)
+
+### UniFi Drive read-only monitoring via `X-API-Key` in v1
+
+UniFi Drive (UNAS) monitoring uses an upstream `UniFiDriveClient` in
+`unifi-official-api` over `X-API-Key` (read-only in v1, deferring local-account
+session endpoints and writes). Local console entries auto-probe Drive with its
+`/api/system` MAC as the third identity fallback, feeding a standalone 30 s
+`UnifiInsightsDriveCoordinator` that models a hub device plus child pool and
+physical disk devices via `via_device_id`, Repair alerts on failing disks or
+degraded pools, and redacted diagnostics. See
+[#546](https://github.com/tinkerologie/ha-unifi-insights/issues/546) and
+[unifi-official-api#106](https://github.com/tinkerologie/unifi-official-api/issues/106).
+
+[ADR-017](./adr/017-unifi-drive-readonly-api-key-v1.md)
 
 ## Future considerations
 
