@@ -42,16 +42,16 @@ traffic history. Both APIs use the same key.
 
 ## Supported UniFi products
 
-| Product                                                 | Connection            | Highlights                                                                                                                          |
-| ------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [UniFi Network](#unifi-network)                         | Local or Remote       | Device, port, power, WAN, and client monitoring. Network controls, guest access, and vouchers.                                      |
-| [UniFi Protect](#unifi-protect)                         | Local or Remote       | Cameras, smart detection and doorbell events, lights, chimes, sirens, PTZ, sensors, NVR storage, Alarm Manager, alarm hub status    |
-| [UniFi Access](#unifi-access)                           | Local, optional token | Door locks and unlock buttons, Gate Hub covers, emergency controls, doorbell and signed access-result events, administrator actions |
-| [UniFi InnerSpace](#unifi-innerspace)                   | Local or Remote       | Floor-plan placement of your UniFi devices                                                                                          |
+| Product                                                 | Connection            | Highlights                                                                                                                                |
+| ------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| [UniFi Network](#unifi-network)                         | Local or Remote       | Device, port, power, WAN, and client monitoring. Network controls, guest access, and vouchers.                                            |
+| [UniFi Protect](#unifi-protect)                         | Local or Remote       | Cameras, smart detection and doorbell events, lights, chimes, sirens, PTZ, sensors, NVR storage, Alarm Manager, alarm hub status          |
+| [UniFi Access](#unifi-access)                           | Local, optional token | Door locks and unlock buttons, Gate Hub covers, emergency controls, doorbell and signed access-result events, administrator actions       |
+| [UniFi InnerSpace](#unifi-innerspace)                   | Local or Remote       | Floor-plan placement of your UniFi devices                                                                                                |
 | [UniFi Drive](#unifi-drive)                             | Local                 | UNAS storage pools, physical disk SMART health and temperatures, CPU, memory, network rate, fan profile, Repair alerts (fixture-verified) |
-| [UniFi Mobility](#unifi-mobility)                       | Remote                | Mobile router status, cellular data use and GPS location                                                                            |
-| [UniFi Site Manager](#unifi-site-manager)               | Remote                | Account-wide host, site, ISP and SD-WAN data in diagnostics                                                                         |
-| [UniFi Carrier Fabric (ISP)](#unifi-carrier-fabric-isp) | Carrier Fabric (ISP)  | Subscriber and service plan counts, with optional suspend and resume                                                                |
+| [UniFi Mobility](#unifi-mobility)                       | Remote                | Mobile router status, cellular data use and GPS location                                                                                  |
+| [UniFi Site Manager](#unifi-site-manager)               | Remote                | Account-wide host, site, ISP and SD-WAN data in diagnostics                                                                               |
+| [UniFi Carrier Fabric (ISP)](#unifi-carrier-fabric-isp) | Carrier Fabric (ISP)  | Subscriber and service plan counts, with optional suspend and resume                                                                      |
 
 The integration creates entities for the applications that the console runs.
 The integration also works if the console runs only Network, Protect, InnerSpace, or Drive.
@@ -124,11 +124,11 @@ On macOS, use `shasum -a 256 -c SHA256SUMS` for the checksum check.
 
 ### Choose a connection type
 
-| Connection type           | Use it for                                                        | API key                                                        |
-| ------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
+| Connection type           | Use it for                                                         | API key                                                        |
+| ------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------- |
 | Local (Direct connection) | A console on your network: Network, Protect, InnerSpace, and Drive | Created on the console                                         |
-| Remote (UniFi Cloud)      | Any console on your UniFi account, plus Mobility and Site Manager | Created in [UniFi Site Manager](https://unifi.ui.com)          |
-| Carrier Fabric (ISP)      | An ISP's Carrier Fabric subscribers and service plans             | ISP API key, see [Carrier Fabric setup](#carrier-fabric-setup) |
+| Remote (UniFi Cloud)      | Any console on your UniFi account, plus Mobility and Site Manager  | Created in [UniFi Site Manager](https://unifi.ui.com)          |
+| Carrier Fabric (ISP)      | An ISP's Carrier Fabric subscribers and service plans              | ISP API key, see [Carrier Fabric setup](#carrier-fabric-setup) |
 
 You can add an entry for each console.
 
@@ -892,22 +892,22 @@ UniFi Drive monitoring works on **Local** console entries (including Drive-only 
 
 The integration creates one Drive hub device and links child Home Assistant devices for each storage pool and each physical disk. Removed pools and disks are cleaned up automatically after a successful poll.
 
-| Scope         | Entity                                                                                          | Type          | Notes                                                                    |
-| ------------- | ----------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |
-| Drive hub     | Online                                                                                          | Binary sensor | Console connectivity state                                               |
-| Drive hub     | Storage problem                                                                                 | Binary sensor | On when any storage pool or physical disk reports a problem              |
-| Drive hub     | Storage usage, Storage used, Storage free, Storage total                                        | Sensor        | Total pool utilization (%) and capacity (TB)                             |
-| Drive hub     | Disks at risk                                                                                   | Sensor        | Count of disks with a problem or non-passing SMART status                |
-| Drive hub     | CPU usage, CPU temperature, Memory usage                                                        | Sensor        | NAS CPU (%) and temperature (°C), and memory utilization (%)             |
-| Drive hub     | Network RX rate, Network TX rate                                                                | Sensor        | Live NAS network throughput (Mbit/s), isolated when endpoint unavailable |
-| Drive hub     | Fan profile                                                                                     | Sensor        | Active fan profile (`available_profiles` attribute), isolated if absent  |
-| Drive hub     | Pool count, NIC link speed, Uptime, UniFi OS version, Drive app version                         | Sensor        | Diagnostic, disabled by default                                          |
-| Storage pool  | Pool problem                                                                                    | Binary sensor | On when pool status is degraded or failed                                |
-| Storage pool  | Usage, Used capacity, Free capacity, Total capacity, Pool status                                | Sensor        | Per-pool utilization (%), capacity (GiB), and pool status                |
-| Storage pool  | RAID level                                                                                      | Sensor        | Diagnostic, disabled by default                                          |
-| Physical disk | Disk problem                                                                                    | Binary sensor | On when disk status or SMART status reports a problem                    |
-| Physical disk | Temperature, SMART status                                                                       | Sensor        | Per-disk temperature (°C) and SMART health status                        |
-| Physical disk | Power-on hours, Capacity, Bad sectors, Wear level                                               | Sensor        | Diagnostic, disabled by default                                          |
+| Scope         | Entity                                                                  | Type          | Notes                                                                    |
+| ------------- | ----------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |
+| Drive hub     | Online                                                                  | Binary sensor | Console connectivity state                                               |
+| Drive hub     | Storage problem                                                         | Binary sensor | On when any storage pool or physical disk reports a problem              |
+| Drive hub     | Storage usage, Storage used, Storage free, Storage total                | Sensor        | Total pool utilization (%) and capacity (TB)                             |
+| Drive hub     | Disks at risk                                                           | Sensor        | Count of disks with a problem or non-passing SMART status                |
+| Drive hub     | CPU usage, CPU temperature, Memory usage                                | Sensor        | NAS CPU (%) and temperature (°C), and memory utilization (%)             |
+| Drive hub     | Network RX rate, Network TX rate                                        | Sensor        | Live NAS network throughput (Mbit/s), isolated when endpoint unavailable |
+| Drive hub     | Fan profile                                                             | Sensor        | Active fan profile (`available_profiles` attribute), isolated if absent  |
+| Drive hub     | Pool count, NIC link speed, Uptime, UniFi OS version, Drive app version | Sensor        | Diagnostic, disabled by default                                          |
+| Storage pool  | Pool problem                                                            | Binary sensor | On when pool status is degraded or failed                                |
+| Storage pool  | Usage, Used capacity, Free capacity, Total capacity, Pool status        | Sensor        | Per-pool utilization (%), capacity (GiB), and pool status                |
+| Storage pool  | RAID level                                                              | Sensor        | Diagnostic, disabled by default                                          |
+| Physical disk | Disk problem                                                            | Binary sensor | On when disk status or SMART status reports a problem                    |
+| Physical disk | Temperature, SMART status                                               | Sensor        | Per-disk temperature (°C) and SMART health status                        |
+| Physical disk | Power-on hours, Capacity, Bad sectors, Wear level                       | Sensor        | Diagnostic, disabled by default                                          |
 
 ### Drive Repair alerts and v1 limits
 
