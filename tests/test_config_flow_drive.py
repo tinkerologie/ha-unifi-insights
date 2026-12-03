@@ -731,3 +731,46 @@ async def test_drive_reconfigure_promotes_host_fallback_and_migrates_records_in_
             migrated_site_ent.unique_id
             == "aa:bb:cc:dd:ee:88_default_site_total_clients"
         )
+
+
+async def test_local_flow_macless_network_plus_macless_drive_uses_host_identity(
+    hass: HomeAssistant,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """With no MAC from Network or Drive the console host is the identity."""
+    mock_drive_client.get_storage.side_effect = None
+    mock_drive_client.get_storage.return_value = DriveStorageInfo()
+    mock_drive_client.get_system_info.return_value = DriveSystemInfo(
+        name="Studio UNAS Pro"
+    )
+
+    net_client = MagicMock()
+    net_client.sites.get_all = AsyncMock(
+        return_value=[SimpleNamespace(id="default", name="Default Site")]
+    )
+    net_client.devices.get_all = AsyncMock(return_value=[])
+    net_cm = MagicMock()
+    net_cm.__aenter__ = AsyncMock(return_value=net_client)
+    net_cm.__aexit__ = AsyncMock(return_value=None)
+
+    with (
+        patch(
+            "custom_components.unifi_insights.config_flow.UniFiNetworkClient",
+            return_value=net_cm,
+        ),
+        patch(
+            "custom_components.unifi_insights.config_flow.UniFiProtectClient",
+            return_value=_unsupported_protect_cm(),
+        ),
+        patch("custom_components.unifi_insights.config_flow.LocalAuth"),
+        patch(
+            "custom_components.unifi_insights.async_setup_entry",
+            return_value=True,
+        ),
+    ):
+        result = await _submit_local(hass, host="https://192.168.1.57")
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    # No MAC from Network or Drive: the console host is the identity.
+    assert result["result"].unique_id == "https://192.168.1.57"
+    assert CONF_CONSOLE_ID not in result["data"]

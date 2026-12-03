@@ -45,6 +45,11 @@ from custom_components.unifi_insights.const import (
     DOMAIN,
     SCAN_INTERVAL_DRIVE,
 )
+from custom_components.unifi_insights.data_transforms import (
+    drive_hub_online,
+    drive_storage_problem,
+    drive_storage_problem_attributes,
+)
 
 if TYPE_CHECKING:
     from unittest.mock import MagicMock, NonCallableMagicMock
@@ -259,6 +264,7 @@ async def test_drive_binary_sensor_offline_and_sparse_data_edge_cases(
         ),
         device_info=DriveDeviceInfo(name=None, model=None, firmware_version=None),
     )
+    mock_drive_client.base_url = None
     entry = _drive_entry(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -271,6 +277,13 @@ async def test_drive_binary_sensor_offline_and_sparse_data_edge_cases(
         "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
     )
     assert _state(hass, online_eid).state == STATE_OFF
+    # No firmware version or console URL: the hub device leaves both unset.
+    hub_device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, hub_id), entry.entry_id
+    )
+    assert hub_device is not None
+    assert hub_device.sw_version is None
+    assert hub_device.configuration_url is None
 
     # Non-mapping data / missing storage returns None safely.
     coordinator.data = {}
@@ -342,3 +355,12 @@ async def test_drive_online_recovers_from_offline_startup_state(
     async_fire_time_changed(hass, dt_util.utcnow() + 4 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert _state(hass, online_eid).state == STATE_ON
+
+
+def test_drive_hub_transforms_without_reported_state() -> None:
+    """No reported state counts as online; no storage gives no problem verdict."""
+    assert drive_hub_online({}) is True
+    assert drive_hub_online({"system_info": {"device_state": "  "}}) is True
+    assert drive_hub_online({"system_info": {"device_state": "OFFLINE"}}) is False
+    assert drive_storage_problem({"storage": None}) is None
+    assert drive_storage_problem_attributes({"storage": None}) is None

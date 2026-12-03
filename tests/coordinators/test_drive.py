@@ -13,6 +13,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api import (
@@ -561,3 +562,39 @@ async def test_drive_coordinator_trusts_empty_inventory_with_nothing_saved(
 
     assert coordinator.data["storage"]["disks"] == []
     assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-1"]
+
+
+async def test_drive_repair_labels_without_host_keep_short_names(
+    hass: HomeAssistant,
+) -> None:
+    """An entry without a host still raises Repairs; short names stay readable."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="UniFi - UNAS",
+        unique_id="aa:bb:cc:dd:ee:ff",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL,
+            CONF_API_KEY: "test_drive_key",
+            CONF_VERIFY_SSL: False,
+        },
+    )
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    client = _make_drive_client(
+        storage=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-1", number=1, name="ab", status="FAILED")],
+            disks=[DrivePhysicalDisk(bay=1, id="disk-1", status="ONLINE")],
+        ),
+        system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF", name="ab"),
+    )
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    issues = [
+        issue
+        for (domain, _), issue in ir.async_get(hass).issues.items()
+        if domain == DOMAIN
+    ]
+    assert [i.translation_key for i in issues] == ["drive_pool_failed"]
+    # "ab" matches the console name but is too short to count as sensitive.
+    assert issues[0].translation_placeholders == {"pool": "ab"}

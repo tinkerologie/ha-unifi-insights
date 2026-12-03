@@ -44,6 +44,7 @@ from .coordinators.drive import (
     UnifiInsightsDriveCoordinator,
     drive_disk_key,
     drive_pool_key,
+    drive_storage_records,
 )
 from .coordinators.facade import FacadeOwner
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
@@ -1366,21 +1367,6 @@ def async_resolve_drive_hub_device_id(
     )
 
 
-def _drive_storage_collection(
-    data: Mapping[str, Any] | None, collection_key: str
-) -> list[Mapping[str, Any]]:
-    """Return a list of mapping records from ``storage[collection_key]``."""
-    if not isinstance(data, Mapping):
-        return []
-    storage = data.get("storage")
-    if not isinstance(storage, Mapping):
-        return []
-    items = storage.get(collection_key)
-    if not isinstance(items, list):
-        return []
-    return [item for item in items if isinstance(item, Mapping)]
-
-
 def _find_drive_record(
     data: Mapping[str, Any] | None,
     collection_key: str,
@@ -1388,7 +1374,8 @@ def _find_drive_record(
     target_key: str,
 ) -> Mapping[str, Any] | None:
     """Find a storage pool or physical disk record by its stable key."""
-    for item in _drive_storage_collection(data, collection_key):
+    storage = data.get("storage") if isinstance(data, Mapping) else None
+    for item in drive_storage_records(storage, collection_key):
         if key_fn(item) == target_key:
             return item
     return None

@@ -54,6 +54,7 @@ from .const import (
 from .coordinators.drive import (
     UnifiInsightsDriveCoordinator,
     drive_ready_signal,
+    drive_storage_records,
 )
 from .data_transforms import (
     THREAD_DEVICE_TYPES,
@@ -1558,38 +1559,32 @@ def async_setup_drive_binary_sensors(
             if isinstance(coordinator.data, Mapping)
             else None
         )
-        if not isinstance(storage, Mapping):
-            return
-        pools = storage.get("pools")
-        disks = storage.get("disks")
         active_items: set[tuple[str, str]] = set()
         pending: list[tuple[str, str, UnifiDriveBinarySensorEntityDescription]] = []
-
-        if isinstance(pools, list):
-            for pool in pools:
-                if not isinstance(pool, Mapping):
+        for kind, records, key_fn, descriptions in (
+            (
+                "pool",
+                drive_storage_records(storage, "pools"),
+                drive_pool_key,
+                DRIVE_POOL_BINARY_SENSORS,
+            ),
+            (
+                "disk",
+                drive_storage_records(storage, "disks"),
+                drive_disk_key,
+                DRIVE_DISK_BINARY_SENSORS,
+            ),
+        ):
+            for record in records:
+                item_key = key_fn(record)
+                if item_key is None:
                     continue
-                pool_key = drive_pool_key(pool)
-                if pool_key is None:
-                    continue
-                active_items.add(("pool", pool_key))
-                for description in DRIVE_POOL_BINARY_SENSORS:
-                    key = ("pool", pool_key, description.key)
-                    if key not in known_keys:
-                        pending.append(("pool", pool_key, description))
-
-        if isinstance(disks, list):
-            for disk in disks:
-                if not isinstance(disk, Mapping):
-                    continue
-                disk_key = drive_disk_key(disk)
-                if disk_key is None:
-                    continue
-                active_items.add(("disk", disk_key))
-                for description in DRIVE_DISK_BINARY_SENSORS:
-                    key = ("disk", disk_key, description.key)
-                    if key not in known_keys:
-                        pending.append(("disk", disk_key, description))
+                active_items.add((kind, item_key))
+                pending.extend(
+                    (kind, item_key, description)
+                    for description in descriptions
+                    if (kind, item_key, description.key) not in known_keys
+                )
 
         # Drop keys for removed pools/disks so re-insertion re-registers them.
         if coordinator.last_update_success:

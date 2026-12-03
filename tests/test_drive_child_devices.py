@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -72,7 +74,7 @@ from custom_components.unifi_insights.sensor import (
 )
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock, NonCallableMagicMock
+    from unittest.mock import NonCallableMagicMock
 
     from homeassistant.core import HomeAssistant, State
 
@@ -1194,3 +1196,31 @@ async def test_drive_omitted_collection_restarts_empty_confirmation(
 
     assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
     assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-1"]
+
+
+def test_drive_child_binary_sensor_without_attributes_fn(
+    hass: HomeAssistant,
+) -> None:
+    """A pool or disk binary sensor whose description has no attributes has none."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "storage": {
+            "pools": [{"id": "pool-1", "status": "HEALTHY"}],
+            "disks": [{"bay": 1, "id": "disk-1", "status": "ONLINE"}],
+        }
+    }
+    coordinator.hub_identifier = "drive_hub"
+    pool_sensor = UnifiDrivePoolBinarySensor(
+        coordinator,
+        replace(DRIVE_POOL_BINARY_SENSORS[0], attributes_fn=None),
+        "pool-1",
+        "hub-device",
+    )
+    disk_sensor = UnifiDriveDiskBinarySensor(
+        coordinator,
+        replace(DRIVE_DISK_BINARY_SENSORS[0], attributes_fn=None),
+        "disk-1",
+        "hub-device",
+    )
+    assert pool_sensor.extra_state_attributes is None
+    assert disk_sensor.extra_state_attributes is None

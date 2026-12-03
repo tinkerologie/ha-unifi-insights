@@ -9,7 +9,7 @@ import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import urlparse
 
 from homeassistant.const import CONF_API_KEY, CONF_HOST
@@ -220,22 +220,31 @@ def drive_disk_key(disk: Mapping[str, Any]) -> str | None:
     return None
 
 
+def drive_storage_records(storage: object, key: str) -> list[Mapping[str, Any]]:
+    """Return the mapping records in ``storage[key]``, or none when malformed."""
+    records = storage.get(key) if isinstance(storage, Mapping) else None
+    return (
+        [r for r in records if isinstance(r, Mapping)]
+        if isinstance(records, list)
+        else []
+    )
+
+
 def drive_active_child_identifiers(
     hub_identifier: str, storage: Mapping[str, Any]
 ) -> set[str]:
     """Return all active Drive pool and disk child device identifiers."""
-    active: set[str] = set()
-    pools = storage.get("pools")
-    if isinstance(pools, list):
-        for pool in pools:
-            if isinstance(pool, Mapping) and (pool_key := drive_pool_key(pool)):
-                active.add(f"{hub_identifier}_pool_{pool_key}")
-    disks = storage.get("disks")
-    if isinstance(disks, list):
-        for disk in disks:
-            if isinstance(disk, Mapping) and (disk_key := drive_disk_key(disk)):
-                active.add(f"{hub_identifier}_disk_{disk_key}")
-    return active
+    pools = {
+        f"{hub_identifier}_pool_{key}"
+        for pool in drive_storage_records(storage, "pools")
+        if (key := drive_pool_key(pool))
+    }
+    disks = {
+        f"{hub_identifier}_disk_{key}"
+        for disk in drive_storage_records(storage, "disks")
+        if (key := drive_disk_key(disk))
+    }
+    return pools | disks
 
 
 def _system_info_to_dict(system_info: DriveSystemInfo | None) -> dict[str, Any]:
@@ -354,19 +363,16 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "pools": f"{hub_identifier}_pool_",
             "disks": f"{hub_identifier}_disk_",
         }
-        saved: set[str] = set()
-        for device in dr.async_entries_for_config_entry(
-            dr.async_get(self.hass), self.config_entry.entry_id
-        ):
-            for domain, identifier in device.identifiers:
-                if domain != DOMAIN:
-                    continue
-                saved.update(
-                    key
-                    for key, prefix in prefixes.items()
-                    if identifier.startswith(prefix)
-                )
-        return saved
+        return {
+            key
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(self.hass), self.config_entry.entry_id
+            )
+            for domain, identifier in device.identifiers
+            if domain == DOMAIN
+            for key, prefix in prefixes.items()
+            if identifier.startswith(prefix)
+        }
 
     def _empty_snapshot(self) -> dict[str, Any]:
         """Return an empty Drive coordinator snapshot."""
@@ -459,7 +465,7 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if isinstance(system_info_result, DriveSystemInfo):
             self._system_info = system_info_result
-        elif isinstance(system_info_result, Exception):
+        else:
             _LOGGER.debug(
                 "Drive coordinator: optional system info unavailable (%s)",
                 type(system_info_result).__name__,
@@ -477,27 +483,23 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         previous_storage = (
             self.data.get("storage") if isinstance(self.data, Mapping) else None
         )
-        # Only a collection the console listed with items removes child devices.
-        full_inventory = dict.fromkeys(_DRIVE_STORAGE_COLLECTIONS, False)
-        storage_dict: dict[str, Any] = {key: [] for key in _DRIVE_STORAGE_COLLECTIONS}
-        if isinstance(storage_result, DriveStorageInfo):
-            storage_dict = storage_result.model_dump()
-            saved_children = self._saved_child_collections(hub_identifier)
-            for key in _DRIVE_STORAGE_COLLECTIONS:
-                reply = storage_dict.get(key) or []
-                previous = (
-                    previous_storage.get(key)
-                    if isinstance(previous_storage, Mapping)
-                    else None
-                )
-                full_inventory[key] = bool(reply)
-                storage_dict[key] = self._settle_collection(
-                    key,
-                    reply,
-                    previous if isinstance(previous, list) else [],
-                    reported=key in storage_result.model_fields_set,
-                    has_saved_children=key in saved_children,
-                )
+        # Exceptions were raised above, so the core reads are the models now.
+        storage = cast("DriveStorageInfo", storage_result)
+        storage_dict: dict[str, Any] = storage.model_dump()
+        saved_children = self._saved_child_collections(hub_identifier)
+        for key in _DRIVE_STORAGE_COLLECTIONS:
+            previous = (
+                previous_storage.get(key)
+                if isinstance(previous_storage, Mapping)
+                else None
+            )
+            storage_dict[key] = self._settle_collection(
+                key,
+                storage_dict.get(key) or [],
+                previous if isinstance(previous, list) else [],
+                reported=key in storage.model_fields_set,
+                has_saved_children=key in saved_children,
+            )
 
         device_dict = (
             device_result.model_dump()
@@ -511,14 +513,14 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fan_control_result, DriveFanControl, "fan-control"
         )
 
-        if isinstance(storage_result, DriveStorageInfo):
-            self._cleanup_stale_child_devices(
-                hub_identifier,
-                storage_dict,
-                clean_pools=full_inventory["pools"],
-                clean_disks=full_inventory["disks"],
-            )
-            self._sync_repair_issues(storage_dict, system_dict)
+        # Only a collection the console listed with items removes child devices.
+        self._cleanup_stale_child_devices(
+            hub_identifier,
+            storage_dict,
+            clean_pools=bool(storage.pools),
+            clean_disks=bool(storage.disks),
+        )
+        self._sync_repair_issues(storage_dict, system_dict)
 
         return {
             "system_info": system_dict,

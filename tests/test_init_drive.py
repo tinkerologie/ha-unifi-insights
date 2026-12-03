@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -573,3 +573,52 @@ async def test_drive_rediscovery_keeps_checking_when_drive_refresh_fails(
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.runtime_data.drive_coordinator is not None
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_setup_retry_closes_validated_drive_client(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Drive works but Protect is still starting: retry setup, close Drive."""
+    _seed_drive(mock_drive_client)
+    mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
+        "No Network", status_code=404
+    )
+    mock_protect_client.cameras.get_all.side_effect = UniFiTimeoutError("starting")
+    entry = _entry(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    mock_drive_client.close.assert_awaited()
+
+
+async def test_setup_failure_after_drive_coordinator_closes_drive_client(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """A failure while forwarding platforms still closes the Drive client."""
+    _seed_drive(mock_drive_client)
+    mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
+        "No Network", status_code=404
+    )
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    entry = _entry(hass)
+
+    with patch.object(
+        hass.config_entries,
+        "async_forward_entry_setups",
+        side_effect=RuntimeError("platform setup failed"),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    mock_drive_client.close.assert_awaited()
