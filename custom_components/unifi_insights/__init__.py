@@ -7,6 +7,8 @@ import asyncio
 import copy
 import logging
 from dataclasses import dataclass, field
+from datetime import timedelta
+from functools import partial
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final, TypeAlias, TypeIs
 from urllib.parse import unquote
@@ -14,10 +16,11 @@ from urllib.parse import unquote
 import homeassistant.helpers.config_validation as cv
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL, Platform
-from homeassistant.core import callback
+from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util.hass_dict import HassKey
 from unifi_official_api import (
     ApiKeyAuth,
@@ -128,7 +131,8 @@ from .websocket_api import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine, Mapping
+    from collections.abc import Callable, Coroutine, Mapping
+    from datetime import datetime
 
     from aiohttp import ClientSession
     from homeassistant.core import HomeAssistant
@@ -254,6 +258,89 @@ _INCONCLUSIVE = "inconclusive"
 def _clear_setup_probe_attempts(hass: HomeAssistant, entry_id: str) -> None:
     """Forget an entry's setup retry budget."""
     hass.data.get(_SETUP_PROBE_ATTEMPTS, {}).pop(entry_id, None)
+
+
+# Gaps between Drive re-checks after setup loaded without Drive, each counted
+# from the previous one: checks at about 1, 5 and 20 minutes, which covers a
+# console still starting Drive or finishing an update.
+DRIVE_REDISCOVERY_DELAYS: Final = (
+    timedelta(minutes=1),
+    timedelta(minutes=4),
+    timedelta(minutes=15),
+)
+# Entries reloaded by a Drive re-check. If Drive is gone again at that setup,
+# no new re-checks start, so a flapping Drive cannot reload the entry forever.
+_DRIVE_REDISCOVERY_RELOADED: HassKey[set[str]] = HassKey(
+    f"{DOMAIN}_drive_rediscovery_reloaded"
+)
+
+
+@callback
+def _async_schedule_drive_rediscovery(
+    hass: HomeAssistant,
+    entry: UnifiInsightsConfigEntry,
+    client_factory: Callable[[], UniFiDriveClient],
+) -> None:
+    """
+    Re-check Drive a few times after setup and reload the entry once it answers.
+
+    Setup loads without Drive when, with another application already working,
+    the Drive proxy answers with the UniFi OS web page or stays unreachable
+    after the setup retries. A console without Drive always answers that way,
+    so setup does not wait on it; a console still starting Drive answers that
+    way only for a while. These quiet re-checks tell the two apart: the first
+    time Drive answers with storage data the entry reloads with Drive, and
+    after the last re-check nothing more is scheduled. Unloading the entry
+    stops the re-checks, including one already running.
+    """
+    reloaded = hass.data.setdefault(_DRIVE_REDISCOVERY_RELOADED, set())
+    if entry.entry_id in reloaded:
+        reloaded.discard(entry.entry_id)
+        _LOGGER.debug("UniFi Drive gone again after a re-check reload; not re-checking")
+        return
+
+    cancel: CALLBACK_TYPE | None = None
+    stopped = False
+    attempt = 0
+
+    async def recheck(_now: datetime) -> None:
+        nonlocal attempt, cancel
+        cancel = None
+        client = client_factory()
+        try:
+            probe = await async_probe_drive(client)
+        finally:
+            await _async_close_drive(client)
+        if stopped:
+            return
+        if probe.status is ProbeStatus.AVAILABLE:
+            _LOGGER.info(
+                "UniFi Drive is now available on this console; reloading the "
+                "entry to add Drive monitoring"
+            )
+            reloaded.add(entry.entry_id)
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+            return
+        attempt += 1
+        if attempt < len(DRIVE_REDISCOVERY_DELAYS):
+            _LOGGER.debug("UniFi Drive still not available (%s)", probe.status)
+            cancel = async_call_later(hass, DRIVE_REDISCOVERY_DELAYS[attempt], recheck)
+            return
+        _LOGGER.debug(
+            "UniFi Drive not available after %d re-checks; reload the entry to "
+            "check again",
+            attempt,
+        )
+
+    @callback
+    def stop() -> None:
+        nonlocal stopped
+        stopped = True
+        if cancel is not None:
+            cancel()
+
+    cancel = async_call_later(hass, DRIVE_REDISCOVERY_DELAYS[0], recheck)
+    entry.async_on_unload(stop)
 
 
 def _innerspace_key_accepted_elsewhere(
@@ -589,12 +676,17 @@ async def async_setup_entry(
                 session=websession,
             )
             _LOGGER.debug("Initializing UniFi Drive API client (LOCAL)")
-            drive_api: UniFiDriveClient | None = UniFiDriveClient(
+            local_drive_factory = partial(
+                UniFiDriveClient,
                 auth=auth,
                 base_url=entry.data.get(CONF_HOST, DEFAULT_API_HOST),
                 timeout=30,
                 session=websession,
             )
+            drive_client_factory: Callable[[], UniFiDriveClient] | None = (
+                local_drive_factory
+            )
+            drive_api: UniFiDriveClient | None = local_drive_factory()
         else:
             _LOGGER.debug("Initializing UniFi Protect API client (REMOTE)")
             protect_api = UniFiProtectClient(
@@ -612,6 +704,7 @@ async def async_setup_entry(
                 timeout=30,
                 session=websession,
             )
+            drive_client_factory = None
             drive_api = None
 
         # Probe Network, Protect, InnerSpace, and (local) Drive applications.
@@ -985,6 +1078,16 @@ async def async_setup_entry(
     # no reload: a reload would reconcile rows the toggle must leave alone.
     if entry.data != applied_data or options_watch.changed:
         hass.config_entries.async_schedule_reload(entry.entry_id)
+    # Drive answered with the web page or stayed unreachable while another
+    # application loaded: it may still be starting, so check again later.
+    if drive_client is not None:
+        hass.data.get(_DRIVE_REDISCOVERY_RELOADED, set()).discard(entry.entry_id)
+    elif (
+        drive_client_factory is not None
+        and drive_probe is not None
+        and drive_probe.status is ProbeStatus.UNREACHABLE
+    ):
+        _async_schedule_drive_rediscovery(hass, entry, drive_client_factory)
     _LOGGER.info("UniFi Insights integration setup completed successfully")
     return True
 

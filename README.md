@@ -890,7 +890,9 @@ UniFi Drive monitoring works on **Local** console entries (including Drive-only 
 
 ### Drive devices and entities
 
-The integration creates one Drive hub device and links child Home Assistant devices for each storage pool and each physical disk. Removed pools and disks are cleaned up automatically after a successful poll.
+The integration creates one Drive hub device and links child Home Assistant devices for each storage pool and each physical disk. Removed pools and disks are cleaned up automatically after a successful poll. An empty pool or disk list must repeat on three polls in a row (about a minute) before devices are removed. An incomplete reply never deletes devices or your entity settings.
+
+Drive can still be starting when Home Assistant loads the entry. If Network, Protect, or InnerSpace already works, the entry loads without Drive. It checks for Drive again after 1, 5, and 20 minutes and reloads as soon as Drive answers. After the last check, reload the entry to look again.
 
 | Scope         | Entity                                                                  | Type          | Notes                                                                    |
 | ------------- | ----------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |

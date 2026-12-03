@@ -40,6 +40,7 @@ from custom_components.unifi_insights.const import (
     CONF_CONSOLE_ID,
     CONNECTION_TYPE_LOCAL,
     DOMAIN,
+    MAX_CONSECUTIVE_MISSING_POLLS,
     SCAN_INTERVAL_DRIVE,
 )
 from custom_components.unifi_insights.coordinators import (
@@ -442,7 +443,7 @@ async def test_drive_coordinator_html_redirect_through_real_client_does_not_reau
 async def test_drive_coordinator_partial_storage_preserves_omitted_collections(
     hass: HomeAssistant,
 ) -> None:
-    """Partial DriveStorageInfo preserves omitted collections; explicit [] clears."""
+    """Partial DriveStorageInfo preserves omitted collections; confirmed [] clears."""
     entry = _make_entry(hass)
     client = _make_drive_client()
     coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
@@ -483,8 +484,13 @@ async def test_drive_coordinator_partial_storage_preserves_omitted_collections(
     assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-2"]
     assert [d["id"] for d in coordinator.data["storage"]["disks"]] == ["disk-2"]
 
-    # Explicit empty lists DO clear existing collections
+    # Explicit empty lists clear existing collections only once confirmed by
+    # consecutive replies; until then the previous inventory is kept.
     client.get_storage = AsyncMock(return_value=DriveStorageInfo(pools=[], disks=[]))
+    for _ in range(MAX_CONSECUTIVE_MISSING_POLLS - 1):
+        await coordinator.async_refresh()
+        assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-2"]
+        assert [d["id"] for d in coordinator.data["storage"]["disks"]] == ["disk-2"]
     await coordinator.async_refresh()
 
     assert coordinator.data["storage"]["pools"] == []
@@ -534,3 +540,24 @@ async def test_drive_coordinator_refreshes_system_info_and_caches_on_error(
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
     assert coordinator.data["system_info"]["device_state"] == "ONLINE"
+
+
+async def test_drive_coordinator_trusts_empty_inventory_with_nothing_saved(
+    hass: HomeAssistant,
+) -> None:
+    """A new console with no pools yet is empty at once, with no confirmation wait."""
+    entry = _make_entry(hass)
+    client = _make_drive_client(storage=DriveStorageInfo(pools=[], disks=[]))
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    client.get_storage = AsyncMock(
+        return_value=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")],
+            disks=[],
+        )
+    )
+    await coordinator.async_refresh()
+
+    assert coordinator.data["storage"]["disks"] == []
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-1"]

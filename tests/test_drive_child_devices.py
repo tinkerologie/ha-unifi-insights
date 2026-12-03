@@ -50,6 +50,7 @@ from custom_components.unifi_insights.const import (
     CONF_CONSOLE_ID,
     CONNECTION_TYPE_LOCAL,
     DOMAIN,
+    MAX_CONSECUTIVE_MISSING_POLLS,
     SCAN_INTERVAL_DRIVE,
 )
 from custom_components.unifi_insights.coordinators.drive import (
@@ -1024,10 +1025,18 @@ async def test_drive_partial_storage_reply_preserves_saved_child_devices(
         is not None
     )
 
-    # Explicit empty lists clean up removed pool/disk child devices
+    # Explicit empty lists clean up removed pool/disk child devices once the
+    # empty inventory is confirmed by consecutive replies.
     mock_drive_client.get_storage.return_value = DriveStorageInfo(pools=[], disks=[])
-    async_fire_time_changed(hass, initial_time + 6 * SCAN_INTERVAL_DRIVE)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    for poll in range(MAX_CONSECUTIVE_MISSING_POLLS):
+        async_fire_time_changed(
+            hass, initial_time + (6 + 2 * poll) * SCAN_INTERVAL_DRIVE
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+        if poll < MAX_CONSECUTIVE_MISSING_POLLS - 1:
+            assert dev_reg.async_get_device_by_identifier(
+                (DOMAIN, f"{hub_id}_pool_pool-1"), entry.entry_id
+            )
 
     assert (
         dev_reg.async_get_device_by_identifier(
@@ -1047,3 +1056,149 @@ async def test_drive_partial_storage_reply_preserves_saved_child_devices(
         )
         is None
     )
+
+
+async def test_drive_null_storage_collections_need_confirmation_before_cleanup(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """A null/empty pools or disks reply only removes children once confirmed."""
+    disk = DrivePhysicalDisk(
+        bay=1, id="disk-1", name="Drive 1", status="ONLINE", smart_status="PASSED"
+    )
+    pool = DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")
+    _setup_drive_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=DriveStorageInfo(pools=[pool], disks=[disk]),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    hub_id = coordinator.hub_identifier
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    pool_id = (DOMAIN, f"{hub_id}_pool_pool-1")
+    disk_id = (DOMAIN, f"{hub_id}_disk_disk-1")
+    now = dt_util.utcnow()
+
+    async def poll(storage: DriveStorageInfo) -> None:
+        nonlocal now
+        mock_drive_client.get_storage.return_value = storage
+        now += 2 * SCAN_INTERVAL_DRIVE
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # The library turns "pools": null into an empty list. Two null replies in a
+    # row are not enough to drop the saved pool; its entity keeps its state.
+    null_pools = DriveStorageInfo.model_validate({"pools": None, "disks": [disk]})
+    await poll(null_pools)
+    await poll(null_pools)
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+    pool_problem = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_pool_pool-1_drive_pool_problem"
+    )
+    assert _state(hass, pool_problem).state == STATE_OFF
+
+    # A non-empty reply resets the confirmation count.
+    await poll(DriveStorageInfo(pools=[pool], disks=[disk]))
+    await poll(null_pools)
+    await poll(null_pools)
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+
+    # The third consecutive empty reply confirms the removal.
+    await poll(null_pools)
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id) is None
+    assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id)
+
+    # Disks follow the same rule independently of pools.
+    empty_disks = DriveStorageInfo(pools=[pool], disks=[])
+    await poll(empty_disks)
+    await poll(empty_disks)
+    assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id)
+    await poll(empty_disks)
+    assert dev_reg.async_get_device_by_identifier(disk_id, entry.entry_id) is None
+
+
+async def test_drive_null_reply_after_restart_keeps_saved_child_devices(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """The first replies after a reload are checked against saved devices."""
+    pool = DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")
+    disk = DrivePhysicalDisk(bay=1, id="disk-1", status="ONLINE")
+    _setup_drive_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=DriveStorageInfo(pools=[pool], disks=[disk]),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    pool_id = (DOMAIN, f"{coordinator.hub_identifier}_pool_pool-1")
+    dev_reg = dr.async_get(hass)
+
+    # Reload: the new coordinator starts with no inventory in memory, and its
+    # first refresh gets a null pools collection.
+    mock_drive_client.get_storage.return_value = DriveStorageInfo.model_validate(
+        {"pools": None, "disks": [disk]}
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+
+    now = dt_util.utcnow()
+    for poll in range(1, MAX_CONSECUTIVE_MISSING_POLLS):
+        assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+        async_fire_time_changed(hass, now + 2 * poll * SCAN_INTERVAL_DRIVE)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id) is None
+
+
+async def test_drive_omitted_collection_restarts_empty_confirmation(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Empty replies only count when they come in a row."""
+    pool = DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")
+    disk = DrivePhysicalDisk(bay=1, id="disk-1", status="ONLINE")
+    _setup_drive_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=DriveStorageInfo(pools=[pool], disks=[disk]),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    pool_id = (DOMAIN, f"{coordinator.hub_identifier}_pool_pool-1")
+    dev_reg = dr.async_get(hass)
+
+    null_pools = DriveStorageInfo.model_validate({"pools": None, "disks": [disk]})
+    omitted_pools = DriveStorageInfo.model_validate({"disks": [disk]})
+    now = dt_util.utcnow()
+    for step, reply in enumerate(
+        (null_pools, omitted_pools, null_pools, omitted_pools, null_pools), 1
+    ):
+        mock_drive_client.get_storage.return_value = reply
+        async_fire_time_changed(hass, now + 2 * step * SCAN_INTERVAL_DRIVE)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert dev_reg.async_get_device_by_identifier(pool_id, entry.entry_id)
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-1"]

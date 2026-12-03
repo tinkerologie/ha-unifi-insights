@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,7 +12,8 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from unifi_official_api import (
     UniFiConnectionError,
     UniFiNotFoundError,
@@ -24,7 +26,10 @@ from unifi_official_api.drive import (
     DriveSystemInfo,
 )
 
-from custom_components.unifi_insights import async_remove_config_entry_device
+from custom_components.unifi_insights import (
+    DRIVE_REDISCOVERY_DELAYS,
+    async_remove_config_entry_device,
+)
 from custom_components.unifi_insights.const import (
     CONF_CONNECTION_TYPE,
     CONF_CONSOLE_ID,
@@ -358,3 +363,208 @@ async def test_setup_active_console_drive_timeout_still_retries_partial(
     await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+_DRIVE_HTML = (
+    "UniFi Drive proxy returned HTML response (status 200); "
+    "console may be booting or updating"
+)
+
+
+def _seed_network_console(mock_network_client: MagicMock) -> None:
+    mock_network_client.sites.get_all.return_value = [
+        {"id": "default", "name": "Default", "desc": "Default"}
+    ]
+    mock_network_client.devices.get_all.return_value = [
+        {
+            "id": "gw1",
+            "name": "UDM Pro",
+            "model": "UDM Pro",
+            "type": "udm",
+            "mac": "11:22:33:44:55:66",
+            "macAddress": "11:22:33:44:55:66",
+            "state": "ONLINE",
+            "is_gateway": True,
+        }
+    ]
+
+
+def _network_console_with_drive_html(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> MockConfigEntry:
+    """Return an entry for a Network console whose Drive proxy serves the web UI."""
+    _seed_network_console(mock_network_client)
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    mock_drive_client.get_storage.side_effect = UniFiConnectionError(_DRIVE_HTML)
+    return _entry(hass)
+
+
+async def test_drive_rediscovered_after_startup_reloads_entry_with_drive(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Drive still starting at setup is picked up later without a manual reload."""
+    entry = _network_console_with_drive_html(
+        hass, mock_network_client, mock_protect_client, mock_drive_client
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.drive_coordinator is None
+
+    # First re-check: Drive still answering with the web UI page.
+    now = dt_util.utcnow()
+    async_fire_time_changed(hass, now + DRIVE_REDISCOVERY_DELAYS[0])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.drive_coordinator is None
+
+    # Drive finishes starting: the next re-check reloads the entry with Drive.
+    _seed_drive(mock_drive_client)
+    async_fire_time_changed(
+        hass, now + DRIVE_REDISCOVERY_DELAYS[0] + DRIVE_REDISCOVERY_DELAYS[1]
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.drive_coordinator is not None
+
+
+async def test_drive_rediscovery_is_bounded_and_silent_without_drive(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """A console without Drive gets a few quiet re-checks, then none."""
+    entry = _network_console_with_drive_html(
+        hass, mock_network_client, mock_protect_client, mock_drive_client
+    )
+    with caplog.at_level(logging.DEBUG, logger="custom_components.unifi_insights"):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        setup_calls = mock_drive_client.get_storage.await_count
+
+        when = dt_util.utcnow()
+        for delay in (*DRIVE_REDISCOVERY_DELAYS, *DRIVE_REDISCOVERY_DELAYS):
+            when += delay
+            async_fire_time_changed(hass, when)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert mock_drive_client.get_storage.await_count == setup_calls + len(
+        DRIVE_REDISCOVERY_DELAYS
+    )
+    assert entry.runtime_data.drive_coordinator is None
+    assert entry.state is ConfigEntryState.LOADED
+    assert not [
+        record
+        for record in caplog.records
+        if record.name.startswith("custom_components.unifi_insights")
+        and record.levelno >= logging.WARNING
+    ]
+
+
+async def test_drive_rediscovery_stops_when_entry_unloads(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Unloading the entry cancels any pending Drive re-check."""
+    entry = _network_console_with_drive_html(
+        hass, mock_network_client, mock_protect_client, mock_drive_client
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    calls = mock_drive_client.get_storage.await_count
+
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + sum(DRIVE_REDISCOVERY_DELAYS, timedelta())
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert mock_drive_client.get_storage.await_count == calls
+
+
+async def test_drive_rediscovery_ignores_result_after_unload_mid_check(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """A re-check that finishes after unload neither reloads nor reschedules."""
+    entry = _network_console_with_drive_html(
+        hass, mock_network_client, mock_protect_client, mock_drive_client
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def unload_then_answer() -> DriveStorageInfo:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        return DriveStorageInfo(pools=[DriveStoragePool(id="pool-1")])
+
+    mock_drive_client.get_storage.side_effect = unload_then_answer
+    mock_drive_client.close.side_effect = UniFiConnectionError("socket gone")
+    async_fire_time_changed(hass, dt_util.utcnow() + DRIVE_REDISCOVERY_DELAYS[0])
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    calls = mock_drive_client.get_storage.await_count
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + sum(DRIVE_REDISCOVERY_DELAYS, timedelta())
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_drive_client.get_storage.await_count == calls
+
+
+async def test_drive_rediscovery_reload_does_not_loop_when_drive_flaps(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """A re-check reload that finds Drive gone again starts no new re-checks."""
+    entry = _network_console_with_drive_html(
+        hass, mock_network_client, mock_protect_client, mock_drive_client
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Drive answers the re-check, then serves the web page again at the reload.
+    answers = iter([DriveStorageInfo(pools=[DriveStoragePool(id="pool-1")])])
+
+    async def flap() -> DriveStorageInfo:
+        try:
+            return next(answers)
+        except StopIteration:
+            raise UniFiConnectionError(_DRIVE_HTML) from None
+
+    mock_drive_client.get_storage.side_effect = flap
+    now = dt_util.utcnow() + DRIVE_REDISCOVERY_DELAYS[0]
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.drive_coordinator is None
+    calls = mock_drive_client.get_storage.await_count
+
+    for delay in DRIVE_REDISCOVERY_DELAYS:
+        now += delay
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_drive_client.get_storage.await_count == calls
+
+    # A later ordinary reload checks for Drive again.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    calls = mock_drive_client.get_storage.await_count
+    async_fire_time_changed(hass, now + DRIVE_REDISCOVERY_DELAYS[0] * 2)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_drive_client.get_storage.await_count == calls + 1

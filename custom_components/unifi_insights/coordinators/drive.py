@@ -33,6 +33,7 @@ from custom_components.unifi_insights.const import (
     CONF_CONSOLE_ID,
     DOMAIN,
     DRIVE_DEVICE_PREFIX,
+    MAX_CONSECUTIVE_MISSING_POLLS,
     SCAN_INTERVAL_DRIVE,
 )
 from custom_components.unifi_insights.data_transforms import (
@@ -62,6 +63,7 @@ DRIVE_POOL_FAILED_STATUSES: Final = frozenset(
     }
 )
 
+_DRIVE_STORAGE_COLLECTIONS: Final = ("pools", "disks", "cache_slots")
 _MAX_REPAIR_LABEL_LEN: Final = 48
 _MIN_SENSITIVE_LABEL_LEN: Final = 3
 _MIN_PRINTABLE_ORD: Final = 32
@@ -290,7 +292,73 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._unavailable_logged = False
         self._active_repair_issue_ids: set[str] = set()
+        self._empty_collection_polls: dict[str, int] = {}
         self.data = self._empty_snapshot()
+
+    def _settle_collection(
+        self,
+        key: str,
+        reply: list[Any],
+        previous: list[Any],
+        *,
+        reported: bool,
+        has_saved_children: bool,
+    ) -> tuple[list[Any], bool]:
+        """
+        Return one storage collection to publish and whether it is authoritative.
+
+        A non-empty list is a full inventory. An empty one is not trusted at
+        once: the library turns a ``null`` collection into ``[]``, so an
+        incomplete reply looks the same as a console with nothing in it. When
+        there is something to lose (an earlier inventory, or child devices
+        saved in the registry, as after a restart) the collection must come
+        back empty on ``MAX_CONSECUTIVE_MISSING_POLLS`` polls in a row; until
+        then the previous inventory is kept, so a partial reply never deletes
+        child devices or the entity settings saved on them. A reply that
+        leaves the collection out is no evidence and restarts the count.
+        """
+        if reply:
+            self._empty_collection_polls.pop(key, None)
+            return reply, True
+        if not reported:
+            self._empty_collection_polls.pop(key, None)
+            return list(previous), False
+        if not previous and not has_saved_children:
+            self._empty_collection_polls.pop(key, None)
+            return [], True
+        polls = self._empty_collection_polls.get(key, 0) + 1
+        if polls >= MAX_CONSECUTIVE_MISSING_POLLS:
+            self._empty_collection_polls.pop(key, None)
+            return [], True
+        self._empty_collection_polls[key] = polls
+        _LOGGER.debug(
+            "%s: Drive reported no %s (%d of %d); keeping the previous inventory",
+            self.name,
+            key,
+            polls,
+            MAX_CONSECUTIVE_MISSING_POLLS,
+        )
+        return list(previous), False
+
+    def _saved_child_collections(self, hub_identifier: str) -> set[str]:
+        """Return the collections (pools, disks) with child devices in the registry."""
+        prefixes = {
+            "pools": f"{hub_identifier}_pool_",
+            "disks": f"{hub_identifier}_disk_",
+        }
+        saved: set[str] = set()
+        for device in dr.async_entries_for_config_entry(
+            dr.async_get(self.hass), self.config_entry.entry_id
+        ):
+            for domain, identifier in device.identifiers:
+                if domain != DOMAIN:
+                    continue
+                saved.update(
+                    key
+                    for key, prefix in prefixes.items()
+                    if identifier.startswith(prefix)
+                )
+        return saved
 
     def _empty_snapshot(self) -> dict[str, Any]:
         """Return an empty Drive coordinator snapshot."""
@@ -393,37 +461,32 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._unavailable_logged = False
             _LOGGER.info("UniFi Drive is back online")
 
+        system_dict = _system_info_to_dict(self._system_info)
+        hub_identifier = (
+            f"{DRIVE_DEVICE_PREFIX}"
+            f"{resolve_drive_hub_id(self.config_entry, system_dict)}"
+        )
         previous_storage = (
             self.data.get("storage") if isinstance(self.data, Mapping) else None
         )
+        authoritative = dict.fromkeys(_DRIVE_STORAGE_COLLECTIONS, False)
+        storage_dict: dict[str, Any] = {key: [] for key in _DRIVE_STORAGE_COLLECTIONS}
         if isinstance(storage_result, DriveStorageInfo):
             storage_dict = storage_result.model_dump()
-            pools_reported = "pools" in storage_result.model_fields_set
-            disks_reported = "disks" in storage_result.model_fields_set
-            if (
-                not pools_reported
-                and isinstance(previous_storage, Mapping)
-                and isinstance(previous_pools := previous_storage.get("pools"), list)
-            ):
-                storage_dict["pools"] = list(previous_pools)
-            if (
-                not disks_reported
-                and isinstance(previous_storage, Mapping)
-                and isinstance(previous_disks := previous_storage.get("disks"), list)
-            ):
-                storage_dict["disks"] = list(previous_disks)
-            if (
-                "cache_slots" not in storage_result.model_fields_set
-                and isinstance(previous_storage, Mapping)
-                and isinstance(
-                    previous_cache := previous_storage.get("cache_slots"), list
+            saved_children = self._saved_child_collections(hub_identifier)
+            for key in _DRIVE_STORAGE_COLLECTIONS:
+                previous = (
+                    previous_storage.get(key)
+                    if isinstance(previous_storage, Mapping)
+                    else None
                 )
-            ):
-                storage_dict["cache_slots"] = list(previous_cache)
-        else:
-            pools_reported = False
-            disks_reported = False
-            storage_dict = {"pools": [], "disks": [], "cache_slots": []}
+                storage_dict[key], authoritative[key] = self._settle_collection(
+                    key,
+                    storage_dict.get(key) or [],
+                    previous if isinstance(previous, list) else [],
+                    reported=key in storage_result.model_fields_set,
+                    has_saved_children=key in saved_children,
+                )
 
         device_dict = (
             device_result.model_dump()
@@ -437,14 +500,12 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fan_control_result, DriveFanControl, "fan-control"
         )
 
-        system_dict = _system_info_to_dict(self._system_info)
         if isinstance(storage_result, DriveStorageInfo):
-            hub_id = resolve_drive_hub_id(self.config_entry, system_dict)
             self._cleanup_stale_child_devices(
-                f"{DRIVE_DEVICE_PREFIX}{hub_id}",
+                hub_identifier,
                 storage_dict,
-                clean_pools=pools_reported,
-                clean_disks=disks_reported,
+                clean_pools=authoritative["pools"],
+                clean_disks=authoritative["disks"],
             )
             self._sync_repair_issues(storage_dict, system_dict)
 
