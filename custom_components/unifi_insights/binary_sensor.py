@@ -50,7 +50,7 @@ from .const import (
     SMART_DETECT_VEHICLE,
     STORAGE_NEARLY_FULL_PERCENT,
 )
-from .coordinators.drive import UnifiInsightsDriveCoordinator
+from .coordinators.drive import UnifiInsightsDriveCoordinator, drive_storage_counts
 from .data_transforms import (
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
@@ -1365,30 +1365,6 @@ def discover_protect_security_binary_sensors(
 _DRIVE_OFFLINE_STATES: Final = frozenset(
     {"offline", "disconnected", "down", "stopped", "unavailable", "error"}
 )
-_DRIVE_PROBLEM_STATUSES: Final = frozenset(
-    {
-        "degraded",
-        "failed",
-        "failing",
-        "warning",
-        "error",
-        "critical",
-        "offline",
-        "unhealthy",
-        "bad",
-        "prefail",
-        "corrupted",
-        "crashed",
-        "missing",
-        "fault",
-        "faulted",
-    }
-)
-
-
-def _drive_status_is_problem(status: object) -> bool:
-    """Return True when a Drive pool or disk status indicates a problem."""
-    return isinstance(status, str) and status.strip().lower() in _DRIVE_PROBLEM_STATUSES
 
 
 def _drive_hub_online(data: Mapping[str, Any]) -> bool:
@@ -1402,37 +1378,9 @@ def _drive_hub_online(data: Mapping[str, Any]) -> bool:
     return True
 
 
-def _drive_storage_counts(
-    data: Mapping[str, Any],
-) -> tuple[int, int, int, int] | None:
-    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
-    storage = data.get("storage")
-    if not isinstance(storage, Mapping):
-        return None
-    raw_pools = storage.get("pools")
-    raw_disks = storage.get("disks")
-    pools = raw_pools if isinstance(raw_pools, list) else []
-    disks = raw_disks if isinstance(raw_disks, list) else []
-    degraded_pools = sum(
-        1
-        for pool in pools
-        if isinstance(pool, Mapping) and _drive_status_is_problem(pool.get("status"))
-    )
-    unhealthy_disks = sum(
-        1
-        for disk in disks
-        if isinstance(disk, Mapping)
-        and (
-            _drive_status_is_problem(disk.get("status"))
-            or _drive_status_is_problem(disk.get("smart_status"))
-        )
-    )
-    return len(pools), len(disks), degraded_pools, unhealthy_disks
-
-
 def _drive_storage_problem(data: Mapping[str, Any]) -> bool | None:
     """Return True when any Drive pool or disk reports a degraded/failing state."""
-    counts = _drive_storage_counts(data)
+    counts = drive_storage_counts(data)
     if counts is None:
         return None
     _, _, degraded_pools, unhealthy_disks = counts
@@ -1443,7 +1391,7 @@ def _drive_storage_problem_attributes(
     data: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """Return safe summary counts for the Drive storage problem sensor."""
-    counts = _drive_storage_counts(data)
+    counts = drive_storage_counts(data)
     if counts is None:
         return None
     pool_count, disk_count, degraded_pools, unhealthy_disks = counts

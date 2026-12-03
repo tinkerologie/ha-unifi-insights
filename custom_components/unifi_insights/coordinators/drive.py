@@ -7,13 +7,19 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.const import CONF_API_KEY
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from unifi_official_api import UniFiAuthenticationError, UniFiError
-from unifi_official_api.drive import DriveDeviceInfo, DriveStorageInfo, DriveSystemInfo
+from unifi_official_api.drive import (
+    DriveDeviceInfo,
+    DriveFanControl,
+    DriveNetworkIO,
+    DriveStorageInfo,
+    DriveSystemInfo,
+)
 
 from custom_components.unifi_insights.console_identity import (
     normalize_console_namespace,
@@ -31,6 +37,76 @@ if TYPE_CHECKING:
     from unifi_official_api.drive import UniFiDriveClient
 
 _LOGGER = logging.getLogger(__name__)
+
+DRIVE_PROBLEM_STATUSES: Final = frozenset(
+    {
+        "degraded",
+        "failed",
+        "failing",
+        "warning",
+        "error",
+        "critical",
+        "offline",
+        "unhealthy",
+        "bad",
+        "prefail",
+        "corrupted",
+        "crashed",
+        "missing",
+        "fault",
+        "faulted",
+    }
+)
+
+
+def drive_status_is_problem(status: object) -> bool:
+    """Return True when a Drive pool or disk status indicates a problem."""
+    return isinstance(status, str) and status.strip().lower() in DRIVE_PROBLEM_STATUSES
+
+
+def drive_storage_counts(
+    data: Mapping[str, Any],
+) -> tuple[int, int, int, int] | None:
+    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
+    storage = data.get("storage")
+    if not isinstance(storage, Mapping):
+        return None
+    raw_pools = storage.get("pools")
+    raw_disks = storage.get("disks")
+    pools = raw_pools if isinstance(raw_pools, list) else []
+    disks = raw_disks if isinstance(raw_disks, list) else []
+    degraded_pools = sum(
+        1
+        for pool in pools
+        if isinstance(pool, Mapping) and drive_status_is_problem(pool.get("status"))
+    )
+    unhealthy_disks = sum(
+        1
+        for disk in disks
+        if isinstance(disk, Mapping)
+        and (
+            drive_status_is_problem(disk.get("status"))
+            or drive_status_is_problem(disk.get("smart_status"))
+        )
+    )
+    return len(pools), len(disks), degraded_pools, unhealthy_disks
+
+
+def _resolve_optional_read[ModelT: (DriveNetworkIO, DriveFanControl)](
+    result: object,
+    model_type: type[ModelT],
+    label: str,
+) -> tuple[bool, dict[str, Any]]:
+    """Isolate optional Drive endpoint results without failing core telemetry."""
+    if isinstance(result, model_type):
+        return True, result.model_dump()
+    if isinstance(result, Exception):
+        _LOGGER.debug(
+            "Drive coordinator: optional %s unavailable (%s)",
+            label,
+            type(result).__name__,
+        )
+    return False, {}
 
 
 def _system_info_to_dict(system_info: DriveSystemInfo | None) -> dict[str, Any]:
@@ -99,8 +175,26 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "system_info": _system_info_to_dict(self._system_info),
             "device_info": {},
             "storage": {"pools": [], "disks": [], "cache_slots": []},
+            "network_io": {},
+            "fan_control": {},
+            "network_io_available": False,
+            "fan_control_available": False,
             "last_update": None,
         }
+
+    @property
+    def network_io_available(self) -> bool:
+        """Return True when the latest poll obtained valid network-io telemetry."""
+        return bool(
+            isinstance(self.data, Mapping) and self.data.get("network_io_available")
+        )
+
+    @property
+    def fan_control_available(self) -> bool:
+        """Return True when the latest poll obtained valid fan-control telemetry."""
+        return bool(
+            isinstance(self.data, Mapping) and self.data.get("fan_control_available")
+        )
 
     @property
     def hub_id(self) -> str:
@@ -116,14 +210,32 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return f"{DRIVE_DEVICE_PREFIX}{self.hub_id}"
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Poll core UniFi Drive endpoints (storage and device-info)."""
-        storage_result, device_result = await asyncio.gather(
+        """Poll core and isolated optional UniFi Drive endpoints."""
+        (
+            storage_result,
+            device_result,
+            network_io_result,
+            fan_control_result,
+        ) = await asyncio.gather(
             self.client.get_storage(),
             self.client.get_device_info(),
+            self.client.get_network_io(),
+            self.client.get_fan_control(),
             return_exceptions=True,
         )
 
-        # Auth rejections (401/403 JSON) take precedence over transient errors.
+        # Never swallow task cancellation or process exit signals.
+        for result in (
+            storage_result,
+            device_result,
+            network_io_result,
+            fan_control_result,
+        ):
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+
+        # Auth rejections (401/403 JSON) on core reads take precedence over
+        # transient errors.
         for result in (storage_result, device_result):
             if isinstance(result, UniFiAuthenticationError):
                 msg = f"UniFi Drive authentication failed ({type(result).__name__})"
@@ -165,10 +277,20 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if isinstance(device_result, DriveDeviceInfo)
             else {}
         )
+        network_io_available, network_io_dict = _resolve_optional_read(
+            network_io_result, DriveNetworkIO, "network-io"
+        )
+        fan_control_available, fan_control_dict = _resolve_optional_read(
+            fan_control_result, DriveFanControl, "fan-control"
+        )
 
         return {
             "system_info": _system_info_to_dict(self._system_info),
             "device_info": device_dict,
             "storage": storage_dict,
+            "network_io": network_io_dict,
+            "fan_control": fan_control_dict,
+            "network_io_available": network_io_available,
+            "fan_control_available": fan_control_available,
             "last_update": datetime.now(tz=UTC),
         }

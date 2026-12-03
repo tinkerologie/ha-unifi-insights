@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -79,6 +80,7 @@ from .const import (
     SITE_MANAGER_ISP_SAMPLE_PERIOD,
 )
 from .coordinators import UnifiInsightsFacadeCoordinator
+from .coordinators.drive import UnifiInsightsDriveCoordinator, drive_storage_counts
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
 from .data_transforms import (
     RADIO_BAND_LABELS,
@@ -125,6 +127,7 @@ from .data_transforms import get_port_label as _get_port_label
 from .entity import (
     UnifiCarrierFabricEntity,
     UnifiCarrierFabricSubscriberEntity,
+    UnifiDriveEntity,
     UnifiInnerSpaceEntity,
     UnifiInsightsEntity,
     UnifiMobilityRouterEntity,
@@ -1686,6 +1689,10 @@ async def async_setup_entry(
         async_setup_mobility_sensors(
             hass, config_entry, mobility_coordinator, async_add_entities
         )
+
+    drive_coordinator = getattr(config_entry.runtime_data, "drive_coordinator", None)
+    if isinstance(drive_coordinator, UnifiInsightsDriveCoordinator):
+        async_setup_drive_sensors(drive_coordinator, async_add_entities)
 
     # Clean up stale port entities from previous runs
     created_uids = {getattr(e, "unique_id", None) for e in initial_entities}
@@ -4174,3 +4181,384 @@ async def async_setup_carrier_fabric_sensors(
     setup_complete = True
     async_add_entities(initial_entities)
     config_entry.async_on_unload(coordinator.async_add_listener(async_discover_sensors))
+
+
+# --- UniFi Drive -------------------------------------------------------------
+
+_DRIVE_NIC_SPEED_RE: Final = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z/]*)\s*$")
+_DRIVE_NIC_UNIT_MULTIPLIERS: Final[dict[str, float]] = {
+    "": 1.0,
+    "m": 1.0,
+    "mbps": 1.0,
+    "mb/s": 1.0,
+    "g": 1000.0,
+    "gbe": 1000.0,
+    "gbps": 1000.0,
+    "gb/s": 1000.0,
+    "k": 0.001,
+    "kbps": 0.001,
+    "kb/s": 0.001,
+}
+
+
+def _drive_non_negative_number(value: object) -> int | float | None:
+    """Return a finite non-negative int/float, preserving 0/0.0, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not isfinite(value) or value < 0:
+        return None
+    return value
+
+
+def _drive_finite_number(value: object) -> int | float | None:
+    """Return a finite int/float, preserving 0/0.0, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if isfinite(value) else None
+
+
+def _drive_non_empty_str(value: object) -> str | None:
+    """Return a stripped non-empty string, or None."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _drive_mapping(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """Return a mapping section from a Drive snapshot, or an empty dict."""
+    section = data.get(key)
+    return section if isinstance(section, Mapping) else {}
+
+
+def _drive_storage_capacity(
+    data: Mapping[str, Any],
+) -> tuple[int | float | None, int | float | None, int | float | None, float | None]:
+    """Aggregate used/free/total bytes and usage percentage across Drive pools."""
+    storage = _drive_mapping(data, "storage")
+    pools = storage.get("pools")
+    if not isinstance(pools, list) or not pools:
+        return None, None, None, None
+
+    used_sum = 0.0
+    free_sum = 0.0
+    total_sum = 0.0
+    has_used = False
+    has_free = False
+    has_total = False
+    pct_used_sum = 0.0
+    pct_total_sum = 0.0
+
+    for pool in pools:
+        if not isinstance(pool, Mapping):
+            continue
+        p_total = _drive_non_negative_number(pool.get("total_bytes"))
+        p_used = _drive_non_negative_number(pool.get("used_bytes"))
+        p_free = _drive_non_negative_number(pool.get("free_bytes"))
+
+        if p_used is None and p_total is not None and p_free is not None:
+            p_used = max(0.0, p_total - p_free)
+        if p_free is None and p_total is not None and p_used is not None:
+            p_free = max(0.0, p_total - p_used)
+        if p_total is None and p_used is not None and p_free is not None:
+            p_total = p_used + p_free
+
+        if p_used is not None:
+            used_sum += p_used
+            has_used = True
+        if p_free is not None:
+            free_sum += p_free
+            has_free = True
+        if p_total is not None:
+            total_sum += p_total
+            has_total = True
+        if p_total is not None and p_used is not None:
+            pct_used_sum += p_used
+            pct_total_sum += p_total
+
+    usage_pct: float | None = None
+    if pct_total_sum > 0:
+        usage_pct = round(min(100.0, (pct_used_sum / pct_total_sum) * 100.0), 1)
+
+    return (
+        int(used_sum)
+        if has_used and used_sum.is_integer()
+        else (used_sum if has_used else None),
+        int(free_sum)
+        if has_free and free_sum.is_integer()
+        else (free_sum if has_free else None),
+        int(total_sum)
+        if has_total and total_sum.is_integer()
+        else (total_sum if has_total else None),
+        usage_pct,
+    )
+
+
+def _drive_memory_usage(data: Mapping[str, Any]) -> float | int | None:
+    """Return memory usage percentage, falling back to used/total bytes."""
+    device_info = _drive_mapping(data, "device_info")
+    direct = _drive_non_negative_number(device_info.get("memory_usage"))
+    if direct is not None:
+        return direct
+    used = _drive_non_negative_number(device_info.get("memory_used_bytes"))
+    total = _drive_non_negative_number(device_info.get("memory_total_bytes"))
+    if used is not None and total is not None and total > 0:
+        return round(min(100.0, (used / total) * 100.0), 1)
+    return None
+
+
+def _drive_nic_link_speed(data: Mapping[str, Any]) -> float | int | None:
+    """Return NIC link speed in Mbps from numeric or formatted string values."""
+    raw = _drive_mapping(data, "device_info").get("nic_link_speed")
+    if (numeric := _drive_non_negative_number(raw)) is not None:
+        return numeric
+    if isinstance(raw, str) and (match := _DRIVE_NIC_SPEED_RE.fullmatch(raw)):
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        multiplier = _DRIVE_NIC_UNIT_MULTIPLIERS.get(unit)
+        if multiplier is not None and isfinite(amount):
+            return amount * multiplier
+    return None
+
+
+def _drive_fan_profile_attributes(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return available fan profiles when reported by Drive."""
+    raw_profiles = _drive_mapping(data, "fan_control").get("available_profiles")
+    if isinstance(raw_profiles, list):
+        profiles = [
+            stripped
+            for item in raw_profiles
+            if (stripped := _drive_non_empty_str(item)) is not None
+        ]
+        if profiles:
+            return {"available_profiles": profiles}
+    return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class UnifiDriveSensorEntityDescription(SensorEntityDescription):
+    """Describes a UniFi Drive hub sensor."""
+
+    value_fn: Callable[[Mapping[str, Any]], StateType]
+    available_fn: Callable[[Mapping[str, Any]], bool] | None = None
+    attributes_fn: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None
+
+
+DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
+    UnifiDriveSensorEntityDescription(
+        key="drive_storage_usage",
+        translation_key="drive_storage_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda data: _drive_storage_capacity(data)[3],
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_storage_used",
+        translation_key="drive_storage_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
+        suggested_display_precision=2,
+        value_fn=lambda data: _drive_storage_capacity(data)[0],
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_storage_free",
+        translation_key="drive_storage_free",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
+        suggested_display_precision=2,
+        value_fn=lambda data: _drive_storage_capacity(data)[1],
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_storage_total",
+        translation_key="drive_storage_total",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
+        suggested_display_precision=2,
+        value_fn=lambda data: _drive_storage_capacity(data)[2],
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_disks_at_risk",
+        translation_key="drive_disks_at_risk",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: (
+            counts[3] if (counts := drive_storage_counts(data)) is not None else None
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_cpu_usage",
+        translation_key="drive_cpu_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda data: _drive_non_negative_number(
+            first_not_none(_drive_mapping(data, "device_info").get("cpu_usage"))
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_cpu_temperature",
+        translation_key="drive_cpu_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        value_fn=lambda data: _drive_finite_number(
+            first_not_none(_drive_mapping(data, "device_info").get("cpu_temperature"))
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_memory_usage",
+        translation_key="drive_memory_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=_drive_memory_usage,
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_network_rx_rate",
+        translation_key="drive_network_rx_rate",
+        device_class=SensorDeviceClass.DATA_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+        suggested_display_precision=1,
+        available_fn=lambda data: bool(data.get("network_io_available")),
+        value_fn=lambda data: _drive_non_negative_number(
+            first_not_none(_drive_mapping(data, "network_io").get("rx_bytes_per_sec"))
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_network_tx_rate",
+        translation_key="drive_network_tx_rate",
+        device_class=SensorDeviceClass.DATA_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+        suggested_display_precision=1,
+        available_fn=lambda data: bool(data.get("network_io_available")),
+        value_fn=lambda data: _drive_non_negative_number(
+            first_not_none(_drive_mapping(data, "network_io").get("tx_bytes_per_sec"))
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_fan_profile",
+        translation_key="drive_fan_profile",
+        available_fn=lambda data: bool(data.get("fan_control_available")),
+        value_fn=lambda data: _drive_non_empty_str(
+            _drive_mapping(data, "fan_control").get("active_profile")
+        ),
+        attributes_fn=_drive_fan_profile_attributes,
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_pool_count",
+        translation_key="drive_pool_count",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda data: (
+            counts[0] if (counts := drive_storage_counts(data)) is not None else None
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_nic_link_speed",
+        translation_key="drive_nic_link_speed",
+        device_class=SensorDeviceClass.DATA_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+        suggested_display_precision=0,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=_drive_nic_link_speed,
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_uptime",
+        translation_key="drive_uptime",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.DAYS,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda data: _drive_non_negative_number(
+            first_not_none(_drive_mapping(data, "device_info").get("uptime_seconds"))
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_firmware_version",
+        translation_key="drive_firmware_version",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda data: _drive_non_empty_str(
+            _drive_mapping(data, "device_info").get("firmware_version")
+        ),
+    ),
+    UnifiDriveSensorEntityDescription(
+        key="drive_app_version",
+        translation_key="drive_app_version",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda data: _drive_non_empty_str(
+            _drive_mapping(data, "device_info").get("drive_version")
+        ),
+    ),
+)
+
+
+class UnifiDriveHubSensor(UnifiDriveEntity, SensorEntity):
+    """Telemetry sensor attached to the UniFi Drive hub device."""
+
+    entity_description: UnifiDriveSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsDriveCoordinator,
+        description: UnifiDriveSensorEntityDescription,
+    ) -> None:
+        """Initialize the Drive hub sensor."""
+        super().__init__(coordinator, description)
+
+    @property
+    def available(self) -> bool:
+        """Return True when core Drive data and any optional source are available."""
+        if not super().available:
+            return False
+        if self.entity_description.available_fn is not None:
+            return self.entity_description.available_fn(self.coordinator.data)
+        return True
+
+    @property
+    def native_value(self) -> StateType:
+        """Return the sensor value from the Drive coordinator snapshot."""
+        if not isinstance(self.coordinator.data, Mapping) or not self.coordinator.data:
+            return None
+        return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return optional attributes when defined for this sensor."""
+        if (
+            self.entity_description.attributes_fn is None
+            or not isinstance(self.coordinator.data, Mapping)
+            or not self.coordinator.data
+        ):
+            return None
+        return self.entity_description.attributes_fn(self.coordinator.data)
+
+
+@callback
+def async_setup_drive_sensors(
+    coordinator: UnifiInsightsDriveCoordinator,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Register UniFi Drive hub sensors."""
+    async_add_entities(
+        UnifiDriveHubSensor(coordinator, description)
+        for description in DRIVE_HUB_SENSORS
+    )
