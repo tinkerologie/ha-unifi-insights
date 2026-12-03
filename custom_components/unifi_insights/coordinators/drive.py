@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.const import CONF_API_KEY
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from unifi_official_api import UniFiAuthenticationError, UniFiError
 from unifi_official_api.drive import (
@@ -107,6 +108,59 @@ def _resolve_optional_read[ModelT: (DriveNetworkIO, DriveFanControl)](
             type(result).__name__,
         )
     return False, {}
+
+
+def _drive_non_empty_str(value: object) -> str | None:
+    """Return a stripped non-empty string, or None otherwise."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def drive_pool_key(pool: Mapping[str, Any]) -> str | None:
+    """Return a stable, non-empty identifier key for a Drive storage pool."""
+    if pool_id := _drive_non_empty_str(pool.get("id")):
+        return pool_id
+    number = pool.get("number")
+    if isinstance(number, int) and not isinstance(number, bool):
+        return f"number_{number}"
+    if name := _drive_non_empty_str(pool.get("name")):
+        return f"name_{name}"
+    return None
+
+
+def drive_disk_key(disk: Mapping[str, Any]) -> str | None:
+    """Return a stable, non-empty identifier key for a Drive physical disk."""
+    if disk_id := _drive_non_empty_str(disk.get("id")):
+        return disk_id
+    bay = disk.get("bay")
+    if isinstance(bay, int) and not isinstance(bay, bool):
+        return f"bay_{bay}"
+    if bay_str := _drive_non_empty_str(bay):
+        return f"bay_{bay_str}"
+    if name := _drive_non_empty_str(disk.get("name")):
+        return f"name_{name}"
+    return None
+
+
+def drive_active_child_identifiers(
+    hub_identifier: str, storage: Mapping[str, Any]
+) -> set[str]:
+    """Return all active Drive pool and disk child device identifiers."""
+    active: set[str] = set()
+    pools = storage.get("pools")
+    if isinstance(pools, list):
+        for pool in pools:
+            if isinstance(pool, Mapping) and (pool_key := drive_pool_key(pool)):
+                active.add(f"{hub_identifier}_pool_{pool_key}")
+    disks = storage.get("disks")
+    if isinstance(disks, list):
+        for disk in disks:
+            if isinstance(disk, Mapping) and (disk_key := drive_disk_key(disk)):
+                active.add(f"{hub_identifier}_disk_{disk_key}")
+    return active
 
 
 def _system_info_to_dict(system_info: DriveSystemInfo | None) -> dict[str, Any]:
@@ -284,8 +338,15 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fan_control_result, DriveFanControl, "fan-control"
         )
 
+        system_dict = _system_info_to_dict(self._system_info)
+        if isinstance(storage_result, DriveStorageInfo):
+            hub_id = resolve_drive_hub_id(self.config_entry, system_dict)
+            self._cleanup_stale_child_devices(
+                f"{DRIVE_DEVICE_PREFIX}{hub_id}", storage_dict
+            )
+
         return {
-            "system_info": _system_info_to_dict(self._system_info),
+            "system_info": system_dict,
             "device_info": device_dict,
             "storage": storage_dict,
             "network_io": network_io_dict,
@@ -294,3 +355,40 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "fan_control_available": fan_control_available,
             "last_update": datetime.now(tz=UTC),
         }
+
+    def _cleanup_stale_child_devices(
+        self, hub_identifier: str, storage: Mapping[str, Any]
+    ) -> None:
+        """
+        Remove Drive pool/disk child devices no longer reported by the console.
+
+        Runs only after a successful core Drive refresh so temporary outages
+        never purge live child devices, and leaves hub and non-Drive devices
+        untouched.
+        """
+        dev_reg = dr.async_get(self.hass)
+        active_identifiers = drive_active_child_identifiers(hub_identifier, storage)
+        pool_prefix = f"{hub_identifier}_pool_"
+        disk_prefix = f"{hub_identifier}_disk_"
+
+        for device in dr.async_entries_for_config_entry(
+            dev_reg, self.config_entry.entry_id
+        ):
+            child_identifiers = [
+                identifier
+                for domain, identifier in device.identifiers
+                if domain == DOMAIN
+                and identifier.startswith((pool_prefix, disk_prefix))
+            ]
+            if not child_identifiers:
+                continue
+            if not any(
+                identifier in active_identifiers for identifier in child_identifiers
+            ):
+                kind = (
+                    "pool" if child_identifiers[0].startswith(pool_prefix) else "disk"
+                )
+                _LOGGER.info(
+                    "%s: removing stale Drive %s child device", self.name, kind
+                )
+                dev_reg.async_remove_device(device.id)

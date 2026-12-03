@@ -847,6 +847,42 @@
       },
       "drive_app_version": {
         "name": "Drive app version"
+      },
+      "drive_pool_usage": {
+        "name": "Usage"
+      },
+      "drive_pool_used": {
+        "name": "Used capacity"
+      },
+      "drive_pool_free": {
+        "name": "Free capacity"
+      },
+      "drive_pool_total": {
+        "name": "Total capacity"
+      },
+      "drive_pool_status": {
+        "name": "Pool status"
+      },
+      "drive_pool_raid_level": {
+        "name": "RAID level"
+      },
+      "drive_disk_temperature": {
+        "name": "Temperature"
+      },
+      "drive_disk_smart_status": {
+        "name": "SMART status"
+      },
+      "drive_disk_power_on_hours": {
+        "name": "Power-on hours"
+      },
+      "drive_disk_capacity": {
+        "name": "Capacity"
+      },
+      "drive_disk_bad_sectors": {
+        "name": "Bad sectors"
+      },
+      "drive_disk_wear_level": {
+        "name": "Wear level"
       }
     },
     "binary_sensor": {
@@ -934,6 +970,12 @@
       },
       "drive_storage_problem": {
         "name": "Storage problem"
+      },
+      "drive_pool_problem": {
+        "name": "Pool problem"
+      },
+      "drive_disk_problem": {
+        "name": "Disk problem"
       }
     },
     "button": {

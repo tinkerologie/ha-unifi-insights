@@ -364,6 +364,42 @@
       },
       "drive_app_version": {
         "default": "mdi:package-variant"
+      },
+      "drive_pool_usage": {
+        "default": "mdi:chart-donut"
+      },
+      "drive_pool_used": {
+        "default": "mdi:database"
+      },
+      "drive_pool_free": {
+        "default": "mdi:database-outline"
+      },
+      "drive_pool_total": {
+        "default": "mdi:database-cog"
+      },
+      "drive_pool_status": {
+        "default": "mdi:database-check"
+      },
+      "drive_pool_raid_level": {
+        "default": "mdi:server"
+      },
+      "drive_disk_temperature": {
+        "default": "mdi:thermometer"
+      },
+      "drive_disk_smart_status": {
+        "default": "mdi:heart-pulse"
+      },
+      "drive_disk_power_on_hours": {
+        "default": "mdi:clock-outline"
+      },
+      "drive_disk_capacity": {
+        "default": "mdi:harddisk"
+      },
+      "drive_disk_bad_sectors": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "drive_disk_wear_level": {
+        "default": "mdi:gauge"
       }
     },
     "binary_sensor": {
@@ -488,6 +524,18 @@
         }
       },
       "drive_storage_problem": {
+        "default": "mdi:harddisk",
+        "state": {
+          "on": "mdi:harddisk-remove"
+        }
+      },
+      "drive_pool_problem": {
+        "default": "mdi:database-check",
+        "state": {
+          "on": "mdi:database-alert"
+        }
+      },
+      "drive_disk_problem": {
         "default": "mdi:harddisk",
         "state": {
           "on": "mdi:harddisk-remove"
