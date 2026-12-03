@@ -405,7 +405,7 @@ def _network_console_with_drive_html(
     return _entry(hass)
 
 
-async def test_drive_rediscovered_after_startup_reloads_entry_with_drive(
+async def test_drive_rediscovered_after_startup_is_added_without_reload(
     hass: HomeAssistant,
     mock_network_client: MagicMock,
     mock_protect_client: MagicMock,
