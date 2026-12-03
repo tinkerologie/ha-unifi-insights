@@ -116,8 +116,8 @@ def _setup_drive_mocks(
         mac="AA:BB:CC:DD:EE:99",
         name="Studio UNAS Pro",
         shortname="UNASPRO",
-        device_state="ONLINE",
-        cloud_connected=True,
+        deviceState="ONLINE",
+        cloudConnected=True,
     )
     mock_drive_client.get_network_io.side_effect = None
     mock_drive_client.get_network_io.return_value = network_io or DriveNetworkIO(
@@ -408,22 +408,24 @@ async def test_drive_repairs_unload_multi_entry_and_safe_label_fallbacks(
     issues = _drive_issues(hass)
     assert len(issues) == 8
 
-    pool_placeholders = sorted(
-        i.translation_placeholders["pool"]
-        for i in issues
-        if i.translation_key in ("drive_pool_degraded", "drive_pool_failed")
-    )
+    pool_placeholders: list[str] = []
+    for issue in issues:
+        if issue.translation_key in ("drive_pool_degraded", "drive_pool_failed"):
+            assert issue.translation_placeholders is not None
+            pool_placeholders.append(issue.translation_placeholders["pool"])
+    pool_placeholders.sort()
     assert pool_placeholders == [
         "Storage Pool 2",
         "Storage Pool 3",
         "Storage Pool 4",
     ]
 
-    bay_placeholders = sorted(
-        i.translation_placeholders["bay"]
-        for i in issues
-        if i.translation_key == "drive_disk_failing"
-    )
+    bay_placeholders: list[str] = []
+    for issue in issues:
+        if issue.translation_key == "drive_disk_failing":
+            assert issue.translation_placeholders is not None
+            bay_placeholders.append(issue.translation_placeholders["bay"])
+    bay_placeholders.sort()
     assert bay_placeholders == [
         "Bay 3",
         "Bay 4",
@@ -458,7 +460,7 @@ async def test_drive_repairs_unload_multi_entry_and_safe_label_fallbacks(
         mac="11:22:33:44:55:99",
         name="Backup UNAS",
         shortname="UNASBAK",
-        device_state="ONLINE",
+        deviceState="ONLINE",
     )
     assert await hass.config_entries.async_setup(entry_b.entry_id)
     await hass.async_block_till_done()

@@ -49,7 +49,7 @@ from custom_components.unifi_insights.const import (
 if TYPE_CHECKING:
     from unittest.mock import MagicMock, NonCallableMagicMock
 
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import HomeAssistant, State
 
 pytestmark = pytest.mark.usefixtures(
     "enable_custom_integrations",
@@ -96,8 +96,15 @@ def _setup_drive_only_mocks(
         mac="AA:BB:CC:DD:EE:99",
         name="Studio UNAS Pro",
         shortname="UNASPRO",
-        device_state="ONLINE",
+        deviceState="ONLINE",
     )
+
+
+def _state(hass: HomeAssistant, entity_id: str | None) -> State:
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return state
 
 
 def _drive_entry(hass: HomeAssistant) -> MockConfigEntry:
@@ -207,8 +214,8 @@ async def test_drive_storage_problem_and_unavailability_transitions(
     async_fire_time_changed(hass, initial_time + 4 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(online_eid).state == STATE_UNAVAILABLE
-    assert hass.states.get(problem_eid).state == STATE_UNAVAILABLE
+    assert _state(hass, online_eid).state == STATE_UNAVAILABLE
+    assert _state(hass, problem_eid).state == STATE_UNAVAILABLE
 
     # Recovery restores availability.
     mock_drive_client.get_device_info.side_effect = None
@@ -219,8 +226,8 @@ async def test_drive_storage_problem_and_unavailability_transitions(
     async_fire_time_changed(hass, initial_time + 6 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(online_eid).state == STATE_ON
-    assert hass.states.get(problem_eid).state == STATE_OFF
+    assert _state(hass, online_eid).state == STATE_ON
+    assert _state(hass, problem_eid).state == STATE_OFF
 
     # 401/403 triggers reauth flow.
     mock_drive_client.get_storage.side_effect = UniFiAuthenticationError(
@@ -229,7 +236,7 @@ async def test_drive_storage_problem_and_unavailability_transitions(
     async_fire_time_changed(hass, initial_time + 8 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(online_eid).state == STATE_UNAVAILABLE
+    assert _state(hass, online_eid).state == STATE_UNAVAILABLE
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [flow["context"]["source"] for flow in flows] == ["reauth"]
 
@@ -248,7 +255,7 @@ async def test_drive_binary_sensor_offline_and_sparse_data_edge_cases(
         system_info=DriveSystemInfo(
             mac="AA:BB:CC:DD:EE:99",
             name="Studio UNAS Pro",
-            device_state="OFFLINE",
+            deviceState="OFFLINE",
         ),
         device_info=DriveDeviceInfo(name=None, model=None, firmware_version=None),
     )
@@ -263,8 +270,7 @@ async def test_drive_binary_sensor_offline_and_sparse_data_edge_cases(
     online_eid = ent_reg.async_get_entity_id(
         "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
     )
-    assert online_eid is not None
-    assert hass.states.get(online_eid).state == STATE_OFF
+    assert _state(hass, online_eid).state == STATE_OFF
 
     # Non-mapping data / missing storage returns None safely.
     coordinator.data = {}

@@ -73,7 +73,7 @@ from custom_components.unifi_insights.sensor import (
 if TYPE_CHECKING:
     from unittest.mock import MagicMock, NonCallableMagicMock
 
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import HomeAssistant, State
 
 pytestmark = pytest.mark.usefixtures(
     "enable_custom_integrations",
@@ -169,8 +169,15 @@ def _setup_drive_mocks(
         mac="AA:BB:CC:DD:EE:99",
         name="Studio UNAS Pro",
         shortname="UNASPRO",
-        device_state="ONLINE",
+        deviceState="ONLINE",
     )
+
+
+def _state(hass: HomeAssistant, entity_id: str | None) -> State:
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return state
 
 
 def _drive_entry(hass: HomeAssistant) -> MockConfigEntry:
@@ -259,10 +266,10 @@ async def test_drive_child_devices_and_problem_binary_sensors(
     assert disk_1_prob is not None
     assert disk_2_prob is not None
 
-    assert hass.states.get(pool_1_prob).state == STATE_OFF
-    assert hass.states.get(pool_2_prob).state == STATE_ON
-    assert hass.states.get(disk_1_prob).state == STATE_OFF
-    assert hass.states.get(disk_2_prob).state == STATE_ON
+    assert _state(hass, pool_1_prob).state == STATE_OFF
+    assert _state(hass, pool_2_prob).state == STATE_ON
+    assert _state(hass, disk_1_prob).state == STATE_OFF
+    assert _state(hass, disk_2_prob).state == STATE_ON
 
     # Core fetch failure makes child problem binary sensors unavailable.
     initial_time = dt_util.utcnow()
@@ -270,8 +277,8 @@ async def test_drive_child_devices_and_problem_binary_sensors(
     async_fire_time_changed(hass, initial_time + 2 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(pool_1_prob).state == STATE_UNAVAILABLE
-    assert hass.states.get(disk_1_prob).state == STATE_UNAVAILABLE
+    assert _state(hass, pool_1_prob).state == STATE_UNAVAILABLE
+    assert _state(hass, disk_1_prob).state == STATE_UNAVAILABLE
 
 
 async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
@@ -370,22 +377,22 @@ async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
         eid is not None for eid in (p1_usage, p1_used, p1_free, p1_total, p1_status)
     )
 
-    assert float(hass.states.get(p1_usage).state) == pytest.approx(33.3)
-    assert hass.states.get(p1_usage).attributes[ATTR_UNIT_OF_MEASUREMENT] == PERCENTAGE
-    assert float(hass.states.get(p1_used).state) == pytest.approx(
+    assert float(_state(hass, p1_usage).state) == pytest.approx(33.3)
+    assert _state(hass, p1_usage).attributes[ATTR_UNIT_OF_MEASUREMENT] == PERCENTAGE
+    assert float(_state(hass, p1_used).state) == pytest.approx(
         8_000_000_000_000 / (1024**3), rel=1e-2
     )
     assert (
-        hass.states.get(p1_used).attributes[ATTR_UNIT_OF_MEASUREMENT]
+        _state(hass, p1_used).attributes[ATTR_UNIT_OF_MEASUREMENT]
         == UnitOfInformation.GIBIBYTES
     )
-    assert float(hass.states.get(p1_free).state) == pytest.approx(
+    assert float(_state(hass, p1_free).state) == pytest.approx(
         16_000_000_000_000 / (1024**3), rel=1e-2
     )
-    assert float(hass.states.get(p1_total).state) == pytest.approx(
+    assert float(_state(hass, p1_total).state) == pytest.approx(
         24_000_000_000_000 / (1024**3), rel=1e-2
     )
-    assert hass.states.get(p1_status).state == "HEALTHY"
+    assert _state(hass, p1_status).state == "HEALTHY"
 
     # Zero used_bytes must stay 0, not unknown
     pz_usage = ent_reg.async_get_entity_id(
@@ -394,8 +401,8 @@ async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
     pz_used = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{hub_id}_pool_pool-zero_drive_pool_used"
     )
-    assert float(hass.states.get(pz_usage).state) == pytest.approx(0.0)
-    assert float(hass.states.get(pz_used).state) == pytest.approx(0.0)
+    assert float(_state(hass, pz_usage).state) == pytest.approx(0.0)
+    assert float(_state(hass, pz_used).state) == pytest.approx(0.0)
 
     # Enabled-by-default disk sensors (including 0 °C)
     d1_temp = ent_reg.async_get_entity_id(
@@ -410,14 +417,14 @@ async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
     d2_smart = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{hub_id}_disk_disk-2_drive_disk_smart_status"
     )
-    assert float(hass.states.get(d1_temp).state) == pytest.approx(0.0)
+    assert float(_state(hass, d1_temp).state) == pytest.approx(0.0)
     assert (
-        hass.states.get(d1_temp).attributes[ATTR_UNIT_OF_MEASUREMENT]
+        _state(hass, d1_temp).attributes[ATTR_UNIT_OF_MEASUREMENT]
         == UnitOfTemperature.CELSIUS
     )
-    assert hass.states.get(d1_smart).state == "PASSED"
-    assert float(hass.states.get(d2_temp).state) == pytest.approx(41.5)
-    assert hass.states.get(d2_smart).state == "WARNING"
+    assert _state(hass, d1_smart).state == "PASSED"
+    assert float(_state(hass, d2_temp).state) == pytest.approx(41.5)
+    assert _state(hass, d2_smart).state == "WARNING"
 
     # Disabled-by-default diagnostic entities
     diagnostic_uids = [
@@ -446,29 +453,29 @@ async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert hass.states.get(diagnostic_eids[0]).state == "raid5"
+    assert _state(hass, diagnostic_eids[0]).state == "raid5"
     # Disk 1 diagnostic zeros preserved
-    assert float(hass.states.get(diagnostic_eids[1]).state) == pytest.approx(0.0)
+    assert float(_state(hass, diagnostic_eids[1]).state) == pytest.approx(0.0)
     assert (
-        hass.states.get(diagnostic_eids[1]).attributes[ATTR_UNIT_OF_MEASUREMENT]
+        _state(hass, diagnostic_eids[1]).attributes[ATTR_UNIT_OF_MEASUREMENT]
         == UnitOfTime.HOURS
     )
-    assert float(hass.states.get(diagnostic_eids[2]).state) == pytest.approx(
+    assert float(_state(hass, diagnostic_eids[2]).state) == pytest.approx(
         8_000_000_000_000 / (1024**3), rel=1e-2
     )
-    assert int(float(hass.states.get(diagnostic_eids[3]).state)) == 0
-    assert float(hass.states.get(diagnostic_eids[4]).state) == pytest.approx(0.0)
+    assert int(float(_state(hass, diagnostic_eids[3]).state)) == 0
+    assert float(_state(hass, diagnostic_eids[4]).state) == pytest.approx(0.0)
     assert (
-        hass.states.get(diagnostic_eids[4]).attributes[ATTR_UNIT_OF_MEASUREMENT]
+        _state(hass, diagnostic_eids[4]).attributes[ATTR_UNIT_OF_MEASUREMENT]
         == PERCENTAGE
     )
     # Disk 2 diagnostic non-zeros
-    assert float(hass.states.get(diagnostic_eids[5]).state) == pytest.approx(500.0)
-    assert float(hass.states.get(diagnostic_eids[6]).state) == pytest.approx(
+    assert float(_state(hass, diagnostic_eids[5]).state) == pytest.approx(500.0)
+    assert float(_state(hass, diagnostic_eids[6]).state) == pytest.approx(
         1_000_000_000_000 / (1024**3), rel=1e-2
     )
-    assert int(float(hass.states.get(diagnostic_eids[7]).state)) == 3
-    assert float(hass.states.get(diagnostic_eids[8]).state) == pytest.approx(15.5)
+    assert int(float(_state(hass, diagnostic_eids[7]).state)) == 3
+    assert float(_state(hass, diagnostic_eids[8]).state) == pytest.approx(15.5)
 
     # Sparse/zero-total pool derives usage or returns unknown when total is 0
     mock_drive_client.get_storage.return_value = DriveStorageInfo(
@@ -499,10 +506,10 @@ async def test_drive_pool_and_disk_enabled_and_diagnostic_sensors(
     async_fire_time_changed(hass, dt_util.utcnow() + 2 * SCAN_INTERVAL_DRIVE)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(p1_usage).state == STATE_UNKNOWN
-    assert float(hass.states.get(pz_usage).state) == pytest.approx(75.0)
-    assert hass.states.get(d1_temp).state == STATE_UNKNOWN
-    assert hass.states.get(d1_smart).state == STATE_UNKNOWN
+    assert _state(hass, p1_usage).state == STATE_UNKNOWN
+    assert float(_state(hass, pz_usage).state) == pytest.approx(75.0)
+    assert _state(hass, d1_temp).state == STATE_UNKNOWN
+    assert _state(hass, d1_smart).state == STATE_UNKNOWN
 
 
 async def test_drive_dynamic_discovery_and_stale_device_cleanup(
@@ -607,10 +614,8 @@ async def test_drive_dynamic_discovery_and_stale_device_cleanup(
     disk_2_prob_eid = ent_reg.async_get_entity_id(
         "binary_sensor", DOMAIN, f"{hub_id}_disk_disk-2_drive_disk_problem"
     )
-    assert pool_2_usage_eid is not None
-    assert disk_2_prob_eid is not None
-    assert float(hass.states.get(pool_2_usage_eid).state) == pytest.approx(25.0)
-    assert hass.states.get(disk_2_prob_eid).state == STATE_OFF
+    assert float(_state(hass, pool_2_usage_eid).state) == pytest.approx(25.0)
+    assert _state(hass, disk_2_prob_eid).state == STATE_OFF
 
     # Poll 3: Core Drive error must NOT remove any child devices.
     mock_drive_client.get_storage.side_effect = UniFiConnectionError("Offline")
@@ -725,8 +730,7 @@ async def test_drive_dynamic_discovery_and_stale_device_cleanup(
     d1_temp = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{hub_id}_disk_disk-1_drive_disk_temperature"
     )
-    assert d1_temp is not None
-    assert float(hass.states.get(d1_temp).state) == pytest.approx(33.0)
+    assert float(_state(hass, d1_temp).state) == pytest.approx(33.0)
 
 
 async def test_drive_fallback_identifiers_and_manual_device_removal(
@@ -797,8 +801,8 @@ async def test_drive_fallback_identifiers_and_manual_device_removal(
     disk_slot_prob = ent_reg.async_get_entity_id(
         "binary_sensor", DOMAIN, f"{hub_id}_disk_bay_slot-b_drive_disk_problem"
     )
-    assert hass.states.get(pool_name_prob).state == STATE_UNKNOWN
-    assert hass.states.get(disk_slot_prob).state == STATE_UNKNOWN
+    assert _state(hass, pool_name_prob).state == STATE_UNKNOWN
+    assert _state(hass, disk_slot_prob).state == STATE_UNKNOWN
 
     # Hub and live child devices refuse manual deletion
     hub_dev = dev_reg.async_get_device_by_identifier((DOMAIN, hub_id), entry.entry_id)

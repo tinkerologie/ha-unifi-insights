@@ -112,7 +112,7 @@ def _make_drive_client(
             mac="AA:BB:CC:DD:EE:FF",
             name="Studio UNAS Pro",
             shortname="UNASPRO",
-            device_state="ONLINE",
+            deviceState="ONLINE",
         )
     )
     client.get_network_io = AsyncMock(
