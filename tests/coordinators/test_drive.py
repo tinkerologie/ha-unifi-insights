@@ -45,7 +45,7 @@ from custom_components.unifi_insights.const import (
 from custom_components.unifi_insights.coordinators import (
     UnifiInsightsDriveCoordinator,
 )
-from custom_components.unifi_insights.coordinators.drive import drive_storage_counts
+from custom_components.unifi_insights.data_transforms import drive_storage_counts
 from tests.fixtures.http_fakes import FakeResponse, fake_session
 
 if TYPE_CHECKING:

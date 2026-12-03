@@ -35,6 +35,10 @@ from custom_components.unifi_insights.const import (
     DRIVE_DEVICE_PREFIX,
     SCAN_INTERVAL_DRIVE,
 )
+from custom_components.unifi_insights.data_transforms import (
+    drive_non_empty_str,
+    drive_status_is_problem,
+)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -42,26 +46,6 @@ if TYPE_CHECKING:
     from unifi_official_api.drive import UniFiDriveClient
 
 _LOGGER = logging.getLogger(__name__)
-
-DRIVE_PROBLEM_STATUSES: Final = frozenset(
-    {
-        "degraded",
-        "failed",
-        "failing",
-        "warning",
-        "error",
-        "critical",
-        "offline",
-        "unhealthy",
-        "bad",
-        "prefail",
-        "corrupted",
-        "crashed",
-        "missing",
-        "fault",
-        "faulted",
-    }
-)
 
 DRIVE_POOL_FAILED_STATUSES: Final = frozenset(
     {
@@ -91,39 +75,6 @@ _REPAIR_HOSTNAME_RE: Final = re.compile(
 )
 
 
-def drive_status_is_problem(status: object) -> bool:
-    """Return True when a Drive pool or disk status indicates a problem."""
-    return isinstance(status, str) and status.strip().lower() in DRIVE_PROBLEM_STATUSES
-
-
-def drive_storage_counts(
-    data: Mapping[str, Any],
-) -> tuple[int, int, int, int] | None:
-    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
-    storage = data.get("storage")
-    if not isinstance(storage, Mapping):
-        return None
-    raw_pools = storage.get("pools")
-    raw_disks = storage.get("disks")
-    pools = raw_pools if isinstance(raw_pools, list) else []
-    disks = raw_disks if isinstance(raw_disks, list) else []
-    degraded_pools = sum(
-        1
-        for pool in pools
-        if isinstance(pool, Mapping) and drive_status_is_problem(pool.get("status"))
-    )
-    unhealthy_disks = sum(
-        1
-        for disk in disks
-        if isinstance(disk, Mapping)
-        and (
-            drive_status_is_problem(disk.get("status"))
-            or drive_status_is_problem(disk.get("smart_status"))
-        )
-    )
-    return len(pools), len(disks), degraded_pools, unhealthy_disks
-
-
 def _resolve_optional_read[ModelT: (DriveNetworkIO, DriveFanControl)](
     result: object,
     model_type: type[ModelT],
@@ -141,15 +92,6 @@ def _resolve_optional_read[ModelT: (DriveNetworkIO, DriveFanControl)](
     return False, {}
 
 
-def _drive_non_empty_str(value: object) -> str | None:
-    """Return a stripped non-empty string, or None otherwise."""
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped:
-            return stripped
-    return None
-
-
 def _collect_sensitive_drive_values(
     entry: ConfigEntry,
     storage: Mapping[str, Any],
@@ -159,12 +101,12 @@ def _collect_sensitive_drive_values(
     sensitive: set[str] = set()
 
     def _add(raw: object) -> None:
-        if text := _drive_non_empty_str(raw):
+        if text := drive_non_empty_str(raw):
             lowered = text.lower()
             if len(lowered) >= _MIN_SENSITIVE_LABEL_LEN:
                 sensitive.add(lowered)
 
-    host = _drive_non_empty_str(entry.data.get(CONF_HOST))
+    host = drive_non_empty_str(entry.data.get(CONF_HOST))
     if host:
         _add(host)
         parsed = urlparse(host)
@@ -229,7 +171,7 @@ def _safe_drive_pool_label(
     pool: Mapping[str, Any], index: int, sensitive_values: set[str]
 ) -> str:
     """Return a safe pool label without leaking serials, MACs, IPs, or hosts."""
-    if (name := _drive_non_empty_str(pool.get("name"))) and _is_safe_repair_label(
+    if (name := drive_non_empty_str(pool.get("name"))) and _is_safe_repair_label(
         name, sensitive_values=sensitive_values
     ):
         return name
@@ -247,26 +189,26 @@ def _drive_repair_issue_id(entry_id: str, kind: str, fault_key: str) -> str:
 
 def drive_pool_key(pool: Mapping[str, Any]) -> str | None:
     """Return a stable, non-empty identifier key for a Drive storage pool."""
-    if pool_id := _drive_non_empty_str(pool.get("id")):
+    if pool_id := drive_non_empty_str(pool.get("id")):
         return pool_id
     number = pool.get("number")
     if isinstance(number, int) and not isinstance(number, bool):
         return f"number_{number}"
-    if name := _drive_non_empty_str(pool.get("name")):
+    if name := drive_non_empty_str(pool.get("name")):
         return f"name_{name}"
     return None
 
 
 def drive_disk_key(disk: Mapping[str, Any]) -> str | None:
     """Return a stable, non-empty identifier key for a Drive physical disk."""
-    if disk_id := _drive_non_empty_str(disk.get("id")):
+    if disk_id := drive_non_empty_str(disk.get("id")):
         return disk_id
     bay = disk.get("bay")
     if isinstance(bay, int) and not isinstance(bay, bool):
         return f"bay_{bay}"
-    if bay_str := _drive_non_empty_str(bay):
+    if bay_str := drive_non_empty_str(bay):
         return f"bay_{bay_str}"
-    if name := _drive_non_empty_str(disk.get("name")):
+    if name := drive_non_empty_str(disk.get("name")):
         return f"name_{name}"
     return None
 
@@ -420,7 +362,11 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for result in (storage_result, device_result):
             if isinstance(result, UniFiAuthenticationError):
                 msg = f"UniFi Drive authentication failed ({type(result).__name__})"
-                raise ConfigEntryAuthFailed(msg) from result
+                raise ConfigEntryAuthFailed(
+                    msg,
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_auth",
+                ) from result
 
         for result in (storage_result, device_result):
             if isinstance(result, BaseException):

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -80,7 +79,7 @@ from .const import (
     SITE_MANAGER_ISP_SAMPLE_PERIOD,
 )
 from .coordinators import UnifiInsightsFacadeCoordinator
-from .coordinators.drive import UnifiInsightsDriveCoordinator, drive_storage_counts
+from .coordinators.drive import UnifiInsightsDriveCoordinator
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
 from .data_transforms import (
     RADIO_BAND_LABELS,
@@ -92,6 +91,18 @@ from .data_transforms import (
     always_true,
     count_active_vouchers,
     device_facts,
+    drive_fan_profile_attributes,
+    drive_mapping,
+    drive_memory_usage,
+    drive_nic_link_speed,
+    drive_non_empty_str,
+    drive_non_negative_number,
+    drive_numeric_value,
+    drive_pool_free_bytes,
+    drive_pool_usage_percent,
+    drive_pool_used_bytes,
+    drive_storage_capacity,
+    drive_storage_counts,
     find_storage_mount,
     get_storage_mounts,
     has_keypad,
@@ -4192,192 +4203,6 @@ async def async_setup_carrier_fabric_sensors(
 
 # --- UniFi Drive -------------------------------------------------------------
 
-_DRIVE_NIC_SPEED_RE: Final = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z/]*)\s*$")
-_DRIVE_NIC_UNIT_MULTIPLIERS: Final[dict[str, float]] = {
-    "": 1.0,
-    "m": 1.0,
-    "mbps": 1.0,
-    "mb/s": 1.0,
-    "g": 1000.0,
-    "gbe": 1000.0,
-    "gbps": 1000.0,
-    "gb/s": 1000.0,
-    "k": 0.001,
-    "kbps": 0.001,
-    "kb/s": 0.001,
-}
-
-
-def _drive_numeric_value(value: Any) -> int | float | None:
-    """Return a finite int or float, rejecting booleans and preserving 0."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and isfinite(value):
-        return value
-    return None
-
-
-def _drive_non_negative_number(value: object) -> int | float | None:
-    """Return a finite non-negative int/float, preserving 0/0.0, or None."""
-    numeric = _drive_numeric_value(value)
-    return numeric if numeric is not None and numeric >= 0 else None
-
-
-def _drive_str_value(value: Any) -> str | None:
-    """Return a stripped non-empty string, or None."""
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped:
-            return stripped
-    return None
-
-
-def _drive_mapping(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    """Return a mapping section from a Drive snapshot, or an empty dict."""
-    section = data.get(key)
-    return section if isinstance(section, Mapping) else {}
-
-
-def _drive_storage_capacity(
-    data: Mapping[str, Any],
-) -> tuple[int | float | None, int | float | None, int | float | None, float | None]:
-    """Aggregate used/free/total bytes and usage percentage across Drive pools."""
-    storage = _drive_mapping(data, "storage")
-    pools = storage.get("pools")
-    if not isinstance(pools, list) or not pools:
-        return None, None, None, None
-
-    used_sum = 0.0
-    free_sum = 0.0
-    total_sum = 0.0
-    has_used = False
-    has_free = False
-    has_total = False
-    pct_used_sum = 0.0
-    pct_total_sum = 0.0
-
-    for pool in pools:
-        if not isinstance(pool, Mapping):
-            continue
-        p_total = _drive_non_negative_number(pool.get("total_bytes"))
-        p_used = _drive_non_negative_number(pool.get("used_bytes"))
-        p_free = _drive_non_negative_number(pool.get("free_bytes"))
-
-        if p_used is None and p_total is not None and p_free is not None:
-            p_used = max(0.0, p_total - p_free)
-        if p_free is None and p_total is not None and p_used is not None:
-            p_free = max(0.0, p_total - p_used)
-        if p_total is None and p_used is not None and p_free is not None:
-            p_total = p_used + p_free
-
-        if p_used is not None:
-            used_sum += p_used
-            has_used = True
-        if p_free is not None:
-            free_sum += p_free
-            has_free = True
-        if p_total is not None:
-            total_sum += p_total
-            has_total = True
-        if p_total is not None and p_used is not None:
-            pct_used_sum += p_used
-            pct_total_sum += p_total
-
-    usage_pct: float | None = None
-    if pct_total_sum > 0:
-        usage_pct = round(min(100.0, (pct_used_sum / pct_total_sum) * 100.0), 1)
-
-    return (
-        int(used_sum)
-        if has_used and used_sum.is_integer()
-        else (used_sum if has_used else None),
-        int(free_sum)
-        if has_free and free_sum.is_integer()
-        else (free_sum if has_free else None),
-        int(total_sum)
-        if has_total and total_sum.is_integer()
-        else (total_sum if has_total else None),
-        usage_pct,
-    )
-
-
-def _drive_memory_usage(data: Mapping[str, Any]) -> float | int | None:
-    """Return memory usage percentage, falling back to used/total bytes."""
-    device_info = _drive_mapping(data, "device_info")
-    direct = _drive_non_negative_number(device_info.get("memory_usage"))
-    if direct is not None:
-        return direct
-    used = _drive_non_negative_number(device_info.get("memory_used_bytes"))
-    total = _drive_non_negative_number(device_info.get("memory_total_bytes"))
-    if used is not None and total is not None and total > 0:
-        return round(min(100.0, (used / total) * 100.0), 1)
-    return None
-
-
-def _drive_nic_link_speed(data: Mapping[str, Any]) -> float | int | None:
-    """Return NIC link speed in Mbps from numeric or formatted string values."""
-    raw = _drive_mapping(data, "device_info").get("nic_link_speed")
-    if (numeric := _drive_non_negative_number(raw)) is not None:
-        return numeric
-    if isinstance(raw, str) and (match := _DRIVE_NIC_SPEED_RE.fullmatch(raw)):
-        amount = float(match.group(1))
-        unit = match.group(2).lower()
-        multiplier = _DRIVE_NIC_UNIT_MULTIPLIERS.get(unit)
-        if multiplier is not None and isfinite(amount):
-            return amount * multiplier
-    return None
-
-
-def _drive_fan_profile_attributes(data: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return available fan profiles when reported by Drive."""
-    raw_profiles = _drive_mapping(data, "fan_control").get("available_profiles")
-    if isinstance(raw_profiles, list):
-        profiles = [
-            stripped
-            for item in raw_profiles
-            if (stripped := _drive_str_value(item)) is not None
-        ]
-        if profiles:
-            return {"available_profiles": profiles}
-    return None
-
-
-def _drive_pool_used_bytes(pool: Mapping[str, Any]) -> int | float | None:
-    """Return pool used bytes, deriving from total - free when absent."""
-    used = _drive_numeric_value(first_not_none(pool.get("used_bytes")))
-    if used is not None:
-        return used
-    total = _drive_numeric_value(first_not_none(pool.get("total_bytes")))
-    free = _drive_numeric_value(first_not_none(pool.get("free_bytes")))
-    if total is not None and free is not None:
-        return max(0, total - free)
-    return None
-
-
-def _drive_pool_free_bytes(pool: Mapping[str, Any]) -> int | float | None:
-    """Return pool free bytes, deriving from total - used when absent."""
-    free = _drive_numeric_value(first_not_none(pool.get("free_bytes")))
-    if free is not None:
-        return free
-    total = _drive_numeric_value(first_not_none(pool.get("total_bytes")))
-    used = _drive_numeric_value(first_not_none(pool.get("used_bytes")))
-    if total is not None and used is not None:
-        return max(0, total - used)
-    return None
-
-
-def _drive_pool_usage_percent(pool: Mapping[str, Any]) -> float | None:
-    """Return pool storage usage percentage rounded to one decimal."""
-    total = _drive_numeric_value(first_not_none(pool.get("total_bytes")))
-    if total is None or total <= 0:
-        return None
-    used = _drive_pool_used_bytes(pool)
-    if used is None:
-        return None
-    return float(min(100.0, max(0.0, round(float(used) / float(total) * 100, 1))))
-
 
 @dataclass(frozen=True, kw_only=True)
 class UnifiDriveSensorEntityDescription(SensorEntityDescription):
@@ -4395,7 +4220,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=lambda data: _drive_storage_capacity(data)[3],
+        value_fn=lambda data: drive_storage_capacity(data)[3],
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_storage_used",
@@ -4405,7 +4230,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfInformation.BYTES,
         suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
         suggested_display_precision=2,
-        value_fn=lambda data: _drive_storage_capacity(data)[0],
+        value_fn=lambda data: drive_storage_capacity(data)[0],
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_storage_free",
@@ -4415,7 +4240,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfInformation.BYTES,
         suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
         suggested_display_precision=2,
-        value_fn=lambda data: _drive_storage_capacity(data)[1],
+        value_fn=lambda data: drive_storage_capacity(data)[1],
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_storage_total",
@@ -4425,7 +4250,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfInformation.BYTES,
         suggested_unit_of_measurement=UnitOfInformation.TERABYTES,
         suggested_display_precision=2,
-        value_fn=lambda data: _drive_storage_capacity(data)[2],
+        value_fn=lambda data: drive_storage_capacity(data)[2],
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disks_at_risk",
@@ -4441,8 +4266,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=lambda data: _drive_non_negative_number(
-            first_not_none(_drive_mapping(data, "device_info").get("cpu_usage"))
+        value_fn=lambda data: drive_non_negative_number(
+            drive_mapping(data, "device_info").get("cpu_usage")
         ),
     ),
     UnifiDriveSensorEntityDescription(
@@ -4452,8 +4277,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=1,
-        value_fn=lambda data: _drive_numeric_value(
-            first_not_none(_drive_mapping(data, "device_info").get("cpu_temperature"))
+        value_fn=lambda data: drive_numeric_value(
+            drive_mapping(data, "device_info").get("cpu_temperature")
         ),
     ),
     UnifiDriveSensorEntityDescription(
@@ -4462,7 +4287,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=_drive_memory_usage,
+        value_fn=drive_memory_usage,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_network_rx_rate",
@@ -4473,8 +4298,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
         suggested_display_precision=1,
         available_fn=lambda data: bool(data.get("network_io_available")),
-        value_fn=lambda data: _drive_non_negative_number(
-            first_not_none(_drive_mapping(data, "network_io").get("rx_bytes_per_sec"))
+        value_fn=lambda data: drive_non_negative_number(
+            drive_mapping(data, "network_io").get("rx_bytes_per_sec")
         ),
     ),
     UnifiDriveSensorEntityDescription(
@@ -4486,18 +4311,18 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
         suggested_display_precision=1,
         available_fn=lambda data: bool(data.get("network_io_available")),
-        value_fn=lambda data: _drive_non_negative_number(
-            first_not_none(_drive_mapping(data, "network_io").get("tx_bytes_per_sec"))
+        value_fn=lambda data: drive_non_negative_number(
+            drive_mapping(data, "network_io").get("tx_bytes_per_sec")
         ),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_fan_profile",
         translation_key="drive_fan_profile",
         available_fn=lambda data: bool(data.get("fan_control_available")),
-        value_fn=lambda data: _drive_str_value(
-            _drive_mapping(data, "fan_control").get("active_profile")
+        value_fn=lambda data: drive_non_empty_str(
+            drive_mapping(data, "fan_control").get("active_profile")
         ),
-        attributes_fn=_drive_fan_profile_attributes,
+        attributes_fn=drive_fan_profile_attributes,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_count",
@@ -4518,7 +4343,7 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=_drive_nic_link_speed,
+        value_fn=drive_nic_link_speed,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_uptime",
@@ -4529,8 +4354,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda data: _drive_non_negative_number(
-            first_not_none(_drive_mapping(data, "device_info").get("uptime_seconds"))
+        value_fn=lambda data: drive_non_negative_number(
+            drive_mapping(data, "device_info").get("uptime_seconds")
         ),
     ),
     UnifiDriveSensorEntityDescription(
@@ -4538,8 +4363,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         translation_key="drive_firmware_version",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda data: _drive_str_value(
-            _drive_mapping(data, "device_info").get("firmware_version")
+        value_fn=lambda data: drive_non_empty_str(
+            drive_mapping(data, "device_info").get("firmware_version")
         ),
     ),
     UnifiDriveSensorEntityDescription(
@@ -4547,8 +4372,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         translation_key="drive_app_version",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda data: _drive_str_value(
-            _drive_mapping(data, "device_info").get("drive_version")
+        value_fn=lambda data: drive_non_empty_str(
+            drive_mapping(data, "device_info").get("drive_version")
         ),
     ),
 )
@@ -4560,7 +4385,7 @@ DRIVE_POOL_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=_drive_pool_usage_percent,
+        value_fn=drive_pool_usage_percent,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_used",
@@ -4570,7 +4395,7 @@ DRIVE_POOL_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfInformation.GIBIBYTES,
         suggested_display_precision=2,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=_drive_pool_used_bytes,
+        value_fn=drive_pool_used_bytes,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_free",
@@ -4580,7 +4405,7 @@ DRIVE_POOL_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfInformation.GIBIBYTES,
         suggested_display_precision=2,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=_drive_pool_free_bytes,
+        value_fn=drive_pool_free_bytes,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_total",
@@ -4590,21 +4415,19 @@ DRIVE_POOL_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfInformation.GIBIBYTES,
         suggested_display_precision=2,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda pool: _drive_numeric_value(
-            first_not_none(pool.get("total_bytes"))
-        ),
+        value_fn=lambda pool: drive_numeric_value(pool.get("total_bytes")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_status",
         translation_key="drive_pool_status",
-        value_fn=lambda pool: _drive_str_value(pool.get("status")),
+        value_fn=lambda pool: drive_non_empty_str(pool.get("status")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_pool_raid_level",
         translation_key="drive_pool_raid_level",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda pool: _drive_str_value(pool.get("raid_level")),
+        value_fn=lambda pool: drive_non_empty_str(pool.get("raid_level")),
     ),
 )
 
@@ -4615,14 +4438,12 @@ DRIVE_DISK_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda disk: _drive_numeric_value(
-            first_not_none(disk.get("temperature"))
-        ),
+        value_fn=lambda disk: drive_numeric_value(disk.get("temperature")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disk_smart_status",
         translation_key="drive_disk_smart_status",
-        value_fn=lambda disk: _drive_str_value(disk.get("smart_status")),
+        value_fn=lambda disk: drive_non_empty_str(disk.get("smart_status")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disk_power_on_hours",
@@ -4632,9 +4453,7 @@ DRIVE_DISK_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda disk: _drive_numeric_value(
-            first_not_none(disk.get("power_on_hours"))
-        ),
+        value_fn=lambda disk: drive_numeric_value(disk.get("power_on_hours")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disk_capacity",
@@ -4646,9 +4465,7 @@ DRIVE_DISK_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda disk: _drive_numeric_value(
-            first_not_none(disk.get("capacity_bytes"))
-        ),
+        value_fn=lambda disk: drive_numeric_value(disk.get("capacity_bytes")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disk_bad_sectors",
@@ -4656,9 +4473,7 @@ DRIVE_DISK_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda disk: _drive_numeric_value(
-            first_not_none(disk.get("bad_sectors"))
-        ),
+        value_fn=lambda disk: drive_numeric_value(disk.get("bad_sectors")),
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_disk_wear_level",
@@ -4667,9 +4482,7 @@ DRIVE_DISK_SENSOR_TYPES: tuple[UnifiDriveSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda disk: _drive_numeric_value(
-            first_not_none(disk.get("wear_level"))
-        ),
+        value_fn=lambda disk: drive_numeric_value(disk.get("wear_level")),
     ),
 )
 

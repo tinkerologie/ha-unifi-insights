@@ -56,16 +56,18 @@ from custom_components.unifi_insights.coordinators.drive import (
     drive_disk_key,
     drive_pool_key,
 )
+from custom_components.unifi_insights.data_transforms import (
+    drive_non_empty_str,
+    drive_numeric_value,
+    drive_pool_free_bytes,
+    drive_pool_usage_percent,
+    drive_pool_used_bytes,
+)
 from custom_components.unifi_insights.sensor import (
     DRIVE_DISK_SENSOR_TYPES,
     DRIVE_POOL_SENSOR_TYPES,
     UnifiDriveDiskSensor,
     UnifiDrivePoolSensor,
-    _drive_numeric_value,
-    _drive_pool_free_bytes,
-    _drive_pool_usage_percent,
-    _drive_pool_used_bytes,
-    _drive_str_value,
 )
 
 if TYPE_CHECKING:
@@ -839,21 +841,21 @@ async def test_drive_child_entity_helpers_and_edge_cases(
     assert drive_disk_key({"bay": True}) is None
 
     bool_val: object = True
-    assert _drive_numeric_value(bool_val) is None
-    assert _drive_numeric_value(math.nan) is None
-    assert _drive_numeric_value(0) == 0
-    assert _drive_numeric_value(12.5) == 12.5
-    assert _drive_numeric_value("42") is None
+    assert drive_numeric_value(bool_val) is None
+    assert drive_numeric_value(math.nan) is None
+    assert drive_numeric_value(0) == 0
+    assert drive_numeric_value(12.5) == 12.5
+    assert drive_numeric_value("42") is None
 
-    assert _drive_str_value("  ") is None
-    assert _drive_str_value(123) is None
-    assert _drive_str_value(" HEALTHY ") == "HEALTHY"
+    assert drive_non_empty_str("  ") is None
+    assert drive_non_empty_str(123) is None
+    assert drive_non_empty_str(" HEALTHY ") == "HEALTHY"
 
-    assert _drive_pool_used_bytes({"total_bytes": 1000, "free_bytes": 400}) == 600
-    assert _drive_pool_used_bytes({"total_bytes": 1000}) is None
-    assert _drive_pool_free_bytes({"total_bytes": 1000, "used_bytes": 250}) == 750
-    assert _drive_pool_free_bytes({"total_bytes": 1000}) is None
-    assert _drive_pool_usage_percent({"total_bytes": 1000}) is None
+    assert drive_pool_used_bytes({"total_bytes": 1000, "free_bytes": 400}) == 600
+    assert drive_pool_used_bytes({"total_bytes": 1000}) is None
+    assert drive_pool_free_bytes({"total_bytes": 1000, "used_bytes": 250}) == 750
+    assert drive_pool_free_bytes({"total_bytes": 1000}) is None
+    assert drive_pool_usage_percent({"total_bytes": 1000}) is None
 
     _setup_drive_mocks(mock_network_client, mock_protect_client, mock_drive_client)
     entry = _drive_entry(hass)
