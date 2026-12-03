@@ -716,6 +716,7 @@ async def async_setup_entry(
                 drive_probe.drive_system_info if drive_probe is not None else None
             ),
         )
+        entry.async_on_unload(drive_coordinator.async_shutdown)
 
     # Fetch initial data - config first, then device/protect/innerspace/drive.
     _LOGGER.debug("Fetching initial data from coordinators")

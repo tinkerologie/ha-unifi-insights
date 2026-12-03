@@ -27,9 +27,9 @@ entities, actions, and six dashboard cards.
 ## Overview
 
 One console entry can connect to Network, Protect, and InnerSpace. A local
-entry can also connect to Access with an Access token. A cloud API key can add
-Mobility and Site Manager data. Internet service providers can add a Carrier
-Fabric entry.
+entry can also connect to UniFi Drive (UNAS) and, with an Access token, Access.
+A cloud API key can add Mobility and Site Manager data. Internet service
+providers can add a Carrier Fabric entry.
 
 The dashboard cards show topology, site health, internet activity, performance,
 Protect status, and events. The integration removes API keys and personal
@@ -48,18 +48,19 @@ traffic history. Both APIs use the same key.
 | [UniFi Protect](#unifi-protect)                         | Local or Remote       | Cameras, smart detection and doorbell events, lights, chimes, sirens, PTZ, sensors, NVR storage, Alarm Manager, alarm hub status    |
 | [UniFi Access](#unifi-access)                           | Local, optional token | Door locks and unlock buttons, Gate Hub covers, emergency controls, doorbell and signed access-result events, administrator actions |
 | [UniFi InnerSpace](#unifi-innerspace)                   | Local or Remote       | Floor-plan placement of your UniFi devices                                                                                          |
+| [UniFi Drive](#unifi-drive)                             | Local                 | UNAS storage pools, physical disk SMART health and temperatures, CPU, memory, network rate, fan profile, Repair alerts (fixture-verified) |
 | [UniFi Mobility](#unifi-mobility)                       | Remote                | Mobile router status, cellular data use and GPS location                                                                            |
 | [UniFi Site Manager](#unifi-site-manager)               | Remote                | Account-wide host, site, ISP and SD-WAN data in diagnostics                                                                         |
 | [UniFi Carrier Fabric (ISP)](#unifi-carrier-fabric-isp) | Carrier Fabric (ISP)  | Subscriber and service plan counts, with optional suspend and resume                                                                |
 
 The integration creates entities for the applications that the console runs.
-The integration also works if the console runs only Network, Protect, or InnerSpace.
+The integration also works if the console runs only Network, Protect, InnerSpace, or Drive.
 
 ## Requirements
 
 - Home Assistant 2026.9.0 or later.
-- For Local or Remote, use a UniFi OS console with Network, Protect, or
-  InnerSpace. The console must provide the UniFi Integration API. A
+- For Local or Remote, use a UniFi OS console with Network, Protect,
+  InnerSpace, or (for Local) UniFi Drive. The console must provide the UniFi Integration API. A
   self-hosted Network application does not provide this API for a Local
   connection. Examples include installations on Linux, Docker, and Proxmox.
 - For Remote, use a cloud API key from [UniFi Site Manager](https://unifi.ui.com).
@@ -125,7 +126,7 @@ On macOS, use `shasum -a 256 -c SHA256SUMS` for the checksum check.
 
 | Connection type           | Use it for                                                        | API key                                                        |
 | ------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| Local (Direct connection) | A console on your network: Network, Protect and InnerSpace        | Created on the console                                         |
+| Local (Direct connection) | A console on your network: Network, Protect, InnerSpace, and Drive | Created on the console                                         |
 | Remote (UniFi Cloud)      | Any console on your UniFi account, plus Mobility and Site Manager | Created in [UniFi Site Manager](https://unifi.ui.com)          |
 | Carrier Fabric (ISP)      | An ISP's Carrier Fabric subscribers and service plans             | ISP API key, see [Carrier Fabric setup](#carrier-fabric-setup) |
 
@@ -881,6 +882,38 @@ InnerSpace places your UniFi devices on floor plans. For each device that InnerS
 
 InnerSpace works with Local and Remote entries, and data is refreshed every 5 minutes.
 
+## UniFi Drive
+
+UniFi Drive monitoring works on **Local** console entries (including Drive-only UNAS and UNAS Pro consoles as well as multi-application consoles). It uses the same read-only `X-API-Key` created on the console and polls every 30 seconds.
+
+> **Note (fixture-verified).** Because the local UniFi Drive proxy endpoints are undocumented, UniFi Drive support in v1 is **fixture-verified** against sanitized payload shapes and has not yet been tested against live UNAS hardware.
+
+### Drive devices and entities
+
+The integration creates one Drive hub device and links child Home Assistant devices for each storage pool and each physical disk. Removed pools and disks are cleaned up automatically after a successful poll.
+
+| Scope         | Entity                                                                                          | Type          | Notes                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |
+| Drive hub     | Online                                                                                          | Binary sensor | Console connectivity state                                               |
+| Drive hub     | Storage problem                                                                                 | Binary sensor | On when any storage pool or physical disk reports a problem              |
+| Drive hub     | Storage usage, Storage used, Storage free, Storage total                                        | Sensor        | Total pool utilization (%) and capacity (TB)                             |
+| Drive hub     | Disks at risk                                                                                   | Sensor        | Count of disks with a problem or non-passing SMART status                |
+| Drive hub     | CPU usage, CPU temperature, Memory usage                                                        | Sensor        | NAS CPU (%) and temperature (°C), and memory utilization (%)             |
+| Drive hub     | Network RX rate, Network TX rate                                                                | Sensor        | Live NAS network throughput (Mbit/s), isolated when endpoint unavailable |
+| Drive hub     | Fan profile                                                                                     | Sensor        | Active fan profile (`available_profiles` attribute), isolated if absent  |
+| Drive hub     | Pool count, NIC link speed, Uptime, UniFi OS version, Drive app version                         | Sensor        | Diagnostic, disabled by default                                          |
+| Storage pool  | Pool problem                                                                                    | Binary sensor | On when pool status is degraded or failed                                |
+| Storage pool  | Usage, Used capacity, Free capacity, Total capacity, Pool status                                | Sensor        | Per-pool utilization (%), capacity (GiB), and pool status                |
+| Storage pool  | RAID level                                                                                      | Sensor        | Diagnostic, disabled by default                                          |
+| Physical disk | Disk problem                                                                                    | Binary sensor | On when disk status or SMART status reports a problem                    |
+| Physical disk | Temperature, SMART status                                                                       | Sensor        | Per-disk temperature (°C) and SMART health status                        |
+| Physical disk | Power-on hours, Capacity, Bad sectors, Wear level                                               | Sensor        | Diagnostic, disabled by default                                          |
+
+### Drive Repair alerts and v1 limits
+
+- **Repair alerts.** Failing physical disks create a non-persistent **Error** Repair issue, and degraded or failed storage pools create a non-persistent **Warning** or **Error** Repair issue. Issues use safe bay or pool labels only (never serial numbers, MAC addresses, IP addresses, or hostnames) and clear automatically when the fault recovers, the disk or pool is removed, or the entry unloads.
+- **Read-only v1 scope.** Version 1 uses `X-API-Key` read-only telemetry only. Shared drives, storage I/O stats, backup task counts, local user counts, and write controls (changing fan profiles, rebooting, powering off, or installing updates) require local-account session authentication and are not included in v1.
+
 ## UniFi Mobility
 
 Remote entries read [UniFi Mobility](https://unifi.ui.com) workspaces and
@@ -1437,6 +1470,10 @@ within one report. The report keeps device, site, and camera names.
 
 The Mobility section gives counts, for example router counts by state and
 model. It omits workspace names, router names, addresses, and locations.
+
+The Drive section retains safe capacity, pool status, telemetry, and SMART
+summary state while stripping or redacting disk serial numbers, MAC addresses,
+IP addresses, hostnames, and credentials.
 
 <!-- ha-marketplace:exclude-start -->
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add read-only **UniFi Drive** (UNAS / UNAS Pro) monitoring on Local console entries via `X-API-Key` (currently **fixture-verified** against sanitized payload shapes; not yet verified against live UNAS hardware). Includes automatic probing with 3rd-fallback console identity, standalone 30-second Drive coordinator with isolated optional endpoints (`network-io`, `fan-control`), Drive hub telemetry/storage/network/fan sensors, per-pool and per-disk child Home Assistant devices with SMART/capacity sensors and stale-device cleanup, non-persistent Repair alerts for failing disks and degraded/failed pools using safe bay/pool labels only, and a three-layer redacted `drive` diagnostics section. [#546](https://github.com/tinkerologie/ha-unifi-insights/issues/546) [#547](https://github.com/tinkerologie/ha-unifi-insights/issues/547) [#548](https://github.com/tinkerologie/ha-unifi-insights/issues/548) [#549](https://github.com/tinkerologie/ha-unifi-insights/issues/549) [#550](https://github.com/tinkerologie/ha-unifi-insights/issues/550)
+
 ## [2026.12.0] - 2026-12-03
 
 ### Added
