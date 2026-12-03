@@ -1588,6 +1588,18 @@
     "config_section_stale": {
       "title": "Configuration section unavailable for {entry_title}",
       "description": "UniFi Insights could not refresh {sections} on {entry_title} across multiple polls. Existing entities remain unavailable and keep their last known state while retries back off automatically."
+    },
+    "drive_disk_failing": {
+      "title": "Physical disk failure in {bay}",
+      "description": "A physical disk in {bay} of your UniFi Drive console reported a SMART or health failure. Open UniFi Drive on your console to inspect the disk and replace it if needed."
+    },
+    "drive_pool_degraded": {
+      "title": "Storage pool degraded: {pool}",
+      "description": "{pool} on your UniFi Drive console is degraded. Open UniFi Drive on your console to check pool redundancy and disk health."
+    },
+    "drive_pool_failed": {
+      "title": "Storage pool failure: {pool}",
+      "description": "{pool} on your UniFi Drive console has failed. Open UniFi Drive on your console immediately to inspect the storage pool."
     }
   }
 }

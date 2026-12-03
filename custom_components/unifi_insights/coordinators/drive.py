@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import urlparse
 
-from homeassistant.const import CONF_API_KEY
+from homeassistant.const import CONF_API_KEY, CONF_HOST
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from unifi_official_api import UniFiAuthenticationError, UniFiError
 from unifi_official_api.drive import (
@@ -57,6 +61,33 @@ DRIVE_PROBLEM_STATUSES: Final = frozenset(
         "fault",
         "faulted",
     }
+)
+
+DRIVE_POOL_FAILED_STATUSES: Final = frozenset(
+    {
+        "failed",
+        "failing",
+        "error",
+        "critical",
+        "offline",
+        "corrupted",
+        "crashed",
+        "missing",
+        "fault",
+        "faulted",
+    }
+)
+
+_MAX_REPAIR_LABEL_LEN: Final = 48
+_MIN_SENSITIVE_LABEL_LEN: Final = 3
+_MIN_PRINTABLE_ORD: Final = 32
+_REPAIR_MAC_RE: Final = re.compile(
+    r"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b|\b[0-9A-Fa-f]{12}\b"
+)
+_REPAIR_IPV4_RE: Final = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_REPAIR_IPV6_RE: Final = re.compile(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}")
+_REPAIR_HOSTNAME_RE: Final = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.[A-Za-z]{2,}"
 )
 
 
@@ -117,6 +148,101 @@ def _drive_non_empty_str(value: object) -> str | None:
         if stripped:
             return stripped
     return None
+
+
+def _collect_sensitive_drive_values(
+    entry: ConfigEntry,
+    storage: Mapping[str, Any],
+    system_info: Mapping[str, Any],
+) -> set[str]:
+    """Collect sensitive strings that must never appear in Repair labels."""
+    sensitive: set[str] = set()
+
+    def _add(raw: object) -> None:
+        if text := _drive_non_empty_str(raw):
+            lowered = text.lower()
+            if len(lowered) >= _MIN_SENSITIVE_LABEL_LEN:
+                sensitive.add(lowered)
+
+    host = _drive_non_empty_str(entry.data.get(CONF_HOST))
+    if host:
+        _add(host)
+        parsed = urlparse(host)
+        if parsed.hostname:
+            _add(parsed.hostname)
+    _add(entry.data.get(CONF_CONSOLE_ID))
+    _add(system_info.get("mac"))
+    _add(system_info.get("normalized_mac"))
+    _add(system_info.get("name"))
+    _add(system_info.get("shortname"))
+
+    disks = storage.get("disks")
+    if isinstance(disks, list):
+        for disk in disks:
+            if isinstance(disk, Mapping):
+                _add(disk.get("serial"))
+                _add(disk.get("serialNumber"))
+                _add(disk.get("serial_number"))
+    return sensitive
+
+
+def _is_safe_repair_label(value: str, *, sensitive_values: set[str]) -> bool:
+    """Return True when a Repair label is free of sensitive identifiers."""
+    if not value or len(value) > _MAX_REPAIR_LABEL_LEN:
+        return False
+    if any(ord(ch) < _MIN_PRINTABLE_ORD for ch in value):
+        return False
+    if any(token in value for token in ("://", "@", "/", "\\")):
+        return False
+    if (
+        _REPAIR_MAC_RE.search(value)
+        or _REPAIR_IPV4_RE.search(value)
+        or _REPAIR_IPV6_RE.search(value)
+        or _REPAIR_HOSTNAME_RE.search(value)
+    ):
+        return False
+    lowered = value.lower()
+    return not any(secret in lowered for secret in sensitive_values)
+
+
+def _safe_drive_bay_label(
+    disk: Mapping[str, Any], index: int, sensitive_values: set[str]
+) -> str:
+    """Return a safe bay label for a failing disk without leaking identity data."""
+    bay = disk.get("bay")
+    if isinstance(bay, int) and not isinstance(bay, bool) and bay >= 0:
+        return f"Bay {bay}"
+    if isinstance(bay, str):
+        cleaned = bay.strip()
+        if cleaned and _is_safe_repair_label(
+            cleaned, sensitive_values=sensitive_values
+        ):
+            if cleaned.isdigit():
+                return f"Bay {cleaned}"
+            if cleaned.lower().startswith(("bay ", "slot ")):
+                return cleaned
+            return f"Bay {cleaned}"
+    return f"Disk {index}"
+
+
+def _safe_drive_pool_label(
+    pool: Mapping[str, Any], index: int, sensitive_values: set[str]
+) -> str:
+    """Return a safe pool label without leaking serials, MACs, IPs, or hosts."""
+    if (name := _drive_non_empty_str(pool.get("name"))) and _is_safe_repair_label(
+        name, sensitive_values=sensitive_values
+    ):
+        return name
+    number = pool.get("number")
+    if isinstance(number, int) and not isinstance(number, bool) and number >= 0:
+        return f"Storage Pool {number}"
+    return f"Storage Pool {index}"
+
+
+def _drive_repair_issue_id(entry_id: str, kind: str, fault_key: str) -> str:
+    """Return a deterministic, entry-scoped, identifier-free Repair issue ID."""
+    digest = hashlib.sha256(f"{kind}:{fault_key}".encode()).hexdigest()[:12]
+    return f"drive_{entry_id}_{kind}_{digest}"
 
 
 def drive_pool_key(pool: Mapping[str, Any]) -> str | None:
@@ -221,6 +347,7 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else None
         )
         self._unavailable_logged = False
+        self._active_repair_issue_ids: set[str] = set()
         self.data = self._empty_snapshot()
 
     def _empty_snapshot(self) -> dict[str, Any]:
@@ -344,6 +471,7 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._cleanup_stale_child_devices(
                 f"{DRIVE_DEVICE_PREFIX}{hub_id}", storage_dict
             )
+            self._sync_repair_issues(storage_dict, system_dict)
 
         return {
             "system_info": system_dict,
@@ -392,3 +520,79 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "%s: removing stale Drive %s child device", self.name, kind
                 )
                 dev_reg.async_remove_device(device.id)
+
+    def _sync_repair_issues(
+        self, storage: Mapping[str, Any], system_info: Mapping[str, Any]
+    ) -> None:
+        """Create, update, or delete non-persistent Repair issues for Drive faults."""
+        entry_id = self.config_entry.entry_id
+        sensitive_values = _collect_sensitive_drive_values(
+            self.config_entry, storage, system_info
+        )
+        desired: dict[str, tuple[str, ir.IssueSeverity, dict[str, str]]] = {}
+
+        disks = storage.get("disks")
+        if isinstance(disks, list):
+            for idx, disk in enumerate(disks, start=1):
+                if not isinstance(disk, Mapping):
+                    continue
+                if not (
+                    drive_status_is_problem(disk.get("status"))
+                    or drive_status_is_problem(disk.get("smart_status"))
+                ):
+                    continue
+                fault_key = drive_disk_key(disk) or f"index_{idx}"
+                issue_id = _drive_repair_issue_id(entry_id, "disk", fault_key)
+                desired[issue_id] = (
+                    "drive_disk_failing",
+                    ir.IssueSeverity.ERROR,
+                    {"bay": _safe_drive_bay_label(disk, idx, sensitive_values)},
+                )
+
+        pools = storage.get("pools")
+        if isinstance(pools, list):
+            for idx, pool in enumerate(pools, start=1):
+                if not isinstance(pool, Mapping):
+                    continue
+                status = pool.get("status")
+                if not drive_status_is_problem(status):
+                    continue
+                fault_key = drive_pool_key(pool) or f"index_{idx}"
+                issue_id = _drive_repair_issue_id(entry_id, "pool", fault_key)
+                is_failed = (
+                    isinstance(status, str)
+                    and status.strip().lower() in DRIVE_POOL_FAILED_STATUSES
+                )
+                desired[issue_id] = (
+                    "drive_pool_failed" if is_failed else "drive_pool_degraded",
+                    ir.IssueSeverity.ERROR if is_failed else ir.IssueSeverity.WARNING,
+                    {"pool": _safe_drive_pool_label(pool, idx, sensitive_values)},
+                )
+
+        for stale_issue_id in self._active_repair_issue_ids - desired.keys():
+            ir.async_delete_issue(self.hass, DOMAIN, stale_issue_id)
+
+        for issue_id, (translation_key, severity, placeholders) in desired.items():
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                is_persistent=False,
+                severity=severity,
+                translation_key=translation_key,
+                translation_placeholders=placeholders,
+            )
+
+        self._active_repair_issue_ids = set(desired)
+
+    def _clear_repair_issues(self) -> None:
+        """Delete all active Drive Repair issues owned by this coordinator."""
+        for issue_id in self._active_repair_issue_ids:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        self._active_repair_issue_ids.clear()
+
+    async def async_shutdown(self) -> None:
+        """Clear Drive Repair issues when the entry unloads or shuts down."""
+        self._clear_repair_issues()
+        await super().async_shutdown()
