@@ -16,7 +16,13 @@ import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant.common import MockConfigEntry
-from unifi_official_api.drive import DriveDeviceInfo, DriveSystemInfo, UniFiDriveClient
+from unifi_official_api.drive import (
+    DriveDeviceInfo,
+    DriveFanControl,
+    DriveNetworkIO,
+    DriveSystemInfo,
+    UniFiDriveClient,
+)
 from unifi_official_api.exceptions import UniFiResponseError, UniFiUnsupportedError
 from unifi_official_api.innerspace import InnerSpaceProject
 from unifi_official_api.network.models.stats import StatisticsSource
@@ -281,6 +287,8 @@ def _create_mock_drive_client() -> NonCallableMagicMock:
     )
     client.get_device_info = AsyncMock(return_value=DriveDeviceInfo())
     client.get_system_info = AsyncMock(return_value=DriveSystemInfo())
+    client.get_network_io = AsyncMock(return_value=DriveNetworkIO())
+    client.get_fan_control = AsyncMock(return_value=DriveFanControl())
     client.close = AsyncMock()
     return client
 
@@ -300,6 +308,8 @@ def mock_drive_client() -> Generator[NonCallableMagicMock]:
         "get_storage",
         "get_device_info",
         "get_system_info",
+        "get_network_io",
+        "get_fan_control",
         "close",
         "base_url",
     ):

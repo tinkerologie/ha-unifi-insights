@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -25,6 +26,8 @@ from unifi_official_api import (
 )
 from unifi_official_api.drive import (
     DriveDeviceInfo,
+    DriveFanControl,
+    DriveNetworkIO,
     DrivePhysicalDisk,
     DriveStorageInfo,
     DriveStoragePool,
@@ -42,6 +45,7 @@ from custom_components.unifi_insights.const import (
 from custom_components.unifi_insights.coordinators import (
     UnifiInsightsDriveCoordinator,
 )
+from custom_components.unifi_insights.coordinators.drive import drive_storage_counts
 from tests.fixtures.http_fakes import FakeResponse, fake_session
 
 if TYPE_CHECKING:
@@ -55,6 +59,8 @@ def _make_drive_client(
     storage: DriveStorageInfo | None = None,
     device_info: DriveDeviceInfo | None = None,
     system_info: DriveSystemInfo | None = None,
+    network_io: DriveNetworkIO | None = None,
+    fan_control: DriveFanControl | None = None,
 ) -> NonCallableMagicMock:
     """Create a single autospecced UniFiDriveClient returning real Pydantic models."""
     client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
@@ -109,6 +115,17 @@ def _make_drive_client(
             device_state="ONLINE",
         )
     )
+    client.get_network_io = AsyncMock(
+        return_value=network_io
+        or DriveNetworkIO(rx_bytes_per_sec=1_250_000.0, tx_bytes_per_sec=625_000.0)
+    )
+    client.get_fan_control = AsyncMock(
+        return_value=fan_control
+        or DriveFanControl(
+            active_profile="balanced",
+            available_profiles=["quiet", "balanced", "cooling"],
+        )
+    )
     client.close = AsyncMock()
     return client
 
@@ -148,9 +165,16 @@ async def test_drive_coordinator_polls_core_endpoints(hass: HomeAssistant) -> No
     assert coordinator.data["storage"]["pools"][0]["status"] == "HEALTHY"
     assert len(coordinator.data["storage"]["disks"]) == 1
     assert coordinator.data["system_info"]["normalized_mac"] == "aa:bb:cc:dd:ee:ff"
+    assert coordinator.data["network_io"]["rx_bytes_per_sec"] == 1_250_000.0
+    assert coordinator.data["network_io"]["tx_bytes_per_sec"] == 625_000.0
+    assert coordinator.data["fan_control"]["active_profile"] == "balanced"
+    assert coordinator.network_io_available is True
+    assert coordinator.fan_control_available is True
     assert coordinator.data["last_update"] is not None
     client.get_storage.assert_awaited_once_with()
     client.get_device_info.assert_awaited_once_with()
+    client.get_network_io.assert_awaited_once_with()
+    client.get_fan_control.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize(
@@ -206,6 +230,106 @@ async def test_drive_coordinator_transient_failures_raise_update_failed(
 
     client.get_device_info = AsyncMock(side_effect=error)
     with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UniFiConnectionError("Endpoint unreachable"),
+        UniFiResponseError("Not found", status_code=404),
+        UniFiAuthenticationError("Forbidden for endpoint", status_code=403),
+    ],
+    ids=["connection-error", "404-unsupported", "403-forbidden"],
+)
+async def test_drive_coordinator_isolates_network_io_failures(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """Failure in network-io marks only network_io unavailable and preserves core."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+    assert coordinator.network_io_available is True
+    assert coordinator.fan_control_available is True
+
+    client.get_network_io = AsyncMock(side_effect=error)
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.network_io_available is False
+    assert coordinator.data["network_io"] == {}
+    assert coordinator.fan_control_available is True
+    assert coordinator.data["fan_control"]["active_profile"] == "balanced"
+    assert coordinator.data["device_info"]["model"] == "UNAS Pro"
+    assert len(coordinator.data["storage"]["pools"]) == 1
+
+    # Recovery restores network_io availability.
+    client.get_network_io = AsyncMock(
+        return_value=DriveNetworkIO(rx_bytes_per_sec=0.0, tx_bytes_per_sec=100.0)
+    )
+    await coordinator.async_refresh()
+    assert coordinator.network_io_available is True
+    assert coordinator.data["network_io"]["rx_bytes_per_sec"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UniFiTimeoutError("Timed out"),
+        UniFiResponseError("Not found", status_code=404),
+        UniFiAuthenticationError("Forbidden for endpoint", status_code=403),
+    ],
+    ids=["timeout", "404-unsupported", "403-forbidden"],
+)
+async def test_drive_coordinator_isolates_fan_control_failures(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """Failure in fan-control marks only fan_control unavailable and preserves core."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    client.get_fan_control = AsyncMock(side_effect=error)
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.fan_control_available is False
+    assert coordinator.data["fan_control"] == {}
+    assert coordinator.network_io_available is True
+    assert coordinator.data["network_io"]["rx_bytes_per_sec"] == 1_250_000.0
+    assert coordinator.data["device_info"]["model"] == "UNAS Pro"
+
+    # Recovery restores fan_control availability.
+    client.get_fan_control = AsyncMock(
+        return_value=DriveFanControl(active_profile="quiet")
+    )
+    await coordinator.async_refresh()
+    assert coordinator.fan_control_available is True
+    assert coordinator.data["fan_control"]["active_profile"] == "quiet"
+
+
+async def test_drive_coordinator_edge_cases_cancellation_and_non_model(
+    hass: HomeAssistant,
+) -> None:
+    """CancelledError propagates; unexpected non-model optional result marks False."""
+    assert drive_storage_counts({"storage": None}) is None
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+
+    client.get_network_io = AsyncMock(return_value=None)
+    await coordinator.async_config_entry_first_refresh()
+    assert coordinator.network_io_available is False
+
+    client.get_fan_control = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
         await coordinator._async_update_data()
 
 
@@ -299,6 +423,8 @@ async def test_drive_coordinator_html_redirect_through_real_client_does_not_reau
                 headers={"Content-Type": "text/html"},
             ),
             FakeResponse(200, '{"model": "UNAS Pro"}'),
+            FakeResponse(200, '{"rxBytesPerSec": 0}'),
+            FakeResponse(200, '{"activeProfile": "balanced"}'),
         ),
     )
     coordinator = UnifiInsightsDriveCoordinator(

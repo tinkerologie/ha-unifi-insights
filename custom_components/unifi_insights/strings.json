@@ -800,6 +800,54 @@
       "wifi_client_count": {
         "name": "Connected clients"
       },
+      "drive_storage_usage": {
+        "name": "Storage usage"
+      },
+      "drive_storage_used": {
+        "name": "Storage used"
+      },
+      "drive_storage_free": {
+        "name": "Storage free"
+      },
+      "drive_storage_total": {
+        "name": "Storage total"
+      },
+      "drive_disks_at_risk": {
+        "name": "Disks at risk"
+      },
+      "drive_cpu_usage": {
+        "name": "CPU usage"
+      },
+      "drive_cpu_temperature": {
+        "name": "CPU temperature"
+      },
+      "drive_memory_usage": {
+        "name": "Memory usage"
+      },
+      "drive_network_rx_rate": {
+        "name": "Network RX rate"
+      },
+      "drive_network_tx_rate": {
+        "name": "Network TX rate"
+      },
+      "drive_fan_profile": {
+        "name": "Fan profile"
+      },
+      "drive_pool_count": {
+        "name": "Pool count"
+      },
+      "drive_nic_link_speed": {
+        "name": "NIC link speed"
+      },
+      "drive_uptime": {
+        "name": "Uptime"
+      },
+      "drive_firmware_version": {
+        "name": "UniFi OS version"
+      },
+      "drive_app_version": {
+        "name": "Drive app version"
+      },
       "drive_pool_usage": {
         "name": "Usage"
       },
