@@ -1487,5 +1487,11 @@
     "speaker_siren_stop_unavailable": {
       "message": "The speaker is offline or its firmware does not support sirens."
     }
+  },
+  "issues": {
+    "config_section_stale": {
+      "title": "Configuration section unavailable for {entry_title}",
+      "description": "UniFi Insights could not refresh {sections} on {entry_title} across multiple polls. Existing entities remain unavailable and keep their last known state while retries back off automatically."
+    }
   }
 }
