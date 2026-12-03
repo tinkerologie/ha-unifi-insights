@@ -40,7 +40,11 @@ from .const import (
 from .coordinators import UnifiInsightsFacadeCoordinator
 from .coordinators.access import UnifiInsightsAccessCoordinator
 from .coordinators.base import CommandFailure, async_execute_command
-from .coordinators.drive import UnifiInsightsDriveCoordinator
+from .coordinators.drive import (
+    UnifiInsightsDriveCoordinator,
+    drive_disk_key,
+    drive_pool_key,
+)
 from .coordinators.facade import FacadeOwner
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
 
@@ -1304,6 +1308,98 @@ def _drive_non_empty_str(value: object) -> str | None:
     return None
 
 
+def drive_hub_device_fields(
+    coordinator: UnifiInsightsDriveCoordinator,
+) -> dict[str, Any]:
+    """
+    Return the device registry fields for the UNAS/Drive hub console.
+
+    A plain dict so setup/discovery can pass it to ``async_get_or_create`` as
+    keyword arguments, omitting unset optional fields.
+    """
+    data = coordinator.data if isinstance(coordinator.data, Mapping) else {}
+    device_map = (
+        data["device_info"] if isinstance(data.get("device_info"), Mapping) else {}
+    )
+    system_map = (
+        data["system_info"] if isinstance(data.get("system_info"), Mapping) else {}
+    )
+    name = (
+        _drive_non_empty_str(device_map.get("name"))
+        or _drive_non_empty_str(system_map.get("name"))
+        or _drive_non_empty_str(coordinator.config_entry.data.get(CONF_CONSOLE_NAME))
+        or "UniFi Drive"
+    )
+    model = (
+        _drive_non_empty_str(device_map.get("model"))
+        or _drive_non_empty_str(system_map.get("shortname"))
+        or "UniFi Drive"
+    )
+    fields: dict[str, Any] = {
+        "identifiers": {(DOMAIN, coordinator.hub_identifier)},
+        "name": name,
+        "manufacturer": MANUFACTURER,
+        "model": model,
+    }
+    if sw_version := _drive_non_empty_str(device_map.get("firmware_version")):
+        fields["sw_version"] = sw_version
+    base_url = getattr(coordinator.client, "base_url", None)
+    if configuration_url := _drive_non_empty_str(
+        str(base_url) if base_url is not None else None
+    ):
+        fields["configuration_url"] = configuration_url
+    return fields
+
+
+def async_resolve_drive_hub_device_id(
+    hass: HomeAssistant,
+    coordinator: UnifiInsightsDriveCoordinator,
+) -> str:
+    """Ensure the Drive hub device exists and resolve its registry ID."""
+    entry = coordinator.config_entry
+    hub_identifier = coordinator.hub_identifier
+    dev_reg = dr.async_get(hass)
+    if (
+        dev_reg.async_get_device_by_identifier((DOMAIN, hub_identifier), entry.entry_id)
+        is None
+    ):
+        dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            **drive_hub_device_fields(coordinator),
+        )
+    return dr.async_get_device_id_by_identifier(
+        hass, (DOMAIN, hub_identifier), config_entry_id=entry.entry_id
+    )
+
+
+def _drive_storage_collection(
+    data: Mapping[str, Any] | None, collection_key: str
+) -> list[Mapping[str, Any]]:
+    """Return a list of mapping records from ``storage[collection_key]``."""
+    if not isinstance(data, Mapping):
+        return []
+    storage = data.get("storage")
+    if not isinstance(storage, Mapping):
+        return []
+    items = storage.get(collection_key)
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, Mapping)]
+
+
+def _find_drive_record(
+    data: Mapping[str, Any] | None,
+    collection_key: str,
+    key_fn: Callable[[Mapping[str, Any]], str | None],
+    target_key: str,
+) -> Mapping[str, Any] | None:
+    """Find a storage pool or physical disk record by its stable key."""
+    for item in _drive_storage_collection(data, collection_key):
+        if key_fn(item) == target_key:
+            return item
+    return None
+
+
 class UnifiDriveEntity(CoordinatorEntity[UnifiInsightsDriveCoordinator]):
     """Base entity for UniFi Drive hub, pool, and disk entities."""
 
@@ -1322,41 +1418,9 @@ class UnifiDriveEntity(CoordinatorEntity[UnifiInsightsDriveCoordinator]):
     @property
     def device_info(self) -> DeviceInfo:
         """Return DeviceInfo for the UNAS/Drive hub console."""
-        data = (
-            self.coordinator.data if isinstance(self.coordinator.data, Mapping) else {}
-        )
-        device_map = (
-            data["device_info"] if isinstance(data.get("device_info"), Mapping) else {}
-        )
-        system_map = (
-            data["system_info"] if isinstance(data.get("system_info"), Mapping) else {}
-        )
-        name = (
-            _drive_non_empty_str(device_map.get("name"))
-            or _drive_non_empty_str(system_map.get("name"))
-            or _drive_non_empty_str(
-                self.coordinator.config_entry.data.get(CONF_CONSOLE_NAME)
-            )
-            or "UniFi Drive"
-        )
-        model = (
-            _drive_non_empty_str(device_map.get("model"))
-            or _drive_non_empty_str(system_map.get("shortname"))
-            or "UniFi Drive"
-        )
-        sw_version = _drive_non_empty_str(device_map.get("firmware_version"))
-        base_url = getattr(self.coordinator.client, "base_url", None)
-        configuration_url = _drive_non_empty_str(
-            str(base_url) if base_url is not None else None
-        )
-        return DeviceInfo(
-            identifiers={(DOMAIN, self.coordinator.hub_identifier)},
-            name=name,
-            manufacturer=MANUFACTURER,
-            model=model,
-            sw_version=sw_version,
-            configuration_url=configuration_url,
-        )
+        fields = drive_hub_device_fields(self.coordinator)
+        device_info: DeviceInfo = DeviceInfo(**fields)  # type: ignore[typeddict-item, unused-ignore]
+        return device_info
 
     @property
     def available(self) -> bool:
@@ -1366,3 +1430,114 @@ class UnifiDriveEntity(CoordinatorEntity[UnifiInsightsDriveCoordinator]):
             and isinstance(self.coordinator.data, Mapping)
             and self.coordinator.data
         )
+
+
+class UnifiDrivePoolEntity(UnifiDriveEntity):
+    """Base entity for a UniFi Drive storage pool child device."""
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsDriveCoordinator,
+        description: EntityDescription,
+        pool_key: str,
+        hub_device_id: str,
+    ) -> None:
+        """Initialize the Drive storage pool entity."""
+        super().__init__(coordinator, description)
+        self._pool_key = pool_key
+        self._hub_device_id = hub_device_id
+        self._attr_unique_id = (
+            f"{coordinator.hub_identifier}_pool_{pool_key}_{description.key}"
+        )
+
+    @property
+    def pool_data(self) -> Mapping[str, Any] | None:
+        """Return this storage pool's latest record from coordinator data."""
+        return _find_drive_record(
+            self.coordinator.data, "pools", drive_pool_key, self._pool_key
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return True when core refresh succeeded and the pool still exists."""
+        return bool(super().available and self.pool_data is not None)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return DeviceInfo for the storage pool linked to the UNAS hub."""
+        pool = self.pool_data or {}
+        number = pool.get("number")
+        default_name = (
+            f"Storage Pool {number}"
+            if isinstance(number, int) and not isinstance(number, bool)
+            else f"Storage Pool {self._pool_key}"
+        )
+        name = _drive_non_empty_str(pool.get("name")) or default_name
+        return DeviceInfo(
+            identifiers={
+                (DOMAIN, f"{self.coordinator.hub_identifier}_pool_{self._pool_key}")
+            },
+            via_device_id=self._hub_device_id,
+            name=name,
+            manufacturer=MANUFACTURER,
+            model="Storage Pool",
+        )
+
+
+class UnifiDriveDiskEntity(UnifiDriveEntity):
+    """Base entity for a UniFi Drive physical disk child device."""
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsDriveCoordinator,
+        description: EntityDescription,
+        disk_key: str,
+        hub_device_id: str,
+    ) -> None:
+        """Initialize the Drive physical disk entity."""
+        super().__init__(coordinator, description)
+        self._disk_key = disk_key
+        self._hub_device_id = hub_device_id
+        self._attr_unique_id = (
+            f"{coordinator.hub_identifier}_disk_{disk_key}_{description.key}"
+        )
+
+    @property
+    def disk_data(self) -> Mapping[str, Any] | None:
+        """Return this physical disk's latest record from coordinator data."""
+        return _find_drive_record(
+            self.coordinator.data, "disks", drive_disk_key, self._disk_key
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return True when core refresh succeeded and the disk still exists."""
+        return bool(super().available and self.disk_data is not None)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return DeviceInfo for the physical disk linked to the UNAS hub."""
+        disk = self.disk_data or {}
+        bay = disk.get("bay")
+        has_bay = (
+            isinstance(bay, int) and not isinstance(bay, bool)
+        ) or _drive_non_empty_str(bay) is not None
+        default_name = (
+            f"Drive Bay {bay}" if has_bay else f"Physical Disk {self._disk_key}"
+        )
+        name = _drive_non_empty_str(disk.get("name")) or default_name
+        fields: dict[str, Any] = {
+            "identifiers": {
+                (DOMAIN, f"{self.coordinator.hub_identifier}_disk_{self._disk_key}")
+            },
+            "via_device_id": self._hub_device_id,
+            "name": name,
+            "manufacturer": MANUFACTURER,
+            "model": _drive_non_empty_str(disk.get("model")) or "Physical Disk",
+        }
+        if sw_version := _drive_non_empty_str(disk.get("firmware")):
+            fields["sw_version"] = sw_version
+        if serial_number := _drive_non_empty_str(disk.get("serial")):
+            fields["serial_number"] = serial_number
+        device_info: DeviceInfo = DeviceInfo(**fields)  # type: ignore[typeddict-item, unused-ignore]
+        return device_info
