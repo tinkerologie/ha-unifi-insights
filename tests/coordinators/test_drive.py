@@ -1,0 +1,312 @@
+# Copyright 2026 UniFi Insights contributors
+"""Tests for the standalone UniFi Drive coordinator."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, create_autospec
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
+from pytest_homeassistant.common import MockConfigEntry
+from unifi_official_api import (
+    ApiKeyAuth,
+    UniFiAuthenticationError,
+    UniFiConnectionError,
+    UniFiError,
+    UniFiRateLimitError,
+    UniFiResponseError,
+    UniFiTimeoutError,
+)
+from unifi_official_api.drive import (
+    DriveDeviceInfo,
+    DrivePhysicalDisk,
+    DriveStorageInfo,
+    DriveStoragePool,
+    DriveSystemInfo,
+    UniFiDriveClient,
+)
+
+from custom_components.unifi_insights.const import (
+    CONF_CONNECTION_TYPE,
+    CONF_CONSOLE_ID,
+    CONNECTION_TYPE_LOCAL,
+    DOMAIN,
+    SCAN_INTERVAL_DRIVE,
+)
+from custom_components.unifi_insights.coordinators import (
+    UnifiInsightsDriveCoordinator,
+)
+from tests.fixtures.http_fakes import FakeResponse, fake_session
+
+if TYPE_CHECKING:
+    from unittest.mock import NonCallableMagicMock
+
+    from homeassistant.core import HomeAssistant
+
+
+def _make_drive_client(
+    *,
+    storage: DriveStorageInfo | None = None,
+    device_info: DriveDeviceInfo | None = None,
+    system_info: DriveSystemInfo | None = None,
+) -> NonCallableMagicMock:
+    """Create a single autospecced UniFiDriveClient returning real Pydantic models."""
+    client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
+    client.base_url = "https://192.168.1.50"
+    client.get_storage = AsyncMock(
+        return_value=storage
+        or DriveStorageInfo(
+            pools=[
+                DriveStoragePool(
+                    id="pool-1",
+                    number=1,
+                    name="Main Storage",
+                    raid_level="raid5",
+                    status="HEALTHY",
+                    total_bytes=24_000_000_000_000,
+                    used_bytes=8_000_000_000_000,
+                    free_bytes=16_000_000_000_000,
+                )
+            ],
+            disks=[
+                DrivePhysicalDisk(
+                    bay=1,
+                    id="disk-1",
+                    name="Drive 1",
+                    model="WDC WD80EFZX",
+                    status="ONLINE",
+                    smart_status="PASSED",
+                    temperature=34,
+                )
+            ],
+        )
+    )
+    client.get_device_info = AsyncMock(
+        return_value=device_info
+        or DriveDeviceInfo(
+            name="Studio UNAS Pro",
+            model="UNAS Pro",
+            firmware_version="4.1.11",
+            drive_version="1.18.2",
+            cpu_usage=18.5,
+            cpu_temperature=47.2,
+            memory_usage=42.1,
+            uptime_seconds=864000,
+        )
+    )
+    client.get_system_info = AsyncMock(
+        return_value=system_info
+        or DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:FF",
+            name="Studio UNAS Pro",
+            shortname="UNASPRO",
+            device_state="ONLINE",
+        )
+    )
+    client.close = AsyncMock()
+    return client
+
+
+def _make_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="UniFi - Studio UNAS Pro",
+        unique_id="aa:bb:cc:dd:ee:ff",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL,
+            CONF_HOST: "https://192.168.1.50",
+            CONF_API_KEY: "test_drive_key",
+            CONF_VERIFY_SSL: False,
+            CONF_CONSOLE_ID: "aa:bb:cc:dd:ee:ff",
+        },
+    )
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    return entry
+
+
+async def test_drive_coordinator_polls_core_endpoints(hass: HomeAssistant) -> None:
+    """Drive coordinator polls storage & device-info every 30s and stores snapshot."""
+    assert timedelta(seconds=30) == SCAN_INTERVAL_DRIVE
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+
+    assert coordinator.update_interval == SCAN_INTERVAL_DRIVE
+    await coordinator.async_config_entry_first_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data["device_info"]["model"] == "UNAS Pro"
+    assert coordinator.data["device_info"]["firmware_version"] == "4.1.11"
+    assert len(coordinator.data["storage"]["pools"]) == 1
+    assert coordinator.data["storage"]["pools"][0]["status"] == "HEALTHY"
+    assert len(coordinator.data["storage"]["disks"]) == 1
+    assert coordinator.data["system_info"]["normalized_mac"] == "aa:bb:cc:dd:ee:ff"
+    assert coordinator.data["last_update"] is not None
+    client.get_storage.assert_awaited_once_with()
+    client.get_device_info.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    "status_code",
+    [401, 403],
+    ids=["401", "403"],
+)
+async def test_drive_coordinator_auth_error_triggers_reauth(
+    hass: HomeAssistant, status_code: int
+) -> None:
+    """401 and 403 JSON responses raise ConfigEntryAuthFailed."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    client.get_storage = AsyncMock(
+        side_effect=UniFiAuthenticationError("Rejected", status_code=status_code)
+    )
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UniFiConnectionError("Redirect 302"),
+        UniFiConnectionError("HTML web UI response"),
+        UniFiTimeoutError("Timed out"),
+        UniFiRateLimitError("Rate limited", status_code=429),
+        UniFiResponseError("Bad gateway", status_code=502),
+    ],
+    ids=["3xx-redirect", "html-response", "timeout", "rate-limit", "502"],
+)
+async def test_drive_coordinator_transient_failures_raise_update_failed(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """Connection (incl. 3xx/HTML), timeout, 429, and 5xx raise UpdateFailed."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    client.get_device_info = AsyncMock(side_effect=error)
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+
+async def test_drive_coordinator_optional_system_info_failure_and_hub_id_fallback(
+    hass: HomeAssistant,
+) -> None:
+    """Optional get_system_info failure is ignored; hub_id falls back safely."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="UniFi Drive",
+        unique_id="test_drive_key",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL,
+            CONF_HOST: "https://192.168.1.50",
+            CONF_API_KEY: "test_drive_key",
+            CONF_VERIFY_SSL: False,
+        },
+    )
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    client = _make_drive_client()
+    client.get_system_info = AsyncMock(side_effect=UniFiError("system unavailable"))
+
+    coordinator = UnifiInsightsDriveCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data["system_info"] == {}
+    assert coordinator.hub_id == entry.entry_id
+    assert coordinator.hub_identifier == f"drive_{entry.entry_id}"
+
+
+async def test_drive_coordinator_logs_once_unavailable_and_once_recovered(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Log-when-unavailable emits INFO once per outage and once on recovery."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+
+    client.get_storage = AsyncMock(side_effect=UniFiConnectionError("Booting"))
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+
+    unavail_logs = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.INFO and "unavailable" in r.getMessage().lower()
+    ]
+    assert len(unavail_logs) == 1
+
+    caplog.clear()
+    client.get_storage = AsyncMock(return_value=DriveStorageInfo())
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+
+    recovered_logs = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.INFO
+        and (
+            "back online" in r.getMessage().lower()
+            or "recovered" in r.getMessage().lower()
+        )
+    ]
+    assert len(recovered_logs) >= 1
+
+
+async def test_drive_coordinator_html_redirect_through_real_client_does_not_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """Real UniFiDriveClient 3xx/HTML triggers UpdateFailed, never AuthFailed."""
+    entry = _make_entry(hass)
+    real_client = UniFiDriveClient(
+        auth=ApiKeyAuth(api_key="test_drive_key"),
+        base_url="https://192.168.1.50",
+        session=fake_session(
+            FakeResponse(
+                200,
+                "<!doctype html><html>Login</html>",
+                headers={"Content-Type": "text/html"},
+            ),
+            FakeResponse(200, '{"model": "UNAS Pro"}'),
+        ),
+    )
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        real_client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()

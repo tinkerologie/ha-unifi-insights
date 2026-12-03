@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import (
+    AsyncMock,
+    MagicMock,
+    NonCallableMagicMock,
+    create_autospec,
+    patch,
+)
 
 import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant.common import MockConfigEntry
-from unifi_official_api.exceptions import UniFiUnsupportedError
+from unifi_official_api.drive import DriveDeviceInfo, DriveSystemInfo, UniFiDriveClient
+from unifi_official_api.exceptions import UniFiResponseError, UniFiUnsupportedError
 from unifi_official_api.innerspace import InnerSpaceProject
 from unifi_official_api.network.models.stats import StatisticsSource
 
@@ -257,6 +264,58 @@ def hass_config_dir(hass_tmp_config_dir: str) -> str:
     files into the working tree.
     """
     return hass_tmp_config_dir
+
+
+def _create_mock_drive_client() -> NonCallableMagicMock:
+    """Create an autospecced mock Drive client defaulting to unsupported."""
+    client: NonCallableMagicMock = create_autospec(
+        UniFiDriveClient, instance=True, spec_set=True
+    )
+    client.base_url = "https://192.168.1.1"
+    client.get_storage = AsyncMock(
+        side_effect=UniFiResponseError(
+            "UniFi Drive not enabled",
+            status_code=200,
+            response_body="<html>UniFi OS</html>",
+        )
+    )
+    client.get_device_info = AsyncMock(return_value=DriveDeviceInfo())
+    client.get_system_info = AsyncMock(return_value=DriveSystemInfo())
+    client.close = AsyncMock()
+    return client
+
+
+@pytest.fixture(autouse=True)
+def mock_drive_client() -> Generator[NonCallableMagicMock]:
+    """Return an autospecced mocked UniFi Drive client."""
+    client = _create_mock_drive_client()
+
+    mock_class = MagicMock()
+    async_cm = MagicMock()
+    async_cm.__aenter__ = AsyncMock(return_value=client)
+    async_cm.__aexit__ = AsyncMock(return_value=None)
+    mock_class.return_value = async_cm
+
+    for attr in (
+        "get_storage",
+        "get_device_info",
+        "get_system_info",
+        "close",
+        "base_url",
+    ):
+        setattr(mock_class.return_value, attr, getattr(client, attr))
+
+    with (
+        patch(
+            "custom_components.unifi_insights.config_flow.UniFiDriveClient",
+            mock_class,
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiDriveClient",
+            MagicMock(return_value=client),
+        ),
+    ):
+        yield client
 
 
 @pytest.fixture(autouse=True)

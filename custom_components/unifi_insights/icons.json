@@ -432,6 +432,18 @@
       },
       "site_to_site_vpn": {
         "default": "mdi:vpn"
+      },
+      "drive_online": {
+        "default": "mdi:nas",
+        "state": {
+          "off": "mdi:server-off"
+        }
+      },
+      "drive_storage_problem": {
+        "default": "mdi:harddisk",
+        "state": {
+          "on": "mdi:harddisk-remove"
+        }
       }
     },
     "button": {

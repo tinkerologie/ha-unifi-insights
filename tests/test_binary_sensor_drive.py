@@ -1,0 +1,293 @@
+# Copyright 2026 UniFi Insights contributors
+"""Tests for UniFi Drive hub device registration and binary sensors."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import (
+    CONF_API_KEY,
+    CONF_HOST,
+    CONF_VERIFY_SSL,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from unifi_official_api import (
+    UniFiAuthenticationError,
+    UniFiConnectionError,
+    UniFiNotFoundError,
+)
+from unifi_official_api.drive import (
+    DriveDeviceInfo,
+    DrivePhysicalDisk,
+    DriveStorageInfo,
+    DriveStoragePool,
+    DriveSystemInfo,
+)
+
+from custom_components.unifi_insights.binary_sensor import (
+    DRIVE_HUB_BINARY_SENSORS,
+    UnifiDriveHubBinarySensor,
+)
+from custom_components.unifi_insights.const import (
+    CONF_CONNECTION_TYPE,
+    CONF_CONSOLE_ID,
+    CONNECTION_TYPE_LOCAL,
+    DOMAIN,
+    SCAN_INTERVAL_DRIVE,
+)
+
+if TYPE_CHECKING:
+    from unittest.mock import MagicMock, NonCallableMagicMock
+
+    from homeassistant.core import HomeAssistant
+
+pytestmark = pytest.mark.usefixtures(
+    "enable_custom_integrations",
+    "mock_local_auth",
+)
+
+
+def _setup_drive_only_mocks(
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+    *,
+    storage: DriveStorageInfo | None = None,
+    device_info: DriveDeviceInfo | None = None,
+    system_info: DriveSystemInfo | None = None,
+) -> None:
+    mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
+        "No Network", status_code=404
+    )
+    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+        "No Protect", status_code=404
+    )
+    mock_drive_client.get_storage.side_effect = None
+    mock_drive_client.get_storage.return_value = storage or DriveStorageInfo(
+        pools=[DriveStoragePool(id="pool-1", name="Main", status="HEALTHY")],
+        disks=[
+            DrivePhysicalDisk(
+                bay=1,
+                id="disk-1",
+                name="Drive 1",
+                status="ONLINE",
+                smart_status="PASSED",
+            )
+        ],
+    )
+    mock_drive_client.get_device_info.side_effect = None
+    mock_drive_client.get_device_info.return_value = device_info or DriveDeviceInfo(
+        name="Studio UNAS Pro",
+        model="UNAS Pro",
+        firmware_version="4.1.11",
+    )
+    mock_drive_client.get_system_info.side_effect = None
+    mock_drive_client.get_system_info.return_value = system_info or DriveSystemInfo(
+        mac="AA:BB:CC:DD:EE:99",
+        name="Studio UNAS Pro",
+        shortname="UNASPRO",
+        device_state="ONLINE",
+    )
+
+
+def _drive_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="UniFi - Studio UNAS Pro",
+        unique_id="aa:bb:cc:dd:ee:99",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL,
+            CONF_HOST: "https://192.168.1.50",
+            CONF_API_KEY: "test_api_key",
+            CONF_VERIFY_SSL: False,
+            CONF_CONSOLE_ID: "aa:bb:cc:dd:ee:99",
+        },
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_drive_hub_device_and_binary_sensors_healthy(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """UNAS hub device registers with Online and Storage Problem binary sensors."""
+    _setup_drive_only_mocks(mock_network_client, mock_protect_client, mock_drive_client)
+    entry = _drive_entry(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+    dev_reg = dr.async_get(hass)
+    hub_id = entry.runtime_data.drive_coordinator.hub_identifier
+    device = dev_reg.async_get_device_by_identifier((DOMAIN, hub_id), entry.entry_id)
+    assert device is not None
+    assert device.name == "Studio UNAS Pro"
+    assert device.manufacturer == "Ubiquiti Inc."
+    assert device.model == "UNAS Pro"
+    assert device.sw_version == "4.1.11"
+
+    ent_reg = er.async_get(hass)
+    online_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
+    )
+    problem_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_storage_problem"
+    )
+    assert online_eid is not None
+    assert problem_eid is not None
+
+    online_state = hass.states.get(online_eid)
+    problem_state = hass.states.get(problem_eid)
+    assert online_state is not None
+    assert online_state.state == STATE_ON
+    assert problem_state is not None
+    assert problem_state.state == STATE_OFF
+    assert problem_state.attributes["pool_count"] == 1
+    assert problem_state.attributes["disk_count"] == 1
+    assert problem_state.attributes["degraded_pools"] == 0
+    assert problem_state.attributes["unhealthy_disks"] == 0
+
+
+async def test_drive_storage_problem_and_unavailability_transitions(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Storage problem turns ON on degraded pool/disk and unavailable on error."""
+    _setup_drive_only_mocks(mock_network_client, mock_protect_client, mock_drive_client)
+    entry = _drive_entry(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub_id = entry.runtime_data.drive_coordinator.hub_identifier
+    ent_reg = er.async_get(hass)
+    online_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
+    )
+    problem_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_storage_problem"
+    )
+    assert online_eid is not None
+    assert problem_eid is not None
+
+    initial_time = dt_util.utcnow()
+
+    # Degraded pool + failing SMART disk triggers Storage Problem = ON.
+    mock_drive_client.get_storage.return_value = DriveStorageInfo(
+        pools=[DriveStoragePool(id="pool-1", status="DEGRADED")],
+        disks=[DrivePhysicalDisk(bay=1, status="ONLINE", smart_status="FAILED")],
+    )
+    async_fire_time_changed(hass, initial_time + 2 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    problem_state = hass.states.get(problem_eid)
+    assert problem_state is not None
+    assert problem_state.state == STATE_ON
+    assert problem_state.attributes["degraded_pools"] == 1
+    assert problem_state.attributes["unhealthy_disks"] == 1
+
+    # Core read failure marks both Drive entities unavailable.
+    mock_drive_client.get_device_info.side_effect = UniFiConnectionError("Rebooting")
+    async_fire_time_changed(hass, initial_time + 4 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.states.get(online_eid).state == STATE_UNAVAILABLE
+    assert hass.states.get(problem_eid).state == STATE_UNAVAILABLE
+
+    # Recovery restores availability.
+    mock_drive_client.get_device_info.side_effect = None
+    mock_drive_client.get_storage.return_value = DriveStorageInfo(
+        pools=[DriveStoragePool(id="pool-1", status="HEALTHY")],
+        disks=[DrivePhysicalDisk(bay=1, status="ONLINE", smart_status="PASSED")],
+    )
+    async_fire_time_changed(hass, initial_time + 6 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.states.get(online_eid).state == STATE_ON
+    assert hass.states.get(problem_eid).state == STATE_OFF
+
+    # 401/403 triggers reauth flow.
+    mock_drive_client.get_storage.side_effect = UniFiAuthenticationError(
+        "Revoked", status_code=401
+    )
+    async_fire_time_changed(hass, initial_time + 8 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.states.get(online_eid).state == STATE_UNAVAILABLE
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == ["reauth"]
+
+
+async def test_drive_binary_sensor_offline_and_sparse_data_edge_cases(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Offline device_state turns Online OFF; missing storage yields unknown."""
+    _setup_drive_only_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        system_info=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:99",
+            name="Studio UNAS Pro",
+            device_state="OFFLINE",
+        ),
+        device_info=DriveDeviceInfo(name=None, model=None, firmware_version=None),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    hub_id = coordinator.hub_identifier
+    ent_reg = er.async_get(hass)
+    online_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
+    )
+    assert online_eid is not None
+    assert hass.states.get(online_eid).state == STATE_OFF
+
+    # Non-mapping data / missing storage returns None safely.
+    coordinator.data = {}
+    online_sensor = UnifiDriveHubBinarySensor(coordinator, DRIVE_HUB_BINARY_SENSORS[0])
+    problem_sensor = UnifiDriveHubBinarySensor(coordinator, DRIVE_HUB_BINARY_SENSORS[1])
+    assert online_sensor.extra_state_attributes is None
+    assert problem_sensor.is_on is None
+    assert problem_sensor.extra_state_attributes is None
+    coordinator.data = None  # type: ignore[assignment]
+    assert online_sensor.is_on is None
+    assert problem_sensor.extra_state_attributes is None
+
+
+def test_drive_binary_sensor_icons_defined() -> None:
+    """Drive binary sensor translation keys define icons in icons.json."""
+    icons_path = (
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "unifi_insights"
+        / "icons.json"
+    )
+    icons = json.loads(icons_path.read_text(encoding="utf-8"))["entity"][
+        "binary_sensor"
+    ]
+    assert icons["drive_online"]["default"].startswith("mdi:")
+    assert icons["drive_storage_problem"]["default"].startswith("mdi:")

@@ -94,13 +94,16 @@ class FakeResponse:
         self.url = URL("https://192.168.1.1:12445/api/v1/developer/doors")
         self.method = "GET"
         self.history: tuple[Any, ...] = ()
-        self.content_type = "application/json"
+        self.content_type = self.headers.get("Content-Type", "application/json")
 
     async def text(self) -> str:
         return self._body
 
     async def json(self) -> Any:
         return json.loads(self._body)
+
+    async def release(self) -> None:
+        return None
 
 
 class _FakeRequest:

@@ -39,6 +39,7 @@ from unifi_official_api import (
 )
 from unifi_official_api.access import UniFiAccessClient
 from unifi_official_api.carrier_fabric.client import UniFiCarrierFabricClient
+from unifi_official_api.drive import UniFiDriveClient
 from unifi_official_api.innerspace import UniFiInnerSpaceClient
 from unifi_official_api.network import UniFiNetworkClient
 from unifi_official_api.protect import UniFiProtectClient
@@ -53,6 +54,7 @@ from .console_identity import (
     normalize_console_namespace,
     normalize_mac,
     resolve_console_identity,
+    resolve_drive_console_identity,
 )
 from .const import (
     ACCESS_CONFIG_KEYS,
@@ -106,6 +108,7 @@ from .probe import (
     ProbeStatus,
     async_probe_access,
     async_probe_carrier_fabric,
+    async_probe_drive,
     async_probe_innerspace,
     async_probe_network,
     async_probe_protect,
@@ -434,9 +437,40 @@ class UnifiInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 return True, None, console_info
             return False, "console_identity_unavailable", {}
 
+        # 4. Probe UniFi Drive API (local only; 3rd console MAC fallback)
+        drive = await async_probe_with_client(
+            UniFiDriveClient(
+                auth=auth,
+                base_url=host,
+                timeout=30,
+                session=session,
+            ),
+            async_probe_drive,
+        )
+        if drive.status is ProbeStatus.AVAILABLE:
+            drive_mac, drive_name = resolve_drive_console_identity(
+                drive.drive_system_info
+            )
+            drive_mac = normalize_console_namespace(
+                drive_mac, credentials=(api_key, *access_tokens)
+            )
+            if drive_mac:
+                console_info["id"] = drive_mac
+                console_info["mac"] = drive_mac
+                console_info["name"] = drive_name or "UniFi Drive"
+                return True, None, console_info
+            host_id = normalize_console_namespace(
+                host, credentials=(api_key, *access_tokens)
+            )
+            if host_id:
+                console_info["id"] = host_id
+                console_info["name"] = drive_name or "UniFi Drive"
+                return True, None, console_info
+            return False, "console_identity_unavailable", {}
+
         return (
             False,
-            self._flow_error_for_probes(network, protect, innerspace),
+            self._flow_error_for_probes(network, protect, innerspace, drive),
             console_info,
         )
 

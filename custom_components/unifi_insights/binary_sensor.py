@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -49,6 +50,7 @@ from .const import (
     SMART_DETECT_VEHICLE,
     STORAGE_NEARLY_FULL_PERCENT,
 )
+from .coordinators.drive import UnifiInsightsDriveCoordinator
 from .data_transforms import (
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
@@ -74,6 +76,7 @@ from .data_transforms import (
     thread_network,
 )
 from .entity import (
+    UnifiDriveEntity,
     UnifiInsightsEntity,
     UnifiMobilityRouterEntity,
     UnifiProtectEntity,
@@ -83,7 +86,7 @@ from .entity import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -744,6 +747,10 @@ async def async_setup_entry(
             hass, config_entry, mobility_coordinator, async_add_entities
         )
 
+    drive_coordinator = getattr(config_entry.runtime_data, "drive_coordinator", None)
+    if isinstance(drive_coordinator, UnifiInsightsDriveCoordinator):
+        async_setup_drive_binary_sensors(drive_coordinator, async_add_entities)
+
 
 class UnifiInsightsBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
     """Representation of a UniFi Insights Binary Sensor."""
@@ -1351,3 +1358,163 @@ def discover_protect_security_binary_sensors(
                 )
             )
     return entities
+
+
+# --- UniFi Drive -------------------------------------------------------------
+
+_DRIVE_OFFLINE_STATES: Final = frozenset(
+    {"offline", "disconnected", "down", "stopped", "unavailable", "error"}
+)
+_DRIVE_PROBLEM_STATUSES: Final = frozenset(
+    {
+        "degraded",
+        "failed",
+        "failing",
+        "warning",
+        "error",
+        "critical",
+        "offline",
+        "unhealthy",
+        "bad",
+        "prefail",
+        "corrupted",
+        "crashed",
+        "missing",
+        "fault",
+        "faulted",
+    }
+)
+
+
+def _drive_status_is_problem(status: object) -> bool:
+    """Return True when a Drive pool or disk status indicates a problem."""
+    return isinstance(status, str) and status.strip().lower() in _DRIVE_PROBLEM_STATUSES
+
+
+def _drive_hub_online(data: Mapping[str, Any]) -> bool:
+    """Return True when the Drive console reports an online/active state."""
+    system_info = data.get("system_info")
+    device_state = (
+        system_info.get("device_state") if isinstance(system_info, Mapping) else None
+    )
+    if isinstance(device_state, str) and device_state.strip():
+        return device_state.strip().lower() not in _DRIVE_OFFLINE_STATES
+    return True
+
+
+def _drive_storage_counts(
+    data: Mapping[str, Any],
+) -> tuple[int, int, int, int] | None:
+    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
+    storage = data.get("storage")
+    if not isinstance(storage, Mapping):
+        return None
+    raw_pools = storage.get("pools")
+    raw_disks = storage.get("disks")
+    pools = raw_pools if isinstance(raw_pools, list) else []
+    disks = raw_disks if isinstance(raw_disks, list) else []
+    degraded_pools = sum(
+        1
+        for pool in pools
+        if isinstance(pool, Mapping) and _drive_status_is_problem(pool.get("status"))
+    )
+    unhealthy_disks = sum(
+        1
+        for disk in disks
+        if isinstance(disk, Mapping)
+        and (
+            _drive_status_is_problem(disk.get("status"))
+            or _drive_status_is_problem(disk.get("smart_status"))
+        )
+    )
+    return len(pools), len(disks), degraded_pools, unhealthy_disks
+
+
+def _drive_storage_problem(data: Mapping[str, Any]) -> bool | None:
+    """Return True when any Drive pool or disk reports a degraded/failing state."""
+    counts = _drive_storage_counts(data)
+    if counts is None:
+        return None
+    _, _, degraded_pools, unhealthy_disks = counts
+    return degraded_pools > 0 or unhealthy_disks > 0
+
+
+def _drive_storage_problem_attributes(
+    data: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Return safe summary counts for the Drive storage problem sensor."""
+    counts = _drive_storage_counts(data)
+    if counts is None:
+        return None
+    pool_count, disk_count, degraded_pools, unhealthy_disks = counts
+    return {
+        "pool_count": pool_count,
+        "disk_count": disk_count,
+        "degraded_pools": degraded_pools,
+        "unhealthy_disks": unhealthy_disks,
+    }
+
+
+@dataclass(frozen=True, kw_only=True)
+class UnifiDriveBinarySensorEntityDescription(BinarySensorEntityDescription):
+    """Describes a UniFi Drive hub binary sensor."""
+
+    value_fn: Callable[[Mapping[str, Any]], bool | None]
+    attributes_fn: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None
+
+
+DRIVE_HUB_BINARY_SENSORS: tuple[UnifiDriveBinarySensorEntityDescription, ...] = (
+    UnifiDriveBinarySensorEntityDescription(
+        key="drive_online",
+        translation_key="drive_online",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        value_fn=_drive_hub_online,
+    ),
+    UnifiDriveBinarySensorEntityDescription(
+        key="drive_storage_problem",
+        translation_key="drive_storage_problem",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=_drive_storage_problem,
+        attributes_fn=_drive_storage_problem_attributes,
+    ),
+)
+
+
+class UnifiDriveHubBinarySensor(UnifiDriveEntity, BinarySensorEntity):
+    """Binary sensor attached to the UniFi Drive hub device."""
+
+    entity_description: UnifiDriveBinarySensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsDriveCoordinator,
+        description: UnifiDriveBinarySensorEntityDescription,
+    ) -> None:
+        """Initialize the Drive hub binary sensor."""
+        super().__init__(coordinator, description)
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the binary sensor state from the Drive coordinator snapshot."""
+        if not self.coordinator.data:
+            return None
+        return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return optional summary attributes when defined for this sensor."""
+        if self.entity_description.attributes_fn is None or not self.coordinator.data:
+            return None
+        return self.entity_description.attributes_fn(self.coordinator.data)
+
+
+@callback
+def async_setup_drive_binary_sensors(
+    coordinator: UnifiInsightsDriveCoordinator,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Register UniFi Drive hub binary sensors."""
+    async_add_entities(
+        UnifiDriveHubBinarySensor(coordinator, description)
+        for description in DRIVE_HUB_BINARY_SENSORS
+    )

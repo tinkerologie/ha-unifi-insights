@@ -20,12 +20,14 @@ setup reads coordinator data, while the flow dumps its API models with
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from homeassistant.const import CONF_API_KEY
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from unifi_official_api.drive import DriveSystemInfo
 
 from .const import (
     CONF_CONSOLE_ID,
@@ -199,6 +201,53 @@ def first_non_default_site_id(site_ids: Iterable[Any]) -> str | None:
         if isinstance(site_id, str) and site_id and site_id != DEFAULT_SITE_ID:
             return site_id
     return None
+
+
+def resolve_drive_console_identity(
+    system_info: Any,
+) -> tuple[str | None, str | None]:
+    """
+    Return ``(normalized_mac, name)`` from a Drive ``/api/system`` payload.
+
+    Accepts a ``DriveSystemInfo`` model or a plain mapping (as stored in
+    coordinator snapshots) and ignores non-string mock/unknown attributes.
+    """
+    raw_mac: Any = None
+    candidates: tuple[Any, ...] = ()
+    if isinstance(system_info, DriveSystemInfo):
+        raw_mac = system_info.normalized_mac
+        candidates = (system_info.name, system_info.shortname)
+    elif isinstance(system_info, Mapping):
+        hardware = system_info.get("hardware")
+        hardware_mac = hardware.get("mac") if isinstance(hardware, Mapping) else None
+        hardware_short = (
+            hardware.get("shortname") if isinstance(hardware, Mapping) else None
+        )
+        raw_mac = (
+            system_info.get("normalized_mac") or system_info.get("mac") or hardware_mac
+        )
+        candidates = (
+            system_info.get("name"),
+            system_info.get("shortname"),
+            hardware_short,
+        )
+    else:
+        return None, None
+
+    mac = (
+        DriveSystemInfo(mac=raw_mac).normalized_mac
+        if type(raw_mac) is str and raw_mac.strip()
+        else None
+    )
+    name = next(
+        (
+            stripped
+            for candidate in candidates
+            if type(candidate) is str and (stripped := candidate.strip())
+        ),
+        None,
+    )
+    return mac, name
 
 
 # --- Site entity identity and registry lookups -------------------------------

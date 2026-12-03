@@ -880,6 +880,12 @@
       },
       "wan_status": {
         "name": "WAN status"
+      },
+      "drive_online": {
+        "name": "Online"
+      },
+      "drive_storage_problem": {
+        "name": "Storage problem"
       }
     },
     "button": {
