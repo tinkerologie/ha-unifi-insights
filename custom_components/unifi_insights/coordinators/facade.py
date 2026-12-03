@@ -667,10 +667,11 @@ class UnifiInsightsFacadeCoordinator(DataUpdateCoordinator[FacadeData]):
         if include_innerspace and self._innerspace_coordinator:
             targets.append(("innerspace", self._innerspace_coordinator))
 
-        results = await asyncio.gather(
-            *(coordinator.async_refresh() for _, coordinator in targets),
-            return_exceptions=True,
-        )
+        with self._config_coordinator.section_retry_bypass():
+            results = await asyncio.gather(
+                *(coordinator.async_refresh() for _, coordinator in targets),
+                return_exceptions=True,
+            )
 
         failures: list[str] = []
         for (name, coordinator), result in zip(targets, results, strict=True):
@@ -693,7 +694,6 @@ class UnifiInsightsFacadeCoordinator(DataUpdateCoordinator[FacadeData]):
 
     async def async_refresh_or_raise(self, *, include_protect: bool = True) -> None:
         """Refresh the sub-coordinators, raising if any of them failed."""
-        self._config_coordinator.force_section_retry()
         failures = await self._async_refresh_children(include_protect=include_protect)
         if failures:
             joined = ", ".join(failures)

@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -117,6 +119,12 @@ SECTION_BACKOFF_BASE_SECONDS: Final = int(SCAN_INTERVAL_CONFIG.total_seconds())
 SECTION_BACKOFF_MAX_SECONDS: Final = 3600
 SECTION_REPAIR_FAILURE_THRESHOLD: Final = 2
 CONFIG_SECTION_STALE_ISSUE_PREFIX: Final = "config_section_stale_"
+
+# Scoped per-task/refresh bypass so an overlapping poll cannot clear another
+# explicit refresh's forced retry request.
+_FORCE_SECTION_RETRY: ContextVar[bool] = ContextVar(
+    "unifi_insights_force_section_retry", default=False
+)
 
 
 @dataclass(slots=True)
@@ -239,7 +247,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
         self._warned_no_selected_sites = False
         self._failed_sections: set[tuple[str, str]] = set()
         self._section_failures: dict[tuple[str, str], _SectionFailureState] = {}
-        self._force_section_retry = False
+        self._pending_forced_retry = False
         self._voucher_site_request_seq: dict[str, int] = {}
         self._voucher_site_committed_seq: dict[str, int] = {}
         # Per-site settings for the next generated voucher, replaced, never
@@ -273,7 +281,16 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
 
     def force_section_retry(self) -> None:
         """Bypass optional-section backoff on the next coordinator refresh."""
-        self._force_section_retry = True
+        self._pending_forced_retry = True
+
+    @contextmanager
+    def section_retry_bypass(self) -> Iterator[None]:
+        """Bypass optional-section backoff within the current task context."""
+        token = _FORCE_SECTION_RETRY.set(True)
+        try:
+            yield
+        finally:
+            _FORCE_SECTION_RETRY.reset(token)
 
     def section_failure_summary(self) -> list[dict[str, Any]]:
         """Return a privacy-safe, allowlisted summary of failing config sections."""
@@ -365,7 +382,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
         now = self._clock()
         if (
             section != "internet_activity"
-            and not self._force_section_retry
+            and not _FORCE_SECTION_RETRY.get()
             and (failure := self._section_failures.get(key)) is not None
             and now < failure.next_retry_at
         ):
@@ -618,6 +635,9 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch configuration data from API."""
+        force_retry = _FORCE_SECTION_RETRY.get() or self._pending_forced_retry
+        self._pending_forced_retry = False
+        token = _FORCE_SECTION_RETRY.set(force_retry)
         try:
             sites_models = await self._async_fetch_sites()
             site_list = [self._model_to_dict(s) for s in sites_models]
@@ -932,7 +952,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
         except Exception as err:
             self._handle_generic_error(err)
         finally:
-            self._force_section_retry = False
+            _FORCE_SECTION_RETRY.reset(token)
 
         return self.data  # pragma: no cover
 
@@ -962,7 +982,8 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
         v_seq = self._voucher_site_request_seq.get(site_id, 0) + 1
         self._voucher_site_request_seq[site_id] = v_seq
         failed: set[tuple[str, str]] = set()
-        inventory = await async_fetch_site_vouchers(self, site_id, failed)
+        with self.section_retry_bypass():
+            inventory = await async_fetch_site_vouchers(self, site_id, failed)
         if v_seq >= self._voucher_site_committed_seq.get(site_id, 0):
             self._voucher_site_committed_seq[site_id] = v_seq
             vouchers = {**self.data.get("vouchers", {}), site_id: inventory}
@@ -975,6 +996,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
             }
             self._failed_sections.discard(("vouchers", site_id))
             self._failed_sections |= failed
+            self._sync_section_repair_issue()
             self.async_update_listeners()
 
     def get_voucher_settings(self, site_id: str) -> VoucherSettings:
@@ -1419,8 +1441,8 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
             }
             self.async_update_listeners()
 
-        self.force_section_retry()
-        await self.async_refresh()
+        with self.section_retry_bypass():
+            await self.async_refresh()
         if not self.last_update_success:
             _LOGGER.debug(
                 "Config coordinator: refresh after a %s write failed: %s",
@@ -1452,8 +1474,8 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
 
         async def _async_retry(_now: datetime) -> None:
             self._rule_refresh_retries.pop(key, None)
-            self.force_section_retry()
-            await self.async_refresh()
+            with self.section_retry_bypass():
+                await self.async_refresh()
 
         self._rule_refresh_retries[key] = async_call_later(
             self.hass, RULE_REFRESH_RETRY_DELAY, _async_retry
@@ -1477,6 +1499,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
             wifi_id,
             enabled=enabled,
         )
+        self.force_section_retry()
         await self.async_request_refresh()
 
     async def async_authorize_guest(self, site_id: str, client_id: str) -> None:

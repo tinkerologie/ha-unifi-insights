@@ -3347,7 +3347,7 @@ class TestSectionBackoffAndStaleVisibility:
         await facade.async_refresh_or_raise(include_protect=False)
 
         assert ("firewall_rules", SITE_ID) not in config.failed_sections
-        assert config._force_section_retry is False
+        assert config._pending_forced_retry is False
         assert (
             ir.async_get(hass).async_get_issue(
                 DOMAIN,
@@ -3362,7 +3362,7 @@ class TestSectionBackoffAndStaleVisibility:
         config.force_section_retry()
         with pytest.raises(HomeAssistantError):
             await facade.async_refresh_or_raise(include_protect=False)
-        assert config._force_section_retry is False
+        assert config._pending_forced_retry is False
         client.sites.get_all = orig_get_all
 
     async def test_unsupported_response_and_non_int_status_code_clear_failure_state(
@@ -3489,5 +3489,116 @@ class TestSectionBackoffAndStaleVisibility:
         )
         await hass.async_block_till_done()
         assert client.firewall.list_rules.await_count == 1
+        assert ("firewall_rules", SITE_ID) not in config.failed_sections
+        assert config.section_failure_summary() == []
+
+    async def test_overlapping_poll_does_not_clear_forced_retry(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """An overlapping background poll cannot steal a forced retry request."""
+        config = seeded_owners.config
+        client = seeded_owners.network_client
+        now = 6000.0
+        config._clock = lambda: now
+
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+        assert client.firewall.list_rules.await_count == 2
+
+        # Start a background poll that pauses on sites.get_all() before reading.
+        now += 10.0
+        poll_started = asyncio.Event()
+        release_poll = asyncio.Event()
+        sites_payload = client.sites.get_all.return_value
+
+        async def _gated_sites() -> Any:
+            if not poll_started.is_set():
+                poll_started.set()
+                await release_poll.wait()
+            return sites_payload
+
+        client.sites.get_all = AsyncMock(side_effect=_gated_sites)
+        poll_task = hass.async_create_task(config._async_update_data())
+        await poll_started.wait()
+
+        # While the poll is in flight, a forced refresh is requested and the
+        # background poll finishes first.
+        client.firewall.list_rules = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "fw1", "name": "Allow LAN", "enabled": True})
+            ]
+        )
+        with config.section_retry_bypass():
+            release_poll.set()
+            await poll_task
+            # Background poll skipped firewall_rules (no bypass in its task).
+            assert ("firewall_rules", SITE_ID) in config.failed_sections
+            assert client.firewall.list_rules.await_count == 0
+
+            # Forced refresh still sees its own bypass and recovers.
+            await config._async_update_data()
+
+        assert client.firewall.list_rules.await_count == 1
+        assert ("firewall_rules", SITE_ID) not in config.failed_sections
+        assert config.section_failure_summary() == []
+
+    async def test_post_write_voucher_and_wifi_reads_and_entity_update_bypass_backoff(
+        self, hass: HomeAssistant, seeded_owners: SeededOwners
+    ) -> None:
+        """Post-write voucher/Wi-Fi reads and async_request_refresh bypass backoff."""
+        config = seeded_owners.config
+        facade = seeded_owners.facade
+        client = seeded_owners.network_client
+        now = 7000.0
+        config._clock = lambda: now
+
+        # Put vouchers, wifi, and firewall_rules into active backoff.
+        client.vouchers.get_all_pages = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        client.wifi.get_all = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        client.firewall.list_rules = AsyncMock(
+            side_effect=UniFiResponseError("HTTP 500", status_code=500)
+        )
+        await config.async_refresh()
+        now += 300.0
+        await config.async_refresh()
+        assert len(config.section_failure_summary()) == 3
+
+        # 1) async_refresh_vouchers bypasses backoff after a voucher write.
+        now += 10.0
+        client.vouchers.get_all_pages = AsyncMock(
+            return_value=[_create_mock_model({"id": "v1", "code": "123456"})]
+        )
+        await config.async_refresh_vouchers(SITE_ID)
+        assert ("vouchers", SITE_ID) not in config.failed_sections
+        assert "v1" in config.data["vouchers"][SITE_ID]
+
+        # 2) async_update_wifi_network marks pending forced retry for deferred refresh.
+        client.wifi.update = AsyncMock()
+        client.wifi.get_all = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "w1", "name": "Corp", "enabled": True})
+            ]
+        )
+        await config.async_update_wifi_network(SITE_ID, "w1", enabled=True)
+        await hass.async_block_till_done()
+        assert config._pending_forced_retry is False
+        assert ("wifi", SITE_ID) not in config.failed_sections
+        assert "w1" in config.data["wifi"][SITE_ID]
+
+        # 3) facade.async_request_refresh (update_entity path) bypasses backoff.
+        client.firewall.list_rules = AsyncMock(
+            return_value=[
+                _create_mock_model({"id": "fw1", "name": "Allow LAN", "enabled": True})
+            ]
+        )
+        await facade.async_request_refresh()
         assert ("firewall_rules", SITE_ID) not in config.failed_sections
         assert config.section_failure_summary() == []
