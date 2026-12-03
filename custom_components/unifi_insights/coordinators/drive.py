@@ -17,7 +17,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from unifi_official_api import UniFiAuthenticationError, UniFiError
+from unifi_official_api import UniFiAuthenticationError
 from unifi_official_api.drive import (
     DriveDeviceInfo,
     DriveFanControl,
@@ -337,11 +337,13 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         (
             storage_result,
             device_result,
+            system_info_result,
             network_io_result,
             fan_control_result,
         ) = await asyncio.gather(
             self.client.get_storage(),
             self.client.get_device_info(),
+            self.client.get_system_info(),
             self.client.get_network_io(),
             self.client.get_fan_control(),
             return_exceptions=True,
@@ -351,6 +353,7 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for result in (
             storage_result,
             device_result,
+            system_info_result,
             network_io_result,
             fan_control_result,
         ):
@@ -378,27 +381,50 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 msg = f"Error fetching UniFi Drive data ({type(result).__name__})"
                 raise UpdateFailed(msg) from result
 
-        if self._system_info is None:
-            try:
-                system_info = await self.client.get_system_info()
-            except UniFiError as err:
-                _LOGGER.debug(
-                    "Drive coordinator: optional system info unavailable (%s)",
-                    type(err).__name__,
-                )
-            else:
-                if isinstance(system_info, DriveSystemInfo):
-                    self._system_info = system_info
+        if isinstance(system_info_result, DriveSystemInfo):
+            self._system_info = system_info_result
+        elif isinstance(system_info_result, Exception):
+            _LOGGER.debug(
+                "Drive coordinator: optional system info unavailable (%s)",
+                type(system_info_result).__name__,
+            )
 
         if self._unavailable_logged:
             self._unavailable_logged = False
             _LOGGER.info("UniFi Drive is back online")
 
-        storage_dict = (
-            storage_result.model_dump()
-            if isinstance(storage_result, DriveStorageInfo)
-            else {"pools": [], "disks": [], "cache_slots": []}
+        previous_storage = (
+            self.data.get("storage") if isinstance(self.data, Mapping) else None
         )
+        if isinstance(storage_result, DriveStorageInfo):
+            storage_dict = storage_result.model_dump()
+            pools_reported = "pools" in storage_result.model_fields_set
+            disks_reported = "disks" in storage_result.model_fields_set
+            if (
+                not pools_reported
+                and isinstance(previous_storage, Mapping)
+                and isinstance(previous_pools := previous_storage.get("pools"), list)
+            ):
+                storage_dict["pools"] = list(previous_pools)
+            if (
+                not disks_reported
+                and isinstance(previous_storage, Mapping)
+                and isinstance(previous_disks := previous_storage.get("disks"), list)
+            ):
+                storage_dict["disks"] = list(previous_disks)
+            if (
+                "cache_slots" not in storage_result.model_fields_set
+                and isinstance(previous_storage, Mapping)
+                and isinstance(
+                    previous_cache := previous_storage.get("cache_slots"), list
+                )
+            ):
+                storage_dict["cache_slots"] = list(previous_cache)
+        else:
+            pools_reported = False
+            disks_reported = False
+            storage_dict = {"pools": [], "disks": [], "cache_slots": []}
+
         device_dict = (
             device_result.model_dump()
             if isinstance(device_result, DriveDeviceInfo)
@@ -415,7 +441,10 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if isinstance(storage_result, DriveStorageInfo):
             hub_id = resolve_drive_hub_id(self.config_entry, system_dict)
             self._cleanup_stale_child_devices(
-                f"{DRIVE_DEVICE_PREFIX}{hub_id}", storage_dict
+                f"{DRIVE_DEVICE_PREFIX}{hub_id}",
+                storage_dict,
+                clean_pools=pools_reported,
+                clean_disks=disks_reported,
             )
             self._sync_repair_issues(storage_dict, system_dict)
 
@@ -431,19 +460,34 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     def _cleanup_stale_child_devices(
-        self, hub_identifier: str, storage: Mapping[str, Any]
+        self,
+        hub_identifier: str,
+        storage: Mapping[str, Any],
+        *,
+        clean_pools: bool = True,
+        clean_disks: bool = True,
     ) -> None:
         """
         Remove Drive pool/disk child devices no longer reported by the console.
 
         Runs only after a successful core Drive refresh so temporary outages
         never purge live child devices, and leaves hub and non-Drive devices
-        untouched.
+        untouched. Only collections actually reported by the API are cleaned.
         """
+        if not clean_pools and not clean_disks:
+            return
         dev_reg = dr.async_get(self.hass)
         active_identifiers = drive_active_child_identifiers(hub_identifier, storage)
         pool_prefix = f"{hub_identifier}_pool_"
         disk_prefix = f"{hub_identifier}_disk_"
+        prefixes = tuple(
+            prefix
+            for enabled, prefix in (
+                (clean_pools, pool_prefix),
+                (clean_disks, disk_prefix),
+            )
+            if enabled
+        )
 
         for device in dr.async_entries_for_config_entry(
             dev_reg, self.config_entry.entry_id
@@ -451,8 +495,7 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             child_identifiers = [
                 identifier
                 for domain, identifier in device.identifiers
-                if domain == DOMAIN
-                and identifier.startswith((pool_prefix, disk_prefix))
+                if domain == DOMAIN and identifier.startswith(prefixes)
             ]
             if not child_identifiers:
                 continue

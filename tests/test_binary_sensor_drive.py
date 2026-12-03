@@ -297,3 +297,48 @@ def test_drive_binary_sensor_icons_defined() -> None:
     ]
     assert icons["drive_online"]["default"].startswith("mdi:")
     assert icons["drive_storage_problem"]["default"].startswith("mdi:")
+
+
+async def test_drive_online_recovers_from_offline_startup_state(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """drive_online recovers from OFFLINE at startup to ON on subsequent poll."""
+    _setup_drive_only_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        system_info=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:99",
+            name="Studio UNAS Pro",
+            deviceState="OFFLINE",
+        ),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub_id = entry.runtime_data.drive_coordinator.hub_identifier
+    ent_reg = er.async_get(hass)
+    online_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_online"
+    )
+    assert _state(hass, online_eid).state == STATE_OFF
+
+    # Next poll reports deviceState="ONLINE" -> entity recovers to ON
+    mock_drive_client.get_system_info.return_value = DriveSystemInfo(
+        mac="AA:BB:CC:DD:EE:99",
+        name="Studio UNAS Pro",
+        deviceState="ONLINE",
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + 2 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _state(hass, online_eid).state == STATE_ON
+
+    # Transient system-info outage keeps cached ONLINE state
+    mock_drive_client.get_system_info.side_effect = UniFiConnectionError("Timeout")
+    async_fire_time_changed(hass, dt_util.utcnow() + 4 * SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _state(hass, online_eid).state == STATE_ON
