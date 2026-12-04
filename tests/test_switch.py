@@ -18,7 +18,8 @@ from homeassistant.helpers.entity_registry import (
 from homeassistant.helpers.entity_registry import (
     async_get as async_get_entity_registry,
 )
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant.common import MockConfigEntry, MockEntityPlatform
 from unifi_official_api.network.models.routes import (
     PolicyBasedRoute,
 )
@@ -553,6 +554,56 @@ class TestPruneOrphanedSwitchEntities:
         registry = self._prune(hass, mock_coordinator, [live_entry, stale_entry])
 
         registry.async_remove.assert_called_once_with(stale_entry.entity_id)
+
+    def test_derived_return_policy_switch_pruned_user_rule_kept(
+        self, hass, mock_coordinator
+    ) -> None:
+        """A switch left over for a DERIVED "(Return)" policy is pruned even
+        though the policy is still listed: it no longer gets a switch, and its
+        id is not stable. The switches of a user-defined policy, a
+        system-defined policy and the other rule types stay, and a malformed
+        record does not stop the prune."""
+        mock_coordinator.data = _with_site_records(
+            mock_coordinator.data,
+            "firewall_rules",
+            "site1",
+            {
+                "rule1": {},
+                "derived1": {"metadata": {"origin": "DERIVED"}},
+                "system1": {"metadata": {"origin": "SYSTEM_DEFINED"}},
+                "bad1": "not-a-dict",
+            },
+        )
+        user_entry = self._reg_entry("site1_rule1_firewall_rule")
+        derived_entry = self._reg_entry("site1_derived1_firewall_rule")
+        system_entry = self._reg_entry("site1_system1_firewall_rule")
+        route_entry = self._reg_entry("site1_route1_policy_based_route")
+
+        registry = self._prune(
+            hass,
+            mock_coordinator,
+            [user_entry, derived_entry, system_entry, route_entry],
+        )
+
+        registry.async_remove.assert_called_once_with(derived_entry.entity_id)
+
+    def test_only_derived_policies_left_still_prunes_their_switches(
+        self, hass, mock_coordinator
+    ) -> None:
+        """A site whose listed policies are all DERIVED is a real, non-empty
+        fetch: their leftover switches are pruned, not kept by the empty-site
+        guard."""
+        mock_coordinator.data = _with_site_records(
+            mock_coordinator.data,
+            "firewall_rules",
+            "site1",
+            {"derived1": {"metadata": {"origin": "DERIVED"}}},
+        )
+        derived_entry = self._reg_entry("site1_derived1_firewall_rule")
+
+        registry = self._prune(hass, mock_coordinator, [derived_entry])
+
+        registry.async_remove.assert_called_once_with(derived_entry.entity_id)
 
     @pytest.mark.parametrize(
         ("data_key", "suffix", "availability_attr"), _ORPHAN_TYPE_PARAMS
@@ -1331,6 +1382,69 @@ class TestUnifiFirewallRuleSwitch:
             (DOMAIN, "site1_gateway1")
         }
 
+    def test_a_switch_whose_policy_became_derived_is_unavailable(
+        self, mock_coordinator: MagicMock
+    ) -> None:
+        """A live switch whose id now names a DERIVED policy reads unavailable
+        rather than toggling it."""
+        switch = UnifiInsightsNetworkRuleSwitch(
+            mock_coordinator, FIREWALL_RULE_SWITCH, "site1", "rule1"
+        )
+        assert switch.available is True
+
+        mock_coordinator.data = _with_record_fields(
+            mock_coordinator.data,
+            "firewall_rules",
+            "site1",
+            "rule1",
+            metadata={"origin": "DERIVED"},
+        )
+
+        assert switch.available is False
+
+    @pytest.mark.asyncio
+    async def test_service_call_skips_a_switch_whose_policy_became_derived(
+        self, hass: HomeAssistant, mock_coordinator: MagicMock
+    ) -> None:
+        """Home Assistant never turns a switch on or off once its id names a
+        DERIVED policy, so no command reaches the API for that policy."""
+        assert await async_setup_component(hass, "switch", {})
+        entry = MockConfigEntry(domain=DOMAIN)
+        entry.add_to_hass(hass)
+        platform = MockEntityPlatform(hass, domain="switch", platform_name=DOMAIN)
+        platform.config_entry = entry
+        switch = UnifiInsightsNetworkRuleSwitch(
+            mock_coordinator, FIREWALL_RULE_SWITCH, "site1", "rule1"
+        )
+        await platform.async_add_entities([switch])
+        entity_id = switch.entity_id
+        config = mock_coordinator.config_coordinator
+
+        # A user-defined policy still gets the command.
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": entity_id}, blocking=True
+        )
+        config.async_set_firewall_rule_enabled.assert_awaited_once_with(
+            "site1", "rule1", enabled=False
+        )
+        config.async_set_firewall_rule_enabled.reset_mock()
+
+        mock_coordinator.data = _with_record_fields(
+            mock_coordinator.data,
+            "firewall_rules",
+            "site1",
+            "rule1",
+            metadata={"origin": "DERIVED"},
+        )
+        switch.async_write_ha_state()
+        assert switch.available is False
+
+        for service in ("turn_on", "turn_off"):
+            await hass.services.async_call(
+                "switch", service, {"entity_id": entity_id}, blocking=True
+            )
+        config.async_set_firewall_rule_enabled.assert_not_awaited()
+
     def test_is_on(self, mock_coordinator: MagicMock) -> None:
         """Test firewall switch state mirrors rule enabled state."""
         switch = UnifiInsightsNetworkRuleSwitch(
@@ -1547,6 +1661,46 @@ class TestAsyncSetupEntryFirewallRules:
             )
         ]
         assert len(firewall_switches) == 2
+        assert {entity._rule_id for entity in firewall_switches} == {"rule1", "rule2"}
+
+    @pytest.mark.asyncio
+    async def test_setup_entry_skips_derived_return_policies(
+        self, hass, mock_coordinator
+    ) -> None:
+        """A console-generated "(Return)" policy (origin DERIVED) gets no switch.
+
+        Its id is name-based and moves when any policy is deleted, so a switch
+        keyed on it would end up naming and toggling another rule.
+        """
+        mock_coordinator.data = with_rule(
+            mock_coordinator.data,
+            "firewall_rules",
+            "site1",
+            "derived",
+            {
+                "id": "derived",
+                "name": "Block Instagram (Return)",
+                "enabled": True,
+                "metadata": {"origin": "DERIVED"},
+            },
+        )
+        mock_entry = MagicMock()
+        mock_entry.runtime_data = MagicMock()
+        mock_entry.runtime_data.coordinator = mock_coordinator
+
+        async_add_entities = MagicMock()
+
+        await async_setup_entry(hass, mock_entry, async_add_entities)
+
+        entities = async_add_entities.call_args[0][0]
+        firewall_switches = [
+            entity
+            for entity in entities
+            if (
+                isinstance(entity, UnifiInsightsNetworkRuleSwitch)
+                and entity.entity_description is FIREWALL_RULE_SWITCH
+            )
+        ]
         assert {entity._rule_id for entity in firewall_switches} == {"rule1", "rule2"}
 
     @pytest.mark.asyncio

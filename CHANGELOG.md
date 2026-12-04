@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stop asking Protect whether the global alarm manager is enabled for an NVR that uses an external alarm manager. Protect 7.4.112 moves every console to Global Automations, so this request always failed and its answer was not used. The last answer is dropped while the external alarm manager is in use, so the check runs again at once, and no stale answer shows a false **Disarmed** panel, if the NVR stops using it. The README now points Global Automations users at the **External arm profile** panels. [#559](https://github.com/tinkerologie/ha-unifi-insights/issues/559)
 
+### Fixed
+
+- Create no switch for a console-generated "(Return)" firewall policy (`metadata.origin` of `DERIVED`), remove one that an earlier version created, and leave these policies out of the firewall rule audit. A derived policy follows its parent policy, and its id is name-based, so the id moves when any policy is deleted. A switch for it could then name and toggle a different policy. User-defined and system-defined policies are unchanged. [#553](https://github.com/tinkerologie/ha-unifi-insights/issues/553)
+
 ## [2026.12.0] - 2026-12-03
 
 ### Added
