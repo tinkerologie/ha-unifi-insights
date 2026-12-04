@@ -36,6 +36,7 @@ from unifi_official_api.protect.talkback import (
 from custom_components.unifi_insights.const import DOMAIN, SCAN_INTERVAL_PROTECT
 from custom_components.unifi_insights.data_transforms import (
     any_nvr_uses_external_alarm_manager,
+    uses_external_alarm_manager,
 )
 from custom_components.unifi_insights.probe import is_malformed_response
 
@@ -523,10 +524,19 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             name=f"{DOMAIN}_protect_sensor_reconciliation",
         )
 
-    def _nvr_has_arm_mode(self) -> bool:
-        """Return whether an NVR reports an arm mode (older firmware does not)."""
+    def _nvr_has_local_arm_mode(self) -> bool:
+        """
+        Return whether an NVR reports an arm mode that it manages itself.
+
+        Older firmware reports no arm mode. An NVR that uses an external alarm
+        manager (Global Automations, which Protect 7.4.112 makes the only
+        mode) still reports one, but it stays "disabled" and the local panel is
+        not shown, so there is nothing for the global alarm manager probe to do.
+        """
         return any(
-            isinstance(nvr, dict) and isinstance(nvr.get("armMode"), dict)
+            isinstance(nvr, dict)
+            and isinstance(nvr.get("armMode"), dict)
+            and not uses_external_alarm_manager(nvr)
             for nvr in self.data["nvrs"].values()
         )
 
@@ -559,14 +569,15 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         while it is enabled the alarm control panel would show a false
         "disarmed". Protect refuses to list arm profiles then (a 400 naming
         the global alarm manager), and lists them otherwise, which makes that
-        read-only request the way to tell. Only an NVR that reports an arm
-        mode is asked. It is asked again after `GLOBAL_ALARM_MANAGER_REPROBE`.
-        Any other failure answers nothing: the last known answer stands, and
-        Protect is asked again after `GLOBAL_ALARM_MANAGER_PROBE_BACKOFF`. Until
-        it answers there is no panel, which is why a run of failures is
-        reported (see `_global_alarm_manager_probe_failed`).
+        read-only request the way to tell. It is only asked while an NVR
+        reports an arm mode without an external alarm manager. It is asked
+        again after `GLOBAL_ALARM_MANAGER_REPROBE`. Any other failure answers
+        nothing: the last known answer stands, and Protect is asked again
+        after `GLOBAL_ALARM_MANAGER_PROBE_BACKOFF`. Until it answers there is
+        no panel, which is why a run of failures is reported (see
+        `_global_alarm_manager_probe_failed`).
         """
-        if not self.protect_client or not self._nvr_has_arm_mode():
+        if not self.protect_client or not self._nvr_has_local_arm_mode():
             return
         if time.monotonic() < self._global_alarm_manager_probe_after:
             return

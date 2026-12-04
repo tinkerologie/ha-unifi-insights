@@ -1363,6 +1363,27 @@ async def test_external_alarm_manager_skips_discovery(
     assert hass.states.async_entity_ids("alarm_control_panel") == []
 
 
+async def test_external_alarm_manager_skips_global_alarm_manager_probe(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """External management never asks for local arm profiles, until it ends."""
+    nvr_external = {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+    await _setup(hass, mock_config_entry, protect_client, nvr=nvr_external)
+    protect = mock_config_entry.runtime_data.protect_coordinator
+
+    await protect._reconcile_nvr_arm_mode()
+    await protect.async_refresh()
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": False}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+
+
 async def test_external_alarm_manager_transitions_unavailable_and_back(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
 ) -> None:
