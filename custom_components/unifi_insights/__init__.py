@@ -1502,16 +1502,20 @@ def _is_stale_innerspace_identifier(
     data = coordinator.data
     if not coordinator.last_update_success or not isinstance(data, dict):
         return False
-    if identifier.startswith(INNERSPACE_FLOOR_PLAN_PREFIX):
-        floor_plans = data.get("floor_plans")
-        if not isinstance(floor_plans, dict):
-            return False
-        plan = floor_plans.get(identifier.removeprefix(INNERSPACE_FLOOR_PLAN_PREFIX))
-        return not (isinstance(plan, dict) and plan.get("image_url"))
     records = data.get("devices")
     if not isinstance(records, dict):
         return False
-    return identifier.removeprefix(INNERSPACE_DEVICE_PREFIX) not in records
+    # A record id may itself start with ``floor_plan_``: the identifier is then
+    # ambiguous, and a live record keeps the device either way.
+    if identifier.removeprefix(INNERSPACE_DEVICE_PREFIX) in records:
+        return False
+    if not identifier.startswith(INNERSPACE_FLOOR_PLAN_PREFIX):
+        return True
+    floor_plans = data.get("floor_plans")
+    if not isinstance(floor_plans, dict):
+        return False
+    plan = floor_plans.get(identifier.removeprefix(INNERSPACE_FLOOR_PLAN_PREFIX))
+    return not (isinstance(plan, dict) and plan.get("image_url"))
 
 
 def _is_empty_client_device(hass: HomeAssistant, device_entry: DeviceEntry) -> bool:

@@ -130,15 +130,23 @@ async def test_innerspace_device_refused_without_trustworthy_poll(
 
 
 async def test_innerspace_record_named_like_a_floor_plan(hass: HomeAssistant) -> None:
-    """A record id that starts with ``floor_plan_`` is read as a floor plan."""
+    """A live record whose id starts with ``floor_plan_`` keeps its device."""
     coordinator = _innerspace(
         devices={"floor_plan_x": {"id": "floor_plan_x"}}, floor_plans={}
     )
     entry = _entry(hass, innerspace=coordinator)
-    # The identifier is ambiguous; the floor-plan reading wins, and no such
-    # plan is reported, so the device counts as gone.
-    assert await async_remove_config_entry_device(
+    assert not await async_remove_config_entry_device(
         hass, entry, _device("innerspace_floor_plan_x")
+    )
+
+
+async def test_innerspace_floor_plans_of_wrong_shape_prove_nothing(
+    hass: HomeAssistant,
+) -> None:
+    """Records fine but floor plans malformed: a plan device is kept."""
+    entry = _entry(hass, innerspace=_innerspace(floor_plans=[]))
+    assert not await async_remove_config_entry_device(
+        hass, entry, _device("innerspace_floor_plan_gone")
     )
 
 
