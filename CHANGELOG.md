@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stop asking Protect whether the global alarm manager is enabled for an NVR that uses an external alarm manager. Protect 7.4.112 moves every console to Global Automations, so this request always failed and its answer was not used. The last answer is dropped while the external alarm manager is in use, so the check runs again at once, and no stale answer shows a false **Disarmed** panel, if the NVR stops using it. The README now points Global Automations users at the **External arm profile** panels. [#559](https://github.com/tinkerologie/ha-unifi-insights/issues/559)
 
+### Fixed
+
+- A client tracker that is set up while its client is offline now stays on the access point or switch device it was on, instead of moving to a new standalone client device with no area and leaving it behind when the client returns. A client that has never been under an uplink still gets its own device. [#554](https://github.com/tinkerologie/ha-unifi-insights/issues/554)
+- InnerSpace devices and floor plans can now be deleted once the entry has no InnerSpace, or once a successful InnerSpace refresh no longer reports them. They stay protected while InnerSpace still reports them or its last refresh failed. [#555](https://github.com/tinkerologie/ha-unifi-insights/issues/555)
+- A client's own device can now be deleted once it holds no entity. A device that still holds its tracker, enabled or disabled, is still refused. [#556](https://github.com/tinkerologie/ha-unifi-insights/issues/556)
+- The Network device firmware update entity now shows the version a waiting update installs, read from the classic device record, instead of `<installed>+update`. The placeholder stays only when the console names no target version. [#557](https://github.com/tinkerologie/ha-unifi-insights/issues/557)
+
 ## [2026.12.0] - 2026-12-03
 
 ### Added
