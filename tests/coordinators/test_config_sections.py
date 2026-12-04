@@ -25,6 +25,7 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     async_fetch_site_internet_activity,
     async_fetch_site_modern_internet_activity,
     async_update_site_internet_activity,
+    is_predefined_firewall_rule,
     map_legacy_stats_site_ids,
 )
 
@@ -1020,3 +1021,18 @@ async def test_legacy_401_is_not_swallowed() -> None:
         await async_fetch_site_internet_activity(
             mock_fetch, AsyncMock(), "site1", "default", 1_000_000_000
         )
+
+
+def test_is_predefined_firewall_rule_hides_console_generated_policies() -> None:
+    """System-defined and console-generated policies are hidden, user ones not."""
+    # A "(Return)" policy of a rule with "Allow Return Traffic".
+    derived = {"metadata": {"origin": "DERIVED"}}
+    system = {"metadata": {"origin": "SYSTEM_DEFINED"}}
+    user = {"metadata": {"origin": "USER_DEFINED"}}
+    assert is_predefined_firewall_rule(derived) is True
+    assert is_predefined_firewall_rule(system) is True
+    assert is_predefined_firewall_rule({"isSystem": True}) is True
+
+    assert is_predefined_firewall_rule(user) is False
+    assert is_predefined_firewall_rule({"metadata": "DERIVED"}) is False
+    assert is_predefined_firewall_rule({"name": "No metadata"}) is False
