@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Stop asking Protect whether the global alarm manager is enabled for an NVR that uses an external alarm manager. Protect 7.4.112 moves every console to Global Automations, so this request always failed and its answer was not used. The check resumes if the NVR stops using the external alarm manager. The README now points Global Automations users at the **External arm profile** panels. [#559](https://github.com/tinkerologie/ha-unifi-insights/issues/559)
+- Stop asking Protect whether the global alarm manager is enabled for an NVR that uses an external alarm manager. Protect 7.4.112 moves every console to Global Automations, so this request always failed and its answer was not used. The last answer is dropped while the external alarm manager is in use, so the check runs again at once, and no stale answer shows a false **Disarmed** panel, if the NVR stops using it. The README now points Global Automations users at the **External arm profile** panels. [#559](https://github.com/tinkerologie/ha-unifi-insights/issues/559)
 
 ## [2026.12.0] - 2026-12-03
 

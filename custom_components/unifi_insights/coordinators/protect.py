@@ -576,8 +576,18 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         after `GLOBAL_ALARM_MANAGER_PROBE_BACKOFF`. Until it answers there is
         no panel, which is why a run of failures is reported (see
         `_global_alarm_manager_probe_failed`).
+
+        While an NVR uses an external alarm manager, the last answer, the
+        timer and the failure count are dropped. An answer from before
+        external management would otherwise outlive it: on a return to local
+        mode a stale "off" would show a false "disarmed" panel until the next
+        probe, and the timer would delay that probe by up to 10 minutes.
         """
-        if not self.protect_client or not self._nvr_has_local_arm_mode():
+        if not self.protect_client:
+            return
+        if not self._nvr_has_local_arm_mode():
+            if any_nvr_uses_external_alarm_manager(self.data["nvrs"]):
+                self._reset_global_alarm_manager_probe()
             return
         if time.monotonic() < self._global_alarm_manager_probe_after:
             return
@@ -595,6 +605,14 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             time.monotonic() + GLOBAL_ALARM_MANAGER_REPROBE.total_seconds()
         )
         self._set_global_alarm_manager(enabled=enabled)
+
+    @callback
+    def _reset_global_alarm_manager_probe(self) -> None:
+        """Forget the probe's answer and timers, so a return to local mode probes."""
+        self._global_alarm_manager_probe_after = 0.0
+        self._global_alarm_manager_probe_failures = 0
+        if self.data["global_alarm_manager"] is not None:
+            self.data = {**self.data, "global_alarm_manager": None}
 
     @callback
     def _global_alarm_manager_probe_failed(self, err: Exception) -> None:

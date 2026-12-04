@@ -1384,6 +1384,39 @@ async def test_external_alarm_manager_skips_global_alarm_manager_probe(
     protect_client.arm_profiles.get_all.assert_awaited_once()
 
 
+async def test_external_alarm_manager_clears_global_alarm_manager_answer(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A switch to external management drops the probe's answer and timers."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    assert protect.data["global_alarm_manager"] is False
+    protect_client.arm_profiles.get_all.reset_mock()
+    protect._global_alarm_manager_probe_failures = 2
+
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    # The stale "off" answer must not outlive external management, or a later
+    # return to local mode would show a false "disarmed" panel before a probe.
+    assert protect.data["global_alarm_manager"] is None
+    assert protect._global_alarm_manager_probe_failures == 0
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+
+    # Back to local mode well inside the reprobe window: probe at once.
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": False}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+    assert protect.data["global_alarm_manager"] is False
+
+
 async def test_external_alarm_manager_transitions_unavailable_and_back(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
 ) -> None:
