@@ -1444,7 +1444,7 @@ async def test_external_alarm_manager_ws_flip_clears_answer_before_listeners(
     )
     # No probe has run since: the panel must not show the stale "disarmed".
     protect_client.arm_profiles.get_all.assert_not_awaited()
-    assert hass.states.get(_entity_id(hass)).state == STATE_UNAVAILABLE
+    assert _state(hass) == STATE_UNAVAILABLE
 
     protect_client.nvr.get = AsyncMock(return_value=NVR.model_validate(_nvr()))
     await protect._reconcile_nvr_arm_mode()
