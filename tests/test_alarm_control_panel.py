@@ -29,6 +29,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from unifi_official_api import (
+    UniFiConnectionError,
     UniFiGlobalAlarmManagerError,
     UniFiNotFoundError,
     UniFiResponseError,
@@ -1415,6 +1416,75 @@ async def test_external_alarm_manager_clears_global_alarm_manager_answer(
     await protect._reconcile_nvr_arm_mode()
     protect_client.arm_profiles.get_all.assert_awaited_once()
     assert protect.data["global_alarm_manager"] is False
+
+
+async def test_external_alarm_manager_ws_flip_clears_answer_before_listeners(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A WebSocket flip to external and back never reuses the old answer."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    assert protect.data["global_alarm_manager"] is False
+    protect_client.arm_profiles.get_all.reset_mock()
+
+    await _push(
+        hass,
+        mock_config_entry,
+        _ws_frame(
+            {"status": "disabled"}, featureFlags={"useExternalAlarmManager": True}
+        ),
+    )
+    assert protect.data["global_alarm_manager"] is None
+    await _push(
+        hass,
+        mock_config_entry,
+        _ws_frame(
+            {"status": "disabled"}, featureFlags={"useExternalAlarmManager": False}
+        ),
+    )
+    # No probe has run since: the panel must not show the stale "disarmed".
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+    assert hass.states.get(_entity_id(hass)).state == STATE_UNAVAILABLE
+
+    protect_client.nvr.get = AsyncMock(return_value=NVR.model_validate(_nvr()))
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+    assert protect.data["global_alarm_manager"] is False
+
+
+async def test_probe_answer_dropped_when_external_manager_starts_meanwhile(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A probe that answers after external management began stores nothing."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    protect._global_alarm_manager_probe_after = 0.0
+    nvr_external = {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+
+    async def _flip_then_answer() -> list[Any]:
+        protect.async_set_updated_data(
+            {**protect.data, "nvrs": {"nvr_1": nvr_external}}
+        )
+        protect._reset_global_alarm_manager_probe()
+        return []
+
+    protect_client.arm_profiles.get_all = AsyncMock(side_effect=_flip_then_answer)
+    await protect._probe_global_alarm_manager()
+    assert protect.data["global_alarm_manager"] is None
+    assert protect._global_alarm_manager_probe_after == 0.0
+
+    # A failure that lands after the flip is not counted against local mode.
+    protect.async_set_updated_data({**protect.data, "nvrs": {"nvr_1": _nvr()}})
+
+    async def _flip_then_fail() -> list[Any]:
+        await _flip_then_answer()
+        msg = "timeout"
+        raise UniFiConnectionError(msg)
+
+    protect_client.arm_profiles.get_all = AsyncMock(side_effect=_flip_then_fail)
+    await protect._probe_global_alarm_manager()
+    assert protect._global_alarm_manager_probe_failures == 0
+    assert protect._global_alarm_manager_probe_after == 0.0
 
 
 async def test_external_alarm_manager_transitions_unavailable_and_back(

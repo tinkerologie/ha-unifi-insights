@@ -577,17 +577,10 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         no panel, which is why a run of failures is reported (see
         `_global_alarm_manager_probe_failed`).
 
-        While an NVR uses an external alarm manager, the last answer, the
-        timer and the failure count are dropped. An answer from before
-        external management would otherwise outlive it: on a return to local
-        mode a stale "off" would show a false "disarmed" panel until the next
-        probe, and the timer would delay that probe by up to 10 minutes.
+        An answer that arrives after an NVR started to use an external alarm
+        manager is dropped (see `_reset_global_alarm_manager_probe`).
         """
-        if not self.protect_client:
-            return
-        if not self._nvr_has_local_arm_mode():
-            if any_nvr_uses_external_alarm_manager(self.data["nvrs"]):
-                self._reset_global_alarm_manager_probe()
+        if not self.protect_client or not self._nvr_has_local_arm_mode():
             return
         if time.monotonic() < self._global_alarm_manager_probe_after:
             return
@@ -596,10 +589,13 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         except UniFiGlobalAlarmManagerError:
             enabled = True
         except Exception as err:
-            self._global_alarm_manager_probe_failed(err)
+            if self._nvr_has_local_arm_mode():
+                self._global_alarm_manager_probe_failed(err)
             return
         else:
             enabled = False
+        if not self._nvr_has_local_arm_mode():
+            return
         self._global_alarm_manager_probe_failures = 0
         self._global_alarm_manager_probe_after = (
             time.monotonic() + GLOBAL_ALARM_MANAGER_REPROBE.total_seconds()
@@ -608,7 +604,17 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
 
     @callback
     def _reset_global_alarm_manager_probe(self) -> None:
-        """Forget the probe's answer and timers, so a return to local mode probes."""
+        """
+        Forget the probe's answer and timers while an external manager is used.
+
+        Called for every reconciler step, REST or WebSocket, that leaves an NVR
+        using an external alarm manager, before any listener runs. An answer
+        from before would otherwise outlive external management: on a return
+        to local mode a stale "off" would show a false "disarmed" panel, and
+        the timer would hold off the probe that corrects it by up to 10
+        minutes. With no answer the panel stays unavailable until Protect is
+        asked again, which the next poll or reconcile tick does at once.
+        """
         self._global_alarm_manager_probe_after = 0.0
         self._global_alarm_manager_probe_failures = 0
         if self.data["global_alarm_manager"] is not None:
@@ -886,8 +892,13 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         committed before any effect runs, so listeners and the registry see
         the step's result. `Escalate` is the caller's to act on.
         """
+        previous_nvrs = self.data["nvrs"]
         step = reconcile(self._events, self.data, event, self._now())
         self._events, self.data = step.state, step.cache
+        if self.data["nvrs"] is not previous_nvrs and (
+            any_nvr_uses_external_alarm_manager(self.data["nvrs"])
+        ):
+            self._reset_global_alarm_manager_probe()
         for effect in step.effects:
             match effect:
                 case Log(level=level, msg=msg, args=args):
