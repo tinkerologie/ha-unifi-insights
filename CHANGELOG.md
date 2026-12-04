@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Create no switch for a console-generated "(Return)" firewall policy (`metadata.origin` of `DERIVED`), remove one that an earlier version created, and leave these policies out of the firewall rule audit. A derived policy follows its parent policy, and its id is name-based, so the id moves when any policy is deleted. A switch for it could then name and toggle a different policy. User-defined and system-defined policies are unchanged. [#553](https://github.com/tinkerologie/ha-unifi-insights/issues/553)
 - A client tracker that is set up while its client is offline now stays on the access point or switch device it was on, instead of moving to a new standalone client device with no area and leaving it behind when the client returns. A client that has never been under an uplink still gets its own device. [#554](https://github.com/tinkerologie/ha-unifi-insights/issues/554)
 - InnerSpace devices and floor plans can now be deleted once the entry has no InnerSpace, or once a successful InnerSpace refresh no longer reports them. They stay protected while InnerSpace still reports them or its last refresh failed. [#555](https://github.com/tinkerologie/ha-unifi-insights/issues/555)
 - A client's own device can now be deleted once it holds no entity. A device that still holds its tracker, enabled or disabled, is still refused. [#556](https://github.com/tinkerologie/ha-unifi-insights/issues/556)

@@ -237,6 +237,60 @@ def test_predefined_rules_are_not_audited() -> None:
     assert all(c["change_type"] == "added" for c in changes["s1"])
 
 
+def test_derived_firewall_policies_are_not_audited() -> None:
+    """A console-generated "(Return)" policy copies its parent, so it is not audited.
+
+    A user policy, and a policy without metadata, stay in the audit. A derived
+    policy that is added, changed or removed raises no change.
+    """
+    derived = {
+        "name": "User FW (Return)",
+        "enabled": True,
+        "metadata": {"origin": "DERIVED"},
+    }
+    user = {"name": "User FW", "enabled": True, "metadata": {"origin": "USER_DEFINED"}}
+    tracker = RuleAuditTracker()
+    tracker.process(
+        _data(firewall_rules={"s1": {"derived_fw": derived, "user_fw": user}}),
+        _ALL_OK,
+    )
+
+    changes = tracker.process(
+        _data(
+            firewall_rules={
+                "s1": {
+                    "derived_fw": {**derived, "enabled": False},
+                    "derived_new": {**derived, "name": "Other FW (Return)"},
+                    "user_fw": {**user, "enabled": False},
+                    "plain_fw": {"name": "Plain FW", "enabled": True},
+                }
+            }
+        ),
+        _ALL_OK,
+    )
+    assert {(c["rule_id"], c["change_type"]) for c in changes["s1"]} == {
+        ("user_fw", "modified"),
+        ("plain_fw", "added"),
+    }
+
+    # Removing the derived policies adds no "deleted" change.
+    changes = tracker.process(
+        _data(
+            firewall_rules={
+                "s1": {
+                    "user_fw": {**user, "enabled": False},
+                    "plain_fw": {"name": "Plain FW", "enabled": True},
+                }
+            }
+        ),
+        _ALL_OK,
+    )
+    assert {(c["rule_id"], c["change_type"]) for c in changes["s1"]} == {
+        ("user_fw", "modified"),
+        ("plain_fw", "added"),
+    }
+
+
 def test_baseline_is_not_aliased_to_coordinator_data() -> None:
     """Mutating coordinator data in place does not alter tracker baseline snapshots."""
     tracker = RuleAuditTracker()
