@@ -27,6 +27,7 @@ from custom_components.unifi_insights.device_tracker import (
     _client_should_be_tracked,
     _get_client_type,
     _partition_connected_clients,
+    _previous_uplink_identifier,
     _tracker_row_macs,
     async_setup_entry,
 )
@@ -1585,6 +1586,14 @@ class TestRegistryReconciliation:
         }
         assert tracker.name is None
         assert tracker._standalone is True
+
+    @pytest.mark.parametrize("device_id", [None, "removed-device"])
+    def test_no_previous_uplink_without_a_registered_device(
+        self, hass: HomeAssistant, device_id: str | None
+    ) -> None:
+        """A row with no device, or one whose device is gone, keeps nothing."""
+        reg_entry = MagicMock(device_id=device_id)
+        assert _previous_uplink_identifier(hass, reg_entry) is None
 
     def test_live_uplink_wins_over_the_previous_device(
         self, mock_coordinator: MagicMock
