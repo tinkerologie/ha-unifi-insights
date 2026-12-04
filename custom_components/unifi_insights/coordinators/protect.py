@@ -35,6 +35,7 @@ from unifi_official_api.protect.talkback import (
 
 from custom_components.unifi_insights.const import DOMAIN, SCAN_INTERVAL_PROTECT
 from custom_components.unifi_insights.data_transforms import (
+    any_nvr_has_local_arm_mode,
     any_nvr_uses_external_alarm_manager,
 )
 from custom_components.unifi_insights.probe import is_malformed_response
@@ -52,6 +53,7 @@ from .protect_events import (
     Escalate,
     ExternalArmProfilesDisabled,
     Fetched,
+    ForgetGlobalAlarmManagerAnswer,
     Instant,
     Log,
     NoAnswer,
@@ -523,12 +525,9 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             name=f"{DOMAIN}_protect_sensor_reconciliation",
         )
 
-    def _nvr_has_arm_mode(self) -> bool:
-        """Return whether an NVR reports an arm mode (older firmware does not)."""
-        return any(
-            isinstance(nvr, dict) and isinstance(nvr.get("armMode"), dict)
-            for nvr in self.data["nvrs"].values()
-        )
+    def _nvr_has_local_arm_mode(self) -> bool:
+        """Return whether an NVR manages its own arm mode (the probe's subject)."""
+        return any_nvr_has_local_arm_mode(self.data["nvrs"])
 
     async def _reconcile_nvr_arm_mode(self) -> None:
         """
@@ -559,31 +558,57 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         while it is enabled the alarm control panel would show a false
         "disarmed". Protect refuses to list arm profiles then (a 400 naming
         the global alarm manager), and lists them otherwise, which makes that
-        read-only request the way to tell. Only an NVR that reports an arm
-        mode is asked. It is asked again after `GLOBAL_ALARM_MANAGER_REPROBE`.
-        Any other failure answers nothing: the last known answer stands, and
-        Protect is asked again after `GLOBAL_ALARM_MANAGER_PROBE_BACKOFF`. Until
-        it answers there is no panel, which is why a run of failures is
-        reported (see `_global_alarm_manager_probe_failed`).
+        read-only request the way to tell. It is only asked while an NVR
+        reports an arm mode without an external alarm manager. It is asked
+        again after `GLOBAL_ALARM_MANAGER_REPROBE`. Any other failure answers
+        nothing: the last known answer stands, and Protect is asked again
+        after `GLOBAL_ALARM_MANAGER_PROBE_BACKOFF`. Until it answers there is
+        no panel, which is why a run of failures is reported (see
+        `_global_alarm_manager_probe_failed`).
+
+        An answer or failure that arrives after external alarm management
+        took over is dropped (see `_forget_global_alarm_manager_answer`).
         """
-        if not self.protect_client or not self._nvr_has_arm_mode():
+        if not self.protect_client or not self._nvr_has_local_arm_mode():
             return
         if time.monotonic() < self._global_alarm_manager_probe_after:
             return
+        error: Exception | None = None
+        enabled = False
         try:
             await self.protect_client.arm_profiles.get_all()
         except UniFiGlobalAlarmManagerError:
             enabled = True
         except Exception as err:
-            self._global_alarm_manager_probe_failed(err)
+            error = err
+        if not self._nvr_has_local_arm_mode():
             return
-        else:
-            enabled = False
+        if error is not None:
+            self._global_alarm_manager_probe_failed(error)
+            return
         self._global_alarm_manager_probe_failures = 0
         self._global_alarm_manager_probe_after = (
             time.monotonic() + GLOBAL_ALARM_MANAGER_REPROBE.total_seconds()
         )
         self._set_global_alarm_manager(enabled=enabled)
+
+    @callback
+    def _forget_global_alarm_manager_answer(self) -> None:
+        """
+        Drop the probe's answer, timer and failure count.
+
+        Carries out `ForgetGlobalAlarmManagerAnswer`, which the reconciler
+        emits once no NVR manages its own arm mode any more. An answer
+        from before would otherwise outlive external management: on a return
+        to local mode a stale "off" would show a false "disarmed" panel, and
+        the timer would hold off the probe that corrects it by up to 10
+        minutes. With no answer the panel stays unavailable until Protect is
+        asked again, which the next poll or reconcile tick does at once.
+        """
+        self._global_alarm_manager_probe_after = 0.0
+        self._global_alarm_manager_probe_failures = 0
+        if self.data["global_alarm_manager"] is not None:
+            self.data = {**self.data, "global_alarm_manager": None}
 
     @callback
     def _global_alarm_manager_probe_failed(self, err: Exception) -> None:
@@ -865,6 +890,8 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
                     _LOGGER.log(level, msg, *args)
                 case RemoveDevice(identifiers=identifiers):
                     self._remove_stale_device(*identifiers)
+                case ForgetGlobalAlarmManagerAnswer():
+                    self._forget_global_alarm_manager_answer()
                 case DispatchDigitalInput(
                     camera_id=camera_id,
                     input_key=input_key,

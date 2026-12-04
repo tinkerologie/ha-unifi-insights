@@ -181,6 +181,8 @@ reconcile(state, cache, input, now) -> Step(state, cache, effects)
   `RemoveDevice` removes a registry entry.
   `Escalate` raises an error after the retry window.
   `Log` records a message. `DispatchDigitalInput` sends a digital input event.
+  `ForgetGlobalAlarmManagerAnswer` drops the global alarm manager probe's
+  answer and timers once no NVR manages its own arm mode.
 - **Copy-on-write.** A change creates a new root. It shares unchanged collections
   and records. If no data changes, the function returns the same object.
 - **Clocks.** The coordinator reads both clocks into an `Instant`.

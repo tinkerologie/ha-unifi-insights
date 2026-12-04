@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add read-only **UniFi Drive** (UNAS / UNAS Pro) monitoring on Local console entries via `X-API-Key` (currently **fixture-verified** against sanitized payload shapes; not yet verified against live UNAS hardware). Includes automatic probing with 3rd-fallback console identity, standalone 30-second Drive coordinator with isolated optional endpoints (`network-io`, `fan-control`), Drive hub telemetry/storage/network/fan sensors, per-pool and per-disk child Home Assistant devices with SMART/capacity sensors and stale-device cleanup (only when the console lists the remaining pools or disks; an empty or null list never deletes devices), a bounded background re-check that adds Drive in place (no entry reload) once it finishes starting after setup, non-persistent Repair alerts for failing disks and degraded/failed pools using safe bay/pool labels only, and a three-layer redacted `drive` diagnostics section. [#546](https://github.com/tinkerologie/ha-unifi-insights/issues/546) [#547](https://github.com/tinkerologie/ha-unifi-insights/issues/547) [#548](https://github.com/tinkerologie/ha-unifi-insights/issues/548) [#549](https://github.com/tinkerologie/ha-unifi-insights/issues/549) [#550](https://github.com/tinkerologie/ha-unifi-insights/issues/550)
 
+### Changed
+
+- Stop asking Protect whether the global alarm manager is enabled for an NVR that uses an external alarm manager. Protect 7.4.112 moves every console to Global Automations, so this request always failed and its answer was not used. The last answer is dropped while the external alarm manager is in use, so the check runs again at once, and no stale answer shows a false **Disarmed** panel, if the NVR stops using it. The README now points Global Automations users at the **External arm profile** panels. [#559](https://github.com/tinkerologie/ha-unifi-insights/issues/559)
+
 ## [2026.12.0] - 2026-12-03
 
 ### Added

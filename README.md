@@ -638,14 +638,20 @@ It records a warning. The guest network uses the time and limits from UniFi.
 | Alarm                                                                                                                | Alarm control panel   | NVRs that report an arm mode: arm away and disarm with the selected arm profile                             |
 | External arm profile                                                                                                 | Alarm control panel   | Protect external arm profiles when external alarm manager is enabled (profile management stays in UniFi OS) |
 
-> **Alarm panel and the UniFi global alarm manager.** Protect's `armMode`
-> is separate from the global alarm manager. While the global alarm manager
-> is on, the panel is absent or unavailable. When the NVR reports an arm
-> mode, the integration uses a read-only request to find the global state.
-> The normal check interval is about 10 minutes. A reload checks immediately.
-> If Protect gives no answer, the integration retries after 5 minutes.
-> Three consecutive failures cause a warning. If the global alarm manager
-> causes an arm or disarm failure, Home Assistant reports the cause.
+> **Alarm panels and Global Automations.** Protect 7.4.112 and later move
+> every console to Global Automations, formerly the global alarm manager.
+> On these consoles, use the **External arm profile** panels, one for each
+> profile. The NVR **Alarm** panel stays absent or unavailable, because
+> Protect's `armMode` does not follow Global Automations.
+>
+> Before Protect 7.4.112, an NVR can still manage its arm mode itself, and
+> before 7.4.96 there are no external arm profiles at all. On such an NVR,
+> the **Alarm** panel needs the global alarm manager off. The integration
+> checks this with a read-only request about every 10 minutes, and at once
+> on a reload. It skips the check for an NVR that uses an external alarm
+> manager. If Protect gives no answer, it retries after 5 minutes. Three
+> failures in a row log a warning. If Protect refuses an arm or disarm
+> because the global alarm manager is on, Home Assistant reports the cause.
 
 ### Protect actions
 

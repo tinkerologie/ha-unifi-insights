@@ -850,6 +850,22 @@ def uses_external_alarm_manager(nvr: object) -> bool:
     )
 
 
+def any_nvr_has_local_arm_mode(nvrs: object) -> bool:
+    """
+    Return whether any NVR reports an arm mode that it manages itself.
+
+    Older firmware reports no arm mode. An NVR that uses an external alarm
+    manager (Global Automations, the only mode from Protect 7.4.112) still
+    reports one, but it stays "disabled" and its local panel is not shown.
+    """
+    return isinstance(nvrs, Mapping) and any(
+        isinstance(nvr, Mapping)
+        and isinstance(nvr.get("armMode"), Mapping)
+        and not uses_external_alarm_manager(nvr)
+        for nvr in nvrs.values()
+    )
+
+
 def any_nvr_uses_external_alarm_manager(nvrs: object) -> bool:
     """Return whether any NVR in the collection uses external alarm management."""
     return isinstance(nvrs, Mapping) and any(

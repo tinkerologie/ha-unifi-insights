@@ -29,6 +29,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from unifi_official_api import (
+    UniFiConnectionError,
     UniFiGlobalAlarmManagerError,
     UniFiNotFoundError,
     UniFiResponseError,
@@ -1361,6 +1362,131 @@ async def test_external_alarm_manager_skips_discovery(
     nvr_external = {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
     await _setup(hass, mock_config_entry, protect_client, nvr=nvr_external)
     assert hass.states.async_entity_ids("alarm_control_panel") == []
+
+
+async def test_external_alarm_manager_skips_global_alarm_manager_probe(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """External management never asks for local arm profiles, until it ends."""
+    nvr_external = {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+    await _setup(hass, mock_config_entry, protect_client, nvr=nvr_external)
+    protect = mock_config_entry.runtime_data.protect_coordinator
+
+    await protect._reconcile_nvr_arm_mode()
+    await protect.async_refresh()
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": False}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+
+
+async def test_external_alarm_manager_clears_global_alarm_manager_answer(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A switch to external management drops the probe's answer and timers."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    assert protect.data["global_alarm_manager"] is False
+    protect_client.arm_profiles.get_all.reset_mock()
+    protect._global_alarm_manager_probe_failures = 2
+
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    # The stale "off" answer must not outlive external management, or a later
+    # return to local mode would show a false "disarmed" panel before a probe.
+    assert protect.data["global_alarm_manager"] is None
+    assert protect._global_alarm_manager_probe_failures == 0
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+
+    # Back to local mode well inside the reprobe window: probe at once.
+    protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate(
+            {**_nvr(), "featureFlags": {"useExternalAlarmManager": False}}
+        )
+    )
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+    assert protect.data["global_alarm_manager"] is False
+
+
+async def test_external_alarm_manager_ws_flip_clears_answer_before_listeners(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A WebSocket flip to external and back never reuses the old answer."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    assert protect.data["global_alarm_manager"] is False
+    protect_client.arm_profiles.get_all.reset_mock()
+
+    await _push(
+        hass,
+        mock_config_entry,
+        _ws_frame(
+            {"status": "disabled"}, featureFlags={"useExternalAlarmManager": True}
+        ),
+    )
+    assert protect.data["global_alarm_manager"] is None
+    await _push(
+        hass,
+        mock_config_entry,
+        _ws_frame(
+            {"status": "disabled"}, featureFlags={"useExternalAlarmManager": False}
+        ),
+    )
+    # No probe has run since: the panel must not show the stale "disarmed".
+    protect_client.arm_profiles.get_all.assert_not_awaited()
+    assert _state(hass) == STATE_UNAVAILABLE
+
+    protect_client.nvr.get = AsyncMock(return_value=NVR.model_validate(_nvr()))
+    await protect._reconcile_nvr_arm_mode()
+    protect_client.arm_profiles.get_all.assert_awaited_once()
+    assert protect.data["global_alarm_manager"] is False
+
+
+async def test_probe_answer_dropped_when_external_manager_starts_meanwhile(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
+) -> None:
+    """A probe that answers or fails after external management began stores nothing."""
+    await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
+    protect = mock_config_entry.runtime_data.protect_coordinator
+    external = NVR.model_validate(
+        {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+    )
+    local = NVR.model_validate(_nvr())
+
+    async def _flip_then_answer() -> list[Any]:
+        protect_client.nvr.get = AsyncMock(return_value=external)
+        await protect._fetch_nvr()
+        return []
+
+    protect._global_alarm_manager_probe_after = 0.0
+    protect_client.arm_profiles.get_all = AsyncMock(side_effect=_flip_then_answer)
+    await protect._probe_global_alarm_manager()
+    assert protect.data["global_alarm_manager"] is None
+    assert protect._global_alarm_manager_probe_after == 0.0
+
+    # A failure that lands after the flip is not counted against local mode.
+    protect_client.nvr.get = AsyncMock(return_value=local)
+    await protect._fetch_nvr()
+
+    async def _flip_then_fail() -> list[Any]:
+        await _flip_then_answer()
+        msg = "timeout"
+        raise UniFiConnectionError(msg)
+
+    protect_client.arm_profiles.get_all = AsyncMock(side_effect=_flip_then_fail)
+    await protect._probe_global_alarm_manager()
+    assert protect._global_alarm_manager_probe_failures == 0
+    assert protect._global_alarm_manager_probe_after == 0.0
 
 
 async def test_external_alarm_manager_transitions_unavailable_and_back(
