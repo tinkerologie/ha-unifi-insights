@@ -644,10 +644,12 @@ It records a warning. The guest network uses the time and limits from UniFi.
 > profile. The NVR **Alarm** panel stays absent or unavailable, because
 > Protect's `armMode` does not follow Global Automations.
 >
-> Before Protect 7.4.96, there are no external arm profiles. The NVR
-> **Alarm** panel then needs the global alarm manager off. The integration
+> Before Protect 7.4.112, an NVR can still manage its arm mode itself, and
+> before 7.4.96 there are no external arm profiles at all. On such an NVR,
+> the **Alarm** panel needs the global alarm manager off. The integration
 > checks this with a read-only request about every 10 minutes, and at once
-> on a reload. If Protect gives no answer, it retries after 5 minutes. Three
+> on a reload. It skips the check for an NVR that uses an external alarm
+> manager. If Protect gives no answer, it retries after 5 minutes. Three
 > failures in a row log a warning. If Protect refuses an arm or disarm
 > because the global alarm manager is on, Home Assistant reports the cause.
 
