@@ -5230,6 +5230,100 @@ class TestUnifiDeviceCoordinator:
         }
 
     @pytest.mark.asyncio
+    async def test_process_site_merges_legacy_firmware_target(
+        self, coordinator: UnifiInsightsDeviceCoordinator
+    ):
+        """A v1 record that only flags an update gets the legacy target (#557)."""
+        coordinator.network_client.devices.get_all = AsyncMock(
+            return_value=[
+                {
+                    "id": "uuid-ap",
+                    "name": "AP",
+                    "model": "U7 Pro",
+                    "macAddress": "58:d6:1f:00:00:03",
+                    "state": "ONLINE",
+                    "firmwareVersion": "7.5.15",
+                    "firmwareUpdatable": True,
+                }
+            ]
+        )
+        coordinator.network_client.devices.get_legacy_site_devices = AsyncMock(
+            return_value=[
+                {
+                    "_id": "legacy-ap",
+                    "mac": "58:d6:1f:00:00:03",
+                    "type": "uap",
+                    "upgradable": True,
+                    "upgrade_to_firmware": "7.5.18",
+                }
+            ]
+        )
+
+        devices_dict, *_ = await coordinator._process_site(
+            "default", legacy_site_name="default"
+        )
+
+        assert devices_dict["uuid-ap"]["upgradeToFirmware"] == "7.5.18"
+
+    @pytest.mark.parametrize(
+        ("device_extra", "legacy_extra", "expected"),
+        [
+            pytest.param(
+                {},
+                {"upgradable": True, "upgrade_to_firmware": "7.5.18"},
+                "7.5.18",
+                id="merged",
+            ),
+            pytest.param(
+                {"upgradeToFirmware": "7.6.0"},
+                {"upgradable": True, "upgrade_to_firmware": "7.5.18"},
+                "7.6.0",
+                id="v1-target-kept",
+            ),
+            pytest.param(
+                {},
+                {"upgradable": False, "upgrade_to_firmware": "7.5.18"},
+                None,
+                id="not-upgradable",
+            ),
+            pytest.param(
+                {},
+                {"upgradable": True, "upgrade_to_firmware": "  "},
+                None,
+                id="blank",
+            ),
+            pytest.param(
+                {},
+                {"upgradable": True, "upgrade_to_firmware": 7518},
+                None,
+                id="not-text",
+            ),
+            pytest.param({}, {"upgradable": True}, None, id="absent"),
+            pytest.param(
+                {},
+                {"upgrade_to_firmware": "7.5.18"},
+                "7.5.18",
+                id="upgradable-not-reported",
+            ),
+            pytest.param({}, None, None, id="no-legacy-record"),
+        ],
+    )
+    def test_merge_legacy_firmware_data(
+        self,
+        coordinator: UnifiInsightsDeviceCoordinator,
+        device_extra: dict[str, Any],
+        legacy_extra: dict[str, Any] | None,
+        expected: str | None,
+    ) -> None:
+        """Only a real target from an upgradable legacy record is merged."""
+        device: dict[str, Any] = {"macAddress": "AA:BB:CC:DD:EE:FF", **device_extra}
+        legacy = {} if legacy_extra is None else {"aa:bb:cc:dd:ee:ff": legacy_extra}
+
+        UnifiInsightsDeviceCoordinator._merge_legacy_firmware_data(device, legacy)
+
+        assert device.get("upgradeToFirmware") == expected
+
+    @pytest.mark.asyncio
     async def test_process_device_filters_clients_without_index(
         self, coordinator: UnifiInsightsDeviceCoordinator
     ) -> None:

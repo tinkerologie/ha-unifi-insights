@@ -18,6 +18,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL, Platform
 from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -55,6 +56,7 @@ from .console_identity import (
 )
 from .const import (
     CARRIER_FABRIC_REQUEST_TIMEOUT,
+    CLIENT_DEVICE_PREFIX,
     CONF_ACCESS_PORT,
     CONF_ACCESS_TOKEN,
     CONF_ACCESS_WEBHOOK,
@@ -82,6 +84,8 @@ from .const import (
     DEFAULT_TRACK_CLIENTS,
     DOMAIN,
     DRIVE_DEVICE_PREFIX,
+    INNERSPACE_DEVICE_PREFIX,
+    INNERSPACE_FLOOR_PLAN_PREFIX,
     MOBILITY_DEVICE_PREFIX,
     MOBILITY_WORKSPACE_PREFIX,
     SITE_MANAGER_ISP_DEVICE_PREFIX,
@@ -102,6 +106,7 @@ from .coordinators import (
 )
 from .coordinators.access import UnifiInsightsAccessCoordinator
 from .coordinators.drive import drive_active_child_identifiers, drive_ready_signal
+from .coordinators.innerspace import floor_plan_has_device
 from .coordinators.mobility import (
     ACCESS_UNKNOWN,
     async_hand_over_mobility,
@@ -1273,7 +1278,7 @@ async def async_unload_entry(
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant,  # noqa: ARG001
+    hass: HomeAssistant,
     entry: UnifiInsightsConfigEntry | CarrierFabricConfigEntry,
     device_entry: DeviceEntry,
 ) -> bool:
@@ -1287,9 +1292,10 @@ async def async_remove_config_entry_device(
     camera or NVR on them. WiFi devices carry no site
     id, so they are allowed once no polled site serves that network any more.
     Mobility routers and workspaces are allowed once Mobility no longer
-    reports them. Everything else is refused:
-    devices of polled sites are live, and Protect and client devices are not
-    site-scoped.
+    reports them, and InnerSpace devices and floor plans once InnerSpace no
+    longer reports them. A client's own device is allowed once it holds no
+    entity, enabled or disabled. Everything else is refused: devices of
+    polled sites are live, and Protect devices are not site-scoped.
     """
     runtime_data = getattr(entry, "runtime_data", None)
     if runtime_data is None:
@@ -1329,9 +1335,14 @@ async def async_remove_config_entry_device(
                 identifier, runtime_data.mobility_coordinator
             )
             or _is_stale_drive_identifier(identifier, runtime_data.drive_coordinator)
+            or _is_stale_innerspace_identifier(
+                identifier, runtime_data.innerspace_coordinator
+            )
         )
         for domain, identifier in device_entry.identifiers
     ):
+        return True
+    if _is_empty_client_device(hass, device_entry):
         return True
     return _is_deleted_site_device(
         entry, config_coordinator, polled, device_entry
@@ -1344,10 +1355,10 @@ async def async_remove_config_entry_device(
 # added here, or its devices could be taken for those of a deleted site.
 _NON_SITE_IDENTIFIER_PREFIXES: Final = (
     "wifi_",
-    "client_",
+    CLIENT_DEVICE_PREFIX,
     "protect_",
     "access_",
-    "innerspace_",
+    INNERSPACE_DEVICE_PREFIX,
     DRIVE_DEVICE_PREFIX,
     MOBILITY_DEVICE_PREFIX,
     "carrier_",
@@ -1471,6 +1482,62 @@ def _is_stale_mobility_identifier(
         workspace_id = identifier.removeprefix(MOBILITY_WORKSPACE_PREFIX)
         return workspace_id not in data["workspaces"]
     return identifier.removeprefix(MOBILITY_DEVICE_PREFIX) not in data["devices"]
+
+
+def _is_stale_innerspace_identifier(
+    identifier: str, coordinator: UnifiInsightsInnerSpaceCoordinator | None
+) -> bool:
+    """
+    Return True if an InnerSpace device or floor plan is no longer reported.
+
+    An entry without an InnerSpace coordinator can never update the devices it
+    made earlier. Otherwise only a successful poll is proof one is gone. A
+    floor plan only has a device while it has an image
+    (`floor_plan_has_device`, shared with the automatic cleanup).
+    """
+    if not identifier.startswith(INNERSPACE_DEVICE_PREFIX):
+        return False
+    if coordinator is None:
+        return True
+    data = coordinator.data
+    if not coordinator.last_update_success or not isinstance(data, dict):
+        return False
+    records = data.get("devices")
+    if not isinstance(records, dict):
+        return False
+    # A record id may itself start with ``floor_plan_``: the identifier is then
+    # ambiguous, and a live record keeps the device either way.
+    if identifier.removeprefix(INNERSPACE_DEVICE_PREFIX) in records:
+        return False
+    if not identifier.startswith(INNERSPACE_FLOOR_PLAN_PREFIX):
+        return True
+    floor_plans = data.get("floor_plans")
+    if not isinstance(floor_plans, dict):
+        return False
+    plan = floor_plans.get(identifier.removeprefix(INNERSPACE_FLOOR_PLAN_PREFIX))
+    return not floor_plan_has_device(plan)
+
+
+def _is_empty_client_device(hass: HomeAssistant, device_entry: DeviceEntry) -> bool:
+    """
+    Return True for a client's own device that holds no entity.
+
+    Every identifier of this integration must be a ``client_`` one, and no
+    entity of any entry, enabled or disabled, may belong to the device: a
+    tracker that is only disabled still lives there.
+    """
+    identifiers = [
+        identifier
+        for domain, identifier in device_entry.identifiers
+        if domain == DOMAIN
+    ]
+    if not identifiers or not all(
+        identifier.startswith(CLIENT_DEVICE_PREFIX) for identifier in identifiers
+    ):
+        return False
+    return not er.async_entries_for_device(
+        er.async_get(hass), device_entry.id, include_disabled_entities=True
+    )
 
 
 def _is_stale_drive_identifier(

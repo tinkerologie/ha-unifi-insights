@@ -694,7 +694,8 @@ def _entry_with_sites(
         (("protect_camera_site2",), False),
         (("default_device-1",), False),
         (("protect_camera_cam-1",), False),
-        (("client_aa:bb:cc:dd:ee:ff",), False),
+        # A client device that holds no entity can go (#556).
+        (("client_aa:bb:cc:dd:ee:ff",), True),
     ],
 )
 async def test_remove_config_entry_device_only_for_deselected_sites(
@@ -782,7 +783,8 @@ async def test_remove_config_entry_device_refuses_wifi_a_polled_site_serves(
         (("site_default",), False),
         # Other identifier families are not site-scoped.
         (("protect_camera_cam-1",), False),
-        (("client_aa:bb:cc:dd:ee:ff",), False),
+        # A client device that holds no entity can go (#556).
+        (("client_aa:bb:cc:dd:ee:ff",), True),
         (("access_console_ns",), False),
         (("innerspace_r1",), False),
         (("mobility_router-1",), False),
