@@ -56,6 +56,7 @@ from .console_identity import (
 )
 from .const import (
     CARRIER_FABRIC_REQUEST_TIMEOUT,
+    CLIENT_DEVICE_PREFIX,
     CONF_ACCESS_PORT,
     CONF_ACCESS_TOKEN,
     CONF_ACCESS_WEBHOOK,
@@ -83,6 +84,8 @@ from .const import (
     DEFAULT_TRACK_CLIENTS,
     DOMAIN,
     DRIVE_DEVICE_PREFIX,
+    INNERSPACE_DEVICE_PREFIX,
+    INNERSPACE_FLOOR_PLAN_PREFIX,
     MOBILITY_DEVICE_PREFIX,
     MOBILITY_WORKSPACE_PREFIX,
     SITE_MANAGER_ISP_DEVICE_PREFIX,
@@ -103,6 +106,7 @@ from .coordinators import (
 )
 from .coordinators.access import UnifiInsightsAccessCoordinator
 from .coordinators.drive import drive_active_child_identifiers, drive_ready_signal
+from .coordinators.innerspace import floor_plan_has_device
 from .coordinators.mobility import (
     ACCESS_UNKNOWN,
     async_hand_over_mobility,
@@ -1349,10 +1353,6 @@ async def async_remove_config_entry_device(
 
 # Device identifier families that are not site-scoped. A new family must be
 # added here, or its devices could be taken for those of a deleted site.
-INNERSPACE_DEVICE_PREFIX: Final = "innerspace_"
-INNERSPACE_FLOOR_PLAN_PREFIX: Final = "innerspace_floor_plan_"
-CLIENT_DEVICE_PREFIX: Final = "client_"
-
 _NON_SITE_IDENTIFIER_PREFIXES: Final = (
     "wifi_",
     CLIENT_DEVICE_PREFIX,
@@ -1492,8 +1492,8 @@ def _is_stale_innerspace_identifier(
 
     An entry without an InnerSpace coordinator can never update the devices it
     made earlier. Otherwise only a successful poll is proof one is gone. A
-    floor plan only has a device while it has an image, as the automatic
-    cleanup of floor-plan devices rules.
+    floor plan only has a device while it has an image
+    (`floor_plan_has_device`, shared with the automatic cleanup).
     """
     if not identifier.startswith(INNERSPACE_DEVICE_PREFIX):
         return False
@@ -1515,7 +1515,7 @@ def _is_stale_innerspace_identifier(
     if not isinstance(floor_plans, dict):
         return False
     plan = floor_plans.get(identifier.removeprefix(INNERSPACE_FLOOR_PLAN_PREFIX))
-    return not (isinstance(plan, dict) and plan.get("image_url"))
+    return not floor_plan_has_device(plan)
 
 
 def _is_empty_client_device(hass: HomeAssistant, device_entry: DeviceEntry) -> bool:

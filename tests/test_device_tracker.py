@@ -1595,6 +1595,18 @@ class TestRegistryReconciliation:
         reg_entry = MagicMock(device_id=device_id)
         assert _previous_uplink_identifier(hass, reg_entry) is None
 
+    def test_no_previous_uplink_from_another_entrys_device(
+        self, hass: HomeAssistant, device_registry: dr.DeviceRegistry
+    ) -> None:
+        """A device of another entry is not this tracker's uplink."""
+        other = MockConfigEntry(domain=DOMAIN, entry_id="other_entry")
+        other.add_to_hass(hass)
+        device = device_registry.async_get_or_create(
+            config_entry_id=other.entry_id, identifiers={(DOMAIN, "site1_dev-ap")}
+        )
+        reg_entry = MagicMock(device_id=device.id, config_entry_id="tracker_entry")
+        assert _previous_uplink_identifier(hass, reg_entry) is None
+
     def test_live_uplink_wins_over_the_previous_device(
         self, mock_coordinator: MagicMock
     ) -> None:

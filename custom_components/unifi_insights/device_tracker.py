@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .console_identity import async_get_device_entry
 from .const import (
+    CLIENT_DEVICE_PREFIX,
     CONF_TRACK_CLIENTS,
     CONF_TRACK_WIFI_CLIENTS,
     CONF_TRACK_WIRED_CLIENTS,
@@ -290,12 +291,12 @@ def _previous_uplink_identifier(
     if reg_entry.device_id is None:
         return None
     device = dr.async_get(hass).async_get(reg_entry.device_id)
-    if device is None:
+    if device is None or device.config_entry_id != reg_entry.config_entry_id:
         return None
     identifiers = sorted(
         identifier
         for domain, identifier in device.identifiers
-        if domain == DOMAIN and not identifier.startswith("client_")
+        if domain == DOMAIN and not identifier.startswith(CLIENT_DEVICE_PREFIX)
     )
     return identifiers[0] if identifiers else None
 
