@@ -5269,7 +5269,9 @@ class TestUnifiDeviceCoordinator:
         ("device_extra", "legacy_extra", "expected"),
         [
             pytest.param(
-                {}, {"upgradable": True, "upgrade_to_firmware": "7.5.18"}, "7.5.18",
+                {},
+                {"upgradable": True, "upgrade_to_firmware": "7.5.18"},
+                "7.5.18",
                 id="merged",
             ),
             pytest.param(
@@ -5279,20 +5281,28 @@ class TestUnifiDeviceCoordinator:
                 id="v1-target-kept",
             ),
             pytest.param(
-                {}, {"upgradable": False, "upgrade_to_firmware": "7.5.18"}, None,
+                {},
+                {"upgradable": False, "upgrade_to_firmware": "7.5.18"},
+                None,
                 id="not-upgradable",
             ),
             pytest.param(
-                {}, {"upgradable": True, "upgrade_to_firmware": "  "}, None,
+                {},
+                {"upgradable": True, "upgrade_to_firmware": "  "},
+                None,
                 id="blank",
             ),
             pytest.param(
-                {}, {"upgradable": True, "upgrade_to_firmware": 7518}, None,
+                {},
+                {"upgradable": True, "upgrade_to_firmware": 7518},
+                None,
                 id="not-text",
             ),
             pytest.param({}, {"upgradable": True}, None, id="absent"),
             pytest.param(
-                {}, {"upgrade_to_firmware": "7.5.18"}, "7.5.18",
+                {},
+                {"upgrade_to_firmware": "7.5.18"},
+                "7.5.18",
                 id="upgradable-not-reported",
             ),
             pytest.param({}, None, None, id="no-legacy-record"),
@@ -5307,9 +5317,7 @@ class TestUnifiDeviceCoordinator:
     ) -> None:
         """Only a real target from an upgradable legacy record is merged."""
         device: dict[str, Any] = {"macAddress": "AA:BB:CC:DD:EE:FF", **device_extra}
-        legacy = (
-            {} if legacy_extra is None else {"aa:bb:cc:dd:ee:ff": legacy_extra}
-        )
+        legacy = {} if legacy_extra is None else {"aa:bb:cc:dd:ee:ff": legacy_extra}
 
         UnifiInsightsDeviceCoordinator._merge_legacy_firmware_data(device, legacy)
 

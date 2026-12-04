@@ -1,19 +1,22 @@
+# Copyright 2026 UniFi Insights contributors
 """Manual device removal of InnerSpace and client devices (#555, #556)."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.unifi_insights import async_remove_config_entry_device
 from custom_components.unifi_insights.const import DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 RECORD_ID = "rec-1"
 PLAN_ID = "plan-1"

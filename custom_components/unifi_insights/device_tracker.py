@@ -408,9 +408,7 @@ async def async_setup_entry(
                 site_id=connected_macs.get(mac),
                 restored_name=_restored_name(hass, reg_entry, mac),
                 unique_id=reg_entry.unique_id,
-                previous_device_identifier=_previous_uplink_identifier(
-                    hass, reg_entry
-                ),
+                previous_device_identifier=_previous_uplink_identifier(hass, reg_entry),
                 track_types=track_types,
             )
         )
