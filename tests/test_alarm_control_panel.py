@@ -1455,26 +1455,28 @@ async def test_external_alarm_manager_ws_flip_clears_answer_before_listeners(
 async def test_probe_answer_dropped_when_external_manager_starts_meanwhile(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, protect_client: MagicMock
 ) -> None:
-    """A probe that answers after external management began stores nothing."""
+    """A probe that answers or fails after external management began stores nothing."""
     await _setup(hass, mock_config_entry, protect_client, nvr=_nvr())
     protect = mock_config_entry.runtime_data.protect_coordinator
-    protect._global_alarm_manager_probe_after = 0.0
-    nvr_external = {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+    external = NVR.model_validate(
+        {**_nvr(), "featureFlags": {"useExternalAlarmManager": True}}
+    )
+    local = NVR.model_validate(_nvr())
 
     async def _flip_then_answer() -> list[Any]:
-        protect.async_set_updated_data(
-            {**protect.data, "nvrs": {"nvr_1": nvr_external}}
-        )
-        protect._reset_global_alarm_manager_probe()
+        protect_client.nvr.get = AsyncMock(return_value=external)
+        await protect._fetch_nvr()
         return []
 
+    protect._global_alarm_manager_probe_after = 0.0
     protect_client.arm_profiles.get_all = AsyncMock(side_effect=_flip_then_answer)
     await protect._probe_global_alarm_manager()
     assert protect.data["global_alarm_manager"] is None
     assert protect._global_alarm_manager_probe_after == 0.0
 
     # A failure that lands after the flip is not counted against local mode.
-    protect.async_set_updated_data({**protect.data, "nvrs": {"nvr_1": _nvr()}})
+    protect_client.nvr.get = AsyncMock(return_value=local)
+    await protect._fetch_nvr()
 
     async def _flip_then_fail() -> list[Any]:
         await _flip_then_answer()

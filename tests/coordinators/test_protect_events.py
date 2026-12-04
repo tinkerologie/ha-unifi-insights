@@ -42,6 +42,7 @@ from custom_components.unifi_insights.coordinators.protect_events import (
     EventFrame,
     ExternalArmProfilesDisabled,
     Fetched,
+    ForgetGlobalAlarmManagerAnswer,
     Instant,
     Log,
     NoAnswer,
@@ -672,6 +673,39 @@ def test_partial_arm_mode_frame_keeps_the_profile_id() -> None:
         "status": "armed",
         "armProfileId": "p1",
     }
+
+
+_EXTERNAL = {"useExternalAlarmManager": True}
+
+
+def test_external_manager_frame_forgets_the_probe_answer_first() -> None:
+    """The NVR's switch to external management forgets the answer before listeners."""
+    nvr = {"id": "n1", "armMode": {"status": "disabled"}}
+    result = run(
+        cache(nvrs={"n1": nvr}),
+        [(1.0, device("nvr", "n1", featureFlags=_EXTERNAL))],
+    )
+    (step,) = result.steps
+    assert step.effects[0] == ForgetGlobalAlarmManagerAnswer()
+    assert PublishUpdate(mark_success=True) in step.effects
+
+
+def test_external_manager_keeps_the_answer_of_a_local_nvr() -> None:
+    """While another NVR manages its own arm mode, the answer is still its."""
+    local = {"id": "n1", "armMode": {"status": "disarmed"}}
+    other = {"id": "n2", "armMode": {"status": "disabled"}}
+    result = run(
+        cache(nvrs={"n1": local, "n2": other}),
+        [(1.0, device("nvr", "n2", featureFlags=_EXTERNAL))],
+    )
+    assert result.effects(ForgetGlobalAlarmManagerAnswer) == []
+
+
+def test_unchanged_nvrs_forget_nothing() -> None:
+    """A step that leaves the NVRs alone emits no forget, even when external."""
+    nvr = {"id": "n1", "armMode": {"status": "disabled"}, "featureFlags": _EXTERNAL}
+    result = run(cache(nvrs={"n1": nvr}), [(1.0, device("light", "l1", name="x"))])
+    assert result.effects(ForgetGlobalAlarmManagerAnswer) == []
 
 
 def test_frame_before_the_request_does_not_drop_the_answer() -> None:

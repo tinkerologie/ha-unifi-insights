@@ -29,7 +29,7 @@ The state behind those rules sat in 15 private trackers, read with two clocks. T
    - `state` is a frozen `ReconcilerState` that replaces the 15 trackers.
    - `now` is an `Instant` that carries both clocks: monotonic for request stamps, WebSocket recency, tamper records and the siren guard TTL; wall time for latch starts and expiry and the siren stop fallback.
    - The inputs are typed: `DeviceFrame`, `EventFrame`, `RestBatch(RequestStamp, outcome)`, `PollStarted`, `StreamReconnected`, `PollCompleted`, `SirenStopped` and `CommandOverlay`.
-   - The effects are data: `PublishUpdate(mark_success)`, `RemoveDevice`, `Escalate` and `Log`.
+   - The effects are data: `PublishUpdate(mark_success)`, `RemoveDevice`, `DispatchDigitalInput`, `ForgetGlobalAlarmManagerAnswer`, `Escalate` and `Log`. The global alarm manager probe stays with the coordinator, but the reconciler decides when its answer is void: once no NVR manages its own arm mode, it emits `ForgetGlobalAlarmManagerAnswer` ahead of any `PublishUpdate` (#559).
    - The module imports nothing from Home Assistant or `unifi_official_api`, imports no `time` and never reads a clock. A test parses it and enforces this.
 
 2. **`coordinators/protect_ws.py` parses frames and tracks stream health.** It turns a raw frame into a `DeviceFrame`, `EventFrame`, `RateLimited` or nothing, keeps each stream's health, and owns the warn-once flags.

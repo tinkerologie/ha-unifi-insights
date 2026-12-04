@@ -168,7 +168,7 @@ modules. See [#341](https://github.com/tinkerologie/ha-unifi-insights/issues/341
 
 The Protect reconciler is in `coordinators/protect_events.py`.
 `reconcile(state, cache, input, now)` returns state, cache, and effects.
-Effects include `PublishUpdate`, `RemoveDevice`, `Escalate`, and `Log`.
+Effects include `PublishUpdate`, `RemoveDevice`, `ForgetGlobalAlarmManagerAnswer`, `Escalate`, and `Log`.
 The function uses only its inputs, including both clocks in `now`.
 `coordinators/protect_ws.py` parses frames and tracks stream health.
 

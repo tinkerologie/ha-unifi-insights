@@ -35,8 +35,8 @@ from unifi_official_api.protect.talkback import (
 
 from custom_components.unifi_insights.const import DOMAIN, SCAN_INTERVAL_PROTECT
 from custom_components.unifi_insights.data_transforms import (
+    any_nvr_has_local_arm_mode,
     any_nvr_uses_external_alarm_manager,
-    uses_external_alarm_manager,
 )
 from custom_components.unifi_insights.probe import is_malformed_response
 
@@ -53,6 +53,7 @@ from .protect_events import (
     Escalate,
     ExternalArmProfilesDisabled,
     Fetched,
+    ForgetGlobalAlarmManagerAnswer,
     Instant,
     Log,
     NoAnswer,
@@ -525,20 +526,8 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         )
 
     def _nvr_has_local_arm_mode(self) -> bool:
-        """
-        Return whether an NVR reports an arm mode that it manages itself.
-
-        Older firmware reports no arm mode. An NVR that uses an external alarm
-        manager (Global Automations, which Protect 7.4.112 makes the only
-        mode) still reports one, but it stays "disabled" and the local panel is
-        not shown, so there is nothing for the global alarm manager probe to do.
-        """
-        return any(
-            isinstance(nvr, dict)
-            and isinstance(nvr.get("armMode"), dict)
-            and not uses_external_alarm_manager(nvr)
-            for nvr in self.data["nvrs"].values()
-        )
+        """Return whether an NVR manages its own arm mode (the probe's subject)."""
+        return any_nvr_has_local_arm_mode(self.data["nvrs"])
 
     async def _reconcile_nvr_arm_mode(self) -> None:
         """
@@ -577,24 +566,25 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         no panel, which is why a run of failures is reported (see
         `_global_alarm_manager_probe_failed`).
 
-        An answer that arrives after an NVR started to use an external alarm
-        manager is dropped (see `_reset_global_alarm_manager_probe`).
+        An answer or failure that arrives after external alarm management
+        took over is dropped (see `_forget_global_alarm_manager_answer`).
         """
         if not self.protect_client or not self._nvr_has_local_arm_mode():
             return
         if time.monotonic() < self._global_alarm_manager_probe_after:
             return
+        error: Exception | None = None
+        enabled = False
         try:
             await self.protect_client.arm_profiles.get_all()
         except UniFiGlobalAlarmManagerError:
             enabled = True
         except Exception as err:
-            if self._nvr_has_local_arm_mode():
-                self._global_alarm_manager_probe_failed(err)
-            return
-        else:
-            enabled = False
+            error = err
         if not self._nvr_has_local_arm_mode():
+            return
+        if error is not None:
+            self._global_alarm_manager_probe_failed(error)
             return
         self._global_alarm_manager_probe_failures = 0
         self._global_alarm_manager_probe_after = (
@@ -603,12 +593,12 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         self._set_global_alarm_manager(enabled=enabled)
 
     @callback
-    def _reset_global_alarm_manager_probe(self) -> None:
+    def _forget_global_alarm_manager_answer(self) -> None:
         """
-        Forget the probe's answer and timers while an external manager is used.
+        Drop the probe's answer, timer and failure count.
 
-        Called for every reconciler step, REST or WebSocket, that leaves an NVR
-        using an external alarm manager, before any listener runs. An answer
+        Carries out `ForgetGlobalAlarmManagerAnswer`, which the reconciler
+        emits once no NVR manages its own arm mode any more. An answer
         from before would otherwise outlive external management: on a return
         to local mode a stale "off" would show a false "disarmed" panel, and
         the timer would hold off the probe that corrects it by up to 10
@@ -892,19 +882,16 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         committed before any effect runs, so listeners and the registry see
         the step's result. `Escalate` is the caller's to act on.
         """
-        previous_nvrs = self.data["nvrs"]
         step = reconcile(self._events, self.data, event, self._now())
         self._events, self.data = step.state, step.cache
-        if self.data["nvrs"] is not previous_nvrs and (
-            any_nvr_uses_external_alarm_manager(self.data["nvrs"])
-        ):
-            self._reset_global_alarm_manager_probe()
         for effect in step.effects:
             match effect:
                 case Log(level=level, msg=msg, args=args):
                     _LOGGER.log(level, msg, *args)
                 case RemoveDevice(identifiers=identifiers):
                     self._remove_stale_device(*identifiers)
+                case ForgetGlobalAlarmManagerAnswer():
+                    self._forget_global_alarm_manager_answer()
                 case DispatchDigitalInput(
                     camera_id=camera_id,
                     input_key=input_key,
