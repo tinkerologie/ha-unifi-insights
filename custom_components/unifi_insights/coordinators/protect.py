@@ -22,6 +22,7 @@ from unifi_official_api import (
     UniFiConnectionError,
     UniFiGlobalAlarmManagerError,
     UniFiNotFoundError,
+    UniFiRateLimitError,
     UniFiResponseError,
     UniFiTimeoutError,
 )
@@ -139,6 +140,15 @@ MAX_SENSOR_REFRESH_LOOP_ITERATIONS: Final = 2
 # an old console from spending a request per family every 30s.
 UNSUPPORTED_RESOURCE_RETRY: Final = timedelta(hours=1)
 
+# A device family Protect answers with HTTP 429 is not asked again until its
+# Retry-After has passed (or the default when it sends none), capped so a
+# bogus Retry-After cannot hide the family for long. The poll asks a dozen
+# endpoints back to back, so an occasional 429 is routine: it is logged at
+# debug, and only PROTECT_RATE_LIMIT_WARN_AFTER answers in a row warn.
+PROTECT_RATE_LIMIT_DEFAULT_BACKOFF: Final = timedelta(seconds=60)
+PROTECT_RATE_LIMIT_MAX_BACKOFF: Final = timedelta(minutes=15)
+PROTECT_RATE_LIMIT_WARN_AFTER: Final = 3
+
 # How often the UniFi global alarm manager is asked about again once Protect
 # has answered. It can be switched on or off in the UniFi app at any time, and
 # while it is on the alarm panel would show a wrong state, so a change should
@@ -230,6 +240,10 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         # after a 404 from a Protect version that predates the endpoint.
         # See UNSUPPORTED_RESOURCE_RETRY.
         self._unsupported_until: dict[str, float] = {}
+        # family -> monotonic time before which it is not polled again after
+        # a 429, and the number of 429s in a row. See PROTECT_RATE_LIMIT_*.
+        self._rate_limited_until: dict[str, float] = {}
+        self._rate_limit_streaks: dict[str, int] = {}
         # Families already reported once as unsupported (logged at INFO the
         # first time only, not on every hourly re-probe).
         self._unsupported_logged: set[str] = set()
@@ -1491,12 +1505,16 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         if not self.protect_client:
             return NoAnswer()
 
-        retry_at = self._unsupported_until.get(collection)
-        if retry_at is not None and time.monotonic() < retry_at:
-            return NoAnswer()
+        now = time.monotonic()
+        for skip_until in (self._unsupported_until, self._rate_limited_until):
+            retry_at = skip_until.get(collection)
+            if retry_at is not None and now < retry_at:
+                return NoAnswer()
 
         endpoint = getattr(self.protect_client, collection)
         answered = collection in self._answered_families
+        # Only a 429 puts the streak back: any other answer ends the run.
+        rate_limit_streak = self._rate_limit_streaks.pop(collection, 0)
         _LOGGER.debug("Protect coordinator: Fetching %s", collection)
         try:
             result = await endpoint.get_all_result(expected_unsupported=not answered)
@@ -1504,6 +1522,9 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             if answered:
                 return NotFound()
             self._mark_family_unsupported(collection, "HTTP 404")
+            return NoAnswer()
+        except UniFiRateLimitError as err:
+            self._mark_family_rate_limited(collection, err, rate_limit_streak + 1)
             return NoAnswer()
         except UniFiResponseError as err:
             if answered or err.status_code >= HTTPStatus.MULTIPLE_CHOICES:
@@ -1517,6 +1538,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
 
         self._log_family_fetch_recovery(collection)
         self._unsupported_until.pop(collection, None)
+        self._rate_limited_until.pop(collection, None)
         self._answered_families.add(collection)
         devices: dict[str, Any] = {}
         for model in result.records:
@@ -1525,6 +1547,32 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             if device_id:
                 devices[device_id] = device
         return Fetched(devices, complete=result.complete)
+
+    def _mark_family_rate_limited(
+        self, collection: str, err: UniFiRateLimitError, streak: int
+    ) -> None:
+        """
+        Back a family off after a 429, warning only when it keeps happening.
+
+        ``streak`` counts this 429 and the ones straight before it. The
+        cached devices are kept (the caller answers NoAnswer). The wait is
+        Protect's Retry-After when it sends a positive one, else the default,
+        and never more than PROTECT_RATE_LIMIT_MAX_BACKOFF.
+        """
+        wait = PROTECT_RATE_LIMIT_DEFAULT_BACKOFF.total_seconds()
+        if err.retry_after is not None and err.retry_after > 0:
+            wait = float(err.retry_after)
+        wait = min(wait, PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds())
+        self._rate_limited_until[collection] = time.monotonic() + wait
+        self._rate_limit_streaks[collection] = streak
+        if streak >= PROTECT_RATE_LIMIT_WARN_AFTER:
+            self._log_family_fetch_error(collection, err)
+        else:
+            _LOGGER.debug(
+                "Protect coordinator: %s rate limited (HTTP 429); retrying in %.0fs",
+                collection,
+                wait,
+            )
 
     def _mark_family_unsupported(self, collection: str, reason: str) -> None:
         """Skip a family this Protect version lacks until the next re-probe."""
