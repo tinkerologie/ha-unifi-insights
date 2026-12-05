@@ -404,9 +404,10 @@ class TestProtectSecurityDeviceFamilies:
     @pytest.mark.parametrize(
         ("retry_after", "expected_wait"),
         [
-            pytest.param(60, 60.0, id="retry-after"),
+            pytest.param(30, 30.0, id="retry-after"),
             pytest.param(None, None, id="default"),
             pytest.param(0, None, id="zero-is-default"),
+            pytest.param(-5, None, id="negative-is-default"),
             pytest.param(86400, None, id="capped"),
         ],
     )
@@ -420,7 +421,7 @@ class TestProtectSecurityDeviceFamilies:
         if expected_wait is None:
             expected_wait = (
                 PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds()
-                if retry_after
+                if retry_after is not None and retry_after > 0
                 else PROTECT_RATE_LIMIT_DEFAULT_BACKOFF.total_seconds()
             )
         coordinator.data["fobs"] = {"fob1": {"id": "fob1"}}
