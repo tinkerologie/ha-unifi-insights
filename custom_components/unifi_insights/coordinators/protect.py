@@ -1513,6 +1513,8 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
 
         endpoint = getattr(self.protect_client, collection)
         answered = collection in self._answered_families
+        # Only a 429 puts the streak back: any other answer ends the run.
+        rate_limit_streak = self._rate_limit_streaks.pop(collection, 0)
         _LOGGER.debug("Protect coordinator: Fetching %s", collection)
         try:
             result = await endpoint.get_all_result(expected_unsupported=not answered)
@@ -1522,7 +1524,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             self._mark_family_unsupported(collection, "HTTP 404")
             return NoAnswer()
         except UniFiRateLimitError as err:
-            self._mark_family_rate_limited(collection, err)
+            self._mark_family_rate_limited(collection, err, rate_limit_streak + 1)
             return NoAnswer()
         except UniFiResponseError as err:
             if answered or err.status_code >= HTTPStatus.MULTIPLE_CHOICES:
@@ -1537,7 +1539,6 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         self._log_family_fetch_recovery(collection)
         self._unsupported_until.pop(collection, None)
         self._rate_limited_until.pop(collection, None)
-        self._rate_limit_streaks.pop(collection, None)
         self._answered_families.add(collection)
         devices: dict[str, Any] = {}
         for model in result.records:
@@ -1548,12 +1549,13 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         return Fetched(devices, complete=result.complete)
 
     def _mark_family_rate_limited(
-        self, collection: str, err: UniFiRateLimitError
+        self, collection: str, err: UniFiRateLimitError, streak: int
     ) -> None:
         """
         Back a family off after a 429, warning only when it keeps happening.
 
-        The cached devices are kept (the caller answers NoAnswer). The wait is
+        ``streak`` counts this 429 and the ones straight before it. The
+        cached devices are kept (the caller answers NoAnswer). The wait is
         Protect's Retry-After when it sends a positive one, else the default,
         and never more than PROTECT_RATE_LIMIT_MAX_BACKOFF.
         """
@@ -1562,7 +1564,6 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             wait = float(err.retry_after)
         wait = min(wait, PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds())
         self._rate_limited_until[collection] = time.monotonic() + wait
-        streak = self._rate_limit_streaks.get(collection, 0) + 1
         self._rate_limit_streaks[collection] = streak
         if streak >= PROTECT_RATE_LIMIT_WARN_AFTER:
             self._log_family_fetch_error(collection, err)

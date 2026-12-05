@@ -333,10 +333,80 @@ class TestProtectSecurityDeviceFamilies:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        "interruption",
+        [
+            pytest.param(UniFiResponseError("Bad gateway", 502), id="other-error"),
+            pytest.param(UniFiNotFoundError("Not found"), id="not-found"),
+            pytest.param(None, id="success"),
+        ],
+    )
+    async def test_rate_limit_streak_needs_429s_in_a_row(
+        self,
+        coordinator: UnifiInsightsProtectCoordinator,
+        caplog: pytest.LogCaptureFixture,
+        interruption: Exception | None,
+    ) -> None:
+        """Any other answer between 429s starts the count again."""
+        coordinator._answered_families.add("fobs")
+        rate_limited = UniFiRateLimitError("Rate limited", 429)
+        before = [rate_limited] * (PROTECT_RATE_LIMIT_WARN_AFTER - 1)
+        middle = protect_list() if interruption is None else interruption
+        endpoint = require_not_none(coordinator.protect_client).fobs
+        endpoint.get_all_result = AsyncMock(side_effect=[*before, middle, *before])
+        clock = 1000.0
+
+        with patch(
+            "custom_components.unifi_insights.coordinators.protect.time.monotonic",
+            side_effect=lambda: clock,
+        ):
+            for _ in range(2 * len(before) + 1):
+                await coordinator._fetch_fobs()
+                clock += PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds() + 1
+
+        assert endpoint.get_all_result.await_count == 2 * len(before) + 1
+        assert not [
+            r
+            for r in caplog.records
+            if r.levelno >= logging.WARNING and "429" in r.getMessage()
+        ]
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_warns_again_after_recovery(
+        self,
+        coordinator: UnifiInsightsProtectCoordinator,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A second run of 429s after a recovery warns again."""
+        streak = [UniFiRateLimitError("Rate limited", 429)] * (
+            PROTECT_RATE_LIMIT_WARN_AFTER
+        )
+        endpoint = require_not_none(coordinator.protect_client).fobs
+        endpoint.get_all_result = AsyncMock(
+            side_effect=[*streak, protect_list(), *streak]
+        )
+        clock = 1000.0
+
+        with (
+            patch(
+                "custom_components.unifi_insights.coordinators.protect.time.monotonic",
+                side_effect=lambda: clock,
+            ),
+            caplog.at_level(logging.DEBUG),
+        ):
+            for _ in range(2 * len(streak) + 1):
+                await coordinator._fetch_fobs()
+                clock += PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds() + 1
+
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ("retry_after", "expected_wait"),
         [
             pytest.param(60, 60.0, id="retry-after"),
             pytest.param(None, None, id="default"),
+            pytest.param(0, None, id="zero-is-default"),
             pytest.param(86400, None, id="capped"),
         ],
     )
@@ -349,9 +419,9 @@ class TestProtectSecurityDeviceFamilies:
         """A 429 skips that family, keeping its devices, until Protect allows."""
         if expected_wait is None:
             expected_wait = (
-                PROTECT_RATE_LIMIT_DEFAULT_BACKOFF.total_seconds()
-                if retry_after is None
-                else PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds()
+                PROTECT_RATE_LIMIT_MAX_BACKOFF.total_seconds()
+                if retry_after
+                else PROTECT_RATE_LIMIT_DEFAULT_BACKOFF.total_seconds()
             )
         coordinator.data["fobs"] = {"fob1": {"id": "fob1"}}
         endpoint = require_not_none(coordinator.protect_client).fobs
