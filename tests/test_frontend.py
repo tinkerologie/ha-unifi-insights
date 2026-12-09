@@ -205,12 +205,33 @@ def test_bundle_is_shipped() -> None:
     assert (FRONTEND_PATH / CARD_FILES[0]).is_file()
 
 
-_RELATIVE_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*["'](\.{1,2}/[^"']+)["']""")
+# Rolldown writes dynamic imports with backticks: import(`./chunks/x-hash.js`).
+_RELATIVE_IMPORT = re.compile(
+    r"""\b(?:from|import)\s*\(?\s*["'`](\.{1,2}/[^"'`]+)["'`]"""
+)
 _HASHED_CHUNK = re.compile(r"\./chunks/[\w-]+-[\w-]{8}\.js")
 
 
 def _relative_imports(path: Path) -> list[str]:
     return _RELATIVE_IMPORT.findall(path.read_text(encoding="utf-8"))
+
+
+def test_relative_imports_finds_every_import_form(tmp_path) -> None:
+    """The import scan sees static, re-export and dynamic imports."""
+    bundle = tmp_path / "bundle.js"
+    bundle.write_text(
+        'import{a as b}from"./chunks/a-AAAAAAAA.js";'
+        "import'./chunks/b-BBBBBBBB.js';"
+        'export*from"./c.js";'
+        "const d=()=>import(`./d.js`);"
+        'const e="./not-an-import.js";'
+    )
+    assert _relative_imports(bundle) == [
+        "./chunks/a-AAAAAAAA.js",
+        "./chunks/b-BBBBBBBB.js",
+        "./c.js",
+        "./d.js",
+    ]
 
 
 def test_entry_bundles_import_only_hashed_chunks() -> None:
@@ -232,7 +253,9 @@ def test_entry_bundles_import_only_hashed_chunks() -> None:
 def test_shared_chunks_import_existing_chunks() -> None:
     """Every chunk import resolves to a chunk shipped with the same build."""
     chunks = FRONTEND_PATH / "chunks"
-    for chunk in chunks.glob("*.js"):
+    shipped = sorted(chunks.glob("*.js"))
+    assert shipped
+    for chunk in shipped:
         for specifier in _relative_imports(chunk):
             assert re.fullmatch(r"\./[\w-]+-[\w-]{8}\.js", specifier), (
                 chunk.name,
