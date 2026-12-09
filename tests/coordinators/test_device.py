@@ -1971,7 +1971,7 @@ class TestOutletPayloadSafety:
         await _seed_complete_outlet_poll(owners)
         controller = self._wire(owners)
         devices = owners.network_client.devices
-        devices.get_all.side_effect = UniFiResponseError("offline", status_code=502)
+        devices.get_all.side_effect = UniFiResponseError("offline", status_code=500)
         devices.get_legacy_site_devices.side_effect = None
         devices.get_legacy_site_devices.return_value = [
             copy.deepcopy(COMPLETE_OUTLET_DEVICE)
@@ -2014,7 +2014,7 @@ class TestOutletPayloadSafety:
         no_arrays = copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
         no_arrays.pop("outlet_table")
         no_arrays.pop("outlet_overrides")
-        devices.get_all.side_effect = UniFiResponseError("offline", status_code=502)
+        devices.get_all.side_effect = UniFiResponseError("offline", status_code=500)
         devices.get_legacy_site_devices.side_effect = None
         devices.get_legacy_site_devices.return_value = [no_arrays]
         await owners.device.async_refresh()
@@ -2654,7 +2654,7 @@ class TestUnifiDeviceCoordinator:
         caplog.set_level(logging.DEBUG)
         endpoint = coordinator.network_client.devices
         require_mock(endpoint.get_all).side_effect = UniFiResponseError(
-            "offline", status_code=502
+            "offline", status_code=500
         )
         endpoint.get_legacy_site_devices = AsyncMock(
             return_value=[{"_id": "legacy1", "mac": "AA:BB:CC:DD:EE:FF"}]
@@ -2690,7 +2690,7 @@ class TestUnifiDeviceCoordinator:
         )
 
         require_mock(endpoint.get_all).side_effect = UniFiResponseError(
-            "offline", status_code=502
+            "offline", status_code=500
         )
         for _ in range(2):
             await coordinator._process_site("default", legacy_site_name="default")
@@ -2983,10 +2983,28 @@ class TestUnifiDeviceCoordinator:
             await coordinator._process_site("default")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [502, 503, 504])
+    async def test_process_site_gateway_5xx_does_not_fall_back(
+        self, coordinator: UnifiInsightsDeviceCoordinator, status_code: int
+    ) -> None:
+        """Transient 502/503/504 gateway errors propagate without legacy fallback."""
+        coordinator.network_client.devices.get_all = AsyncMock(
+            side_effect=UniFiResponseError("Gateway error", status_code=status_code)
+        )
+
+        with pytest.raises(UniFiResponseError) as exc_info:
+            await coordinator._process_site("default", legacy_site_name="default")
+
+        assert exc_info.value.status_code == status_code
+        require_mock(
+            coordinator.network_client.devices.get_legacy_site_devices
+        ).assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_process_site_4xx_does_not_fall_back(
         self, coordinator: UnifiInsightsDeviceCoordinator
     ):
-        """Only 5xx triggers the legacy fallback; a 4xx error propagates."""
+        """Only HTTP 500 triggers the legacy fallback; a 4xx error propagates."""
         coordinator.network_client.devices.get_all = AsyncMock(
             side_effect=UniFiResponseError("Forbidden", status_code=403)
         )
@@ -3790,9 +3808,9 @@ class TestUnifiDeviceCoordinator:
                 "_remove_stale_device",
                 wraps=owners.device._remove_stale_device,
             ) as mock_remove:
-                # Poll 2: fallback to legacy /stat/device
+                # Poll 2: fallback to legacy /stat/device (v1 HTTP 500)
                 owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                    "down", status_code=503
+                    "down", status_code=500
                 )
                 owners.network_client.devices.get_legacy_site_devices.return_value = [
                     copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -3930,7 +3948,7 @@ class TestUnifiDeviceCoordinator:
 
             # Poll 4: fallback to legacy /stat/device with both devices
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
@@ -4004,7 +4022,7 @@ class TestUnifiDeviceCoordinator:
 
             # Poll 4: fallback to legacy /stat/device returning PDU
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
@@ -4040,9 +4058,9 @@ class TestUnifiDeviceCoordinator:
             )
             assert entry_id in device_config_entry_ids(reg_dev)
 
-            # Poll 1: coordinator starts in fallback (v1 503), no aliases committed
+            # Poll 1: coordinator starts in fallback (v1 500), no aliases committed
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -4081,10 +4099,10 @@ class TestUnifiDeviceCoordinator:
             v1_id = SAMPLE_PDU_DEVICE["id"]
             legacy_id = SAMPLE_PDU_LEGACY_DEVICE["_id"]
 
-            # Poll 1: restart while in fallback (v1 down with 503)
+            # Poll 1: restart while in fallback (v1 down with 500)
             # No aliases committed yet, so the device is keyed by its legacy ID.
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -4115,7 +4133,7 @@ class TestUnifiDeviceCoordinator:
             # Because the v1 alias was recorded in poll 2, fallback must reuse
             # the v1 ID rather than churning back to the legacy ID.
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             await owners.device.async_refresh()
 
@@ -4216,6 +4234,52 @@ class TestUnifiDeviceCoordinator:
             await async_shutdown_owners(owners)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [502, 503, 504])
+    async def test_refresh_gateway_5xx_skips_legacy_preserves_inventory_and_recovers(
+        self, hass: HomeAssistant, status_code: int
+    ) -> None:
+        """502/503/504 skips legacy fallback, keeps inventory/aliases, and recovers."""
+        owners = build_seeded_owners(hass)
+        try:
+            mac = SAMPLE_PDU_DEVICE["mac"]
+            owners.network_client.devices.get_all.return_value = [
+                copy.deepcopy(SAMPLE_PDU_DEVICE)
+            ]
+            await owners.config.async_refresh()
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is True
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+
+            owners.network_client.devices.get_legacy_site_devices.reset_mock()
+            owners.network_client.devices.get_all.side_effect = UniFiResponseError(
+                "gateway error", status_code=status_code
+            )
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is False
+            owners.network_client.devices.get_legacy_site_devices.assert_not_awaited()
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+
+            # Next successful v1 poll recovers cleanly
+            owners.network_client.devices.get_all.side_effect = None
+            owners.network_client.devices.get_all.return_value = [
+                copy.deepcopy(SAMPLE_PDU_DEVICE)
+            ]
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is True
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+        finally:
+            await async_shutdown_owners(owners)
+
+    @pytest.mark.asyncio
     async def test_refresh_genuine_removal_on_persistent_fallback_site(
         self, hass: HomeAssistant
     ) -> None:
@@ -4231,7 +4295,7 @@ class TestUnifiDeviceCoordinator:
                 "name": "Switch",
             }
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),

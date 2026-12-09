@@ -1790,7 +1790,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         if isinstance(devices_result, BaseException):
             if (
                 isinstance(devices_result, UniFiResponseError)
-                and devices_result.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+                and devices_result.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
                 and legacy_site_name is not None
             ):
                 _LOGGER.debug(
@@ -1846,8 +1846,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                     raise v1_devices_error from err
                 legacy_failed = True
 
-        # When v1 devices failed with 5xx, use legacy devices as the primary
-        # device list, mapped to v1-shaped dicts.
+        # When v1 devices failed with HTTP 500, use legacy devices as the
+        # primary device list, mapped to v1-shaped dicts.
         if v1_devices_error is not None:
             if not legacy_devices:
                 # The legacy endpoint served nothing useful. It cannot be

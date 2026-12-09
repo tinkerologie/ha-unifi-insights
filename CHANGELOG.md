@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Load the topology card after an upgrade without clearing the browser cache. `topology-card.js` imported the other five card bundles by their plain file names, which carry no `?v=` version and are cached for 31 days, so a browser kept the old copies and their imports of removed chunks returned 404. The card code now ships in content-hashed chunks that every card bundle imports, and no bundle imports another bundle. [#571](https://github.com/tinkerologie/ha-unifi-insights/issues/571)
+- Restrict the Network device coordinator's primary legacy `/stat/device` fallback to HTTP `500` so transient `502`, `503`, and `504` gateway outages skip legacy inventory fallback and preserve committed v1 devices and aliases until the next successful poll. [#573](https://github.com/tinkerologie/ha-unifi-insights/issues/573)
 
 ## [2026.12.1] - 2026-12-05
 
