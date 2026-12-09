@@ -6,14 +6,20 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfFrequency
 
+from custom_components.unifi_insights.data_transforms import radio_band_map
 from custom_components.unifi_insights.sensor import (
     RADIO_DETAILS_SENSOR_TYPES,
     RADIO_STATS_SENSOR_TYPES,
     UnifiRadioSensor,
     UnifiRadioSensorEntityDescription,
+    _discover_radio_sensors,
 )
 from tests.fixtures.assertions import require_not_none
 from tests.fixtures.facade_data import facade_data, set_availability, with_sections
@@ -302,3 +308,47 @@ def test_owner_unavailable_makes_every_radio_unavailable(
 
     assert _sensor(coordinator, "radio_tx_retries").available is False
     assert _sensor(coordinator, "radio_channel").available is False
+
+
+def test_radio_details_discovery_and_reads_reuse_preindexed_band_map(
+    coordinator: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Published radios_by_band serves discovery and reads without re-indexing."""
+    indexed = radio_band_map(DETAILS["radios"])
+    coordinator.data = with_sections(
+        coordinator.data,
+        radio_details={
+            SITE_ID: {
+                DEVICE_ID: {
+                    **DETAILS,
+                    "radios_by_band": indexed,
+                }
+            }
+        },
+    )
+
+    def _forbid_reindex(_source: object) -> object:
+        msg = "radio_band_map must not run on details with radios_by_band"
+        raise AssertionError(msg)
+
+    # Stats-backed discovery still uses radio_band_map via network_radio_stats;
+    # keep stats empty so only the details path runs here.
+    coordinator.data = with_sections(coordinator.data, stats={SITE_ID: {}})
+    monkeypatch.setattr(
+        "custom_components.unifi_insights.data_transforms.radio_band_map",
+        _forbid_reindex,
+    )
+
+    discovered: list[SensorEntity] = []
+    _discover_radio_sensors(
+        coordinator, SITE_ID, DEVICE_ID, AP_DEVICE, set(), entities=discovered
+    )
+    assert len(discovered) == len(RADIO_DETAILS_SENSOR_TYPES) * 2
+
+    channel_24 = _sensor(coordinator, "radio_channel", "2_4ghz")
+    power_5 = _sensor(coordinator, "radio_tx_power_mode", "5ghz")
+    assert channel_24.available is True
+    assert channel_24.native_value == 6
+    assert power_5.available is True
+    assert power_5.native_value == "high"

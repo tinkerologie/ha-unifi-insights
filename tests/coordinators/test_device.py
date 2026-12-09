@@ -85,6 +85,8 @@ from custom_components.unifi_insights.data_transforms import (
     SiteNetworkFacts,
     build_site_network_facts,
     device_facts,
+    network_outlet,
+    radio_band_map,
 )
 from custom_components.unifi_insights.entity import is_device_online
 from tests.conftest import (
@@ -5826,6 +5828,7 @@ class TestAccessPointRadioDetails:
         }
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": True,
         }
 
@@ -5969,6 +5972,7 @@ class TestAccessPointRadioDetails:
         result = await coordinator._async_update_data()
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": True,
         }
         assert result["port_details"]["default"][AP_ID] == {
@@ -6002,6 +6006,7 @@ class TestAccessPointRadioDetails:
 
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": [],
+            "radios_by_band": radio_band_map([]),
             "available": True,
         }
 
@@ -6057,6 +6062,7 @@ class TestAccessPointRadioDetails:
         await coordinator._async_update_data()
         assert coordinator._available is True
 
+        first_details = coordinator.data["radio_details"]["default"][AP_ID]
         get.side_effect = error
         clock.advance(SCAN_INTERVAL_DEVICE_DETAILS.total_seconds())
         result = await coordinator._async_update_data()
@@ -6064,8 +6070,14 @@ class TestAccessPointRadioDetails:
         assert coordinator._available is True
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": False,
         }
+        assert (
+            result["radio_details"]["default"][AP_ID]["radios_by_band"]
+            is first_details["radios_by_band"]
+        )
+        assert first_details["available"] is True
         assert result["stats"]["default"][AP_ID]["id"] == AP_ID
 
     async def test_details_failure_without_previous_publishes_nothing(
@@ -6117,6 +6129,7 @@ class TestAccessPointRadioDetails:
 
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE[:1],
+            "radios_by_band": radio_band_map(RADIO_SAMPLE[:1]),
             "available": True,
         }
 
@@ -7070,3 +7083,138 @@ async def test_led_brightness_comes_only_from_the_matching_classic_record(
     ]
     await owner.async_refresh()
     assert BRIGHTNESS not in owner.data["devices"][SITE_ID][AP_ID]
+
+
+async def test_outlet_overlays_preserve_network_facts_index_and_old_snapshot(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Immediate and pending-write overlays serve updated rows via outlet_positions."""
+    owners = build_seeded_owners(hass)
+    try:
+        await owners.config.async_refresh()
+        owner = owners.device
+        await owner.async_refresh()
+        # 1. Initial poll publishes network_facts with outlet_positions
+        initial_snapshot = owner.data
+        initial_facts = initial_snapshot[NETWORK_FACTS_KEY]
+        initial_row1 = network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1)
+        assert initial_row1 is not None
+        assert initial_row1["relay_state"] is True
+        assert initial_facts[SITE_ID].devices[PDU_ID].outlet_positions[1] == 0
+
+        # 2. Immediate _publish_outlet overlay reuses network_facts without rebuilding
+        def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> Any:
+            msg = "build_site_network_facts must not run during _publish_outlet"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(
+            "custom_components.unifi_insights.coordinators.device.build_site_network_facts",
+            _forbid_rebuild,
+        )
+        owner._publish_outlet(
+            SITE_ID,
+            PDU_ID,
+            1,
+            {"relay_state": False},
+            [{"index": 1, "relay_state": False}],
+        )
+        immediate_snapshot = owner.data
+        assert immediate_snapshot[NETWORK_FACTS_KEY] is initial_facts
+        immediate_row1 = network_outlet(immediate_snapshot, SITE_ID, PDU_ID, 1)
+        assert immediate_row1 is not None
+        assert immediate_row1["relay_state"] is False
+        # Old snapshot retains its original row by identity
+        assert network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1) is initial_row1
+        assert initial_row1["relay_state"] is True
+
+        # 3. Pending-write overlay during next poll (controller reports old True)
+        monkeypatch.undo()
+        owner._record_outlet_write(
+            (SITE_ID, PDU_ID, 1),
+            {"relay_state": False},
+            [{"index": 1, "relay_state": False}],
+        )
+        await owner.async_refresh()
+        polled_snapshot = owner.data
+        polled_row1 = network_outlet(polled_snapshot, SITE_ID, PDU_ID, 1)
+        assert polled_row1 is not None
+        assert polled_row1["relay_state"] is False
+        assert polled_snapshot[NETWORK_FACTS_KEY] is not initial_facts
+        assert (
+            polled_snapshot[NETWORK_FACTS_KEY][SITE_ID]
+            .devices[PDU_ID]
+            .outlet_positions[1]
+            == 0
+        )
+        # Prior snapshots remain untouched
+        assert network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1) is initial_row1
+        assert initial_row1["relay_state"] is True
+    finally:
+        await async_shutdown_owners(owners)
+
+
+async def test_outlet_bad_primary_index_and_overflow_agree_across_overlays(
+    hass: HomeAssistant,
+) -> None:
+    """Malformed and overflowing outlet rows skip consistently across overlays."""
+    owners = build_seeded_owners(hass)
+    try:
+        owners.network_client.devices.get_all.return_value = [
+            Device.model_validate(
+                {
+                    **SAMPLE_PDU_DEVICE,
+                    "outlet_table": [
+                        {
+                            "index": float("inf"),
+                            "name": "Overflow",
+                            "relay_state": False,
+                        },
+                        {
+                            "index": "bad",
+                            "outlet_idx": 1,
+                            "name": "Bad Primary",
+                            "relay_state": False,
+                        },
+                        {"index": 1, "name": "Real Outlet 1", "relay_state": False},
+                    ],
+                    "outlet_overrides": [{"index": 1, "relay_state": False}],
+                }
+            )
+        ]
+        owners.network_client.devices.get_legacy_site_devices.return_value = []
+        await owners.config.async_refresh()
+        owner = owners.device
+        await owner.async_refresh()
+
+        facts = owner.data[NETWORK_FACTS_KEY][SITE_ID].devices[PDU_ID]
+        assert dict(facts.outlet_positions) == {1: 2}
+        row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert row is not None
+        assert row["name"] == "Real Outlet 1"
+        assert row["relay_state"] is False
+
+        # Immediate _publish_outlet overlay updates the same row network_outlet reads
+        owner._publish_outlet(
+            SITE_ID,
+            PDU_ID,
+            1,
+            {"relay_state": True},
+            [{"index": 1, "relay_state": True}],
+        )
+        immediate_row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert immediate_row is not None
+        assert immediate_row["relay_state"] is True
+
+        # Pending-write reconciliation overlay also updates the same row
+        owner._record_outlet_write(
+            (SITE_ID, PDU_ID, 1),
+            {"relay_state": True},
+            [{"index": 1, "relay_state": True}],
+        )
+        await owner.async_refresh()
+        reconciled_row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert reconciled_row is not None
+        assert reconciled_row["relay_state"] is True
+    finally:
+        await async_shutdown_owners(owners)

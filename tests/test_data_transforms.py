@@ -60,6 +60,7 @@ from custom_components.unifi_insights.data_transforms import (
     latest_voucher_qr_payload,
     led_level_to_percent,
     network_led_brightness_to_ha,
+    network_outlet,
     network_radio_details,
     network_radio_stats,
     normalize_innerspace_snapshot,
@@ -74,6 +75,7 @@ from custom_components.unifi_insights.data_transforms import (
     radio_band_slug,
     radio_channel,
     radio_channel_width,
+    radio_details_band_map,
     radio_tx_power_mode,
     radio_tx_retries,
     radio_wlan_standard,
@@ -2158,3 +2160,133 @@ def test_network_radio_details_returns_the_record_or_none() -> None:
     assert network_radio_details(data, "site", "missing") is None
     assert network_radio_details({}, "site", "dev") is None
     assert network_radio_details({"radio_details": {"site": []}}, "site", "dev") is None
+
+
+def test_radio_details_band_map_uses_preindexed_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-indexed radios_by_band returns directly without calling radio_band_map."""
+    indexed = radio_band_map([RADIO_2_4, RADIO_5])
+    record = {
+        "radios": [RADIO_2_4, RADIO_5],
+        "radios_by_band": indexed,
+        "available": True,
+    }
+
+    assert radio_details_band_map(None) == {}
+
+    def _boom(_source: Any) -> Any:
+        msg = "radio_band_map should not be called when radios_by_band is present"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(
+        "custom_components.unifi_insights.data_transforms.radio_band_map",
+        _boom,
+    )
+    assert radio_details_band_map(record) is indexed
+
+
+def test_radio_details_band_map_fallback_for_synthetic_snapshot() -> None:
+    """Synthetic radio_details records without radios_by_band still resolve bands."""
+    record = {"radios": [RADIO_5], "available": True}
+    resolved = radio_details_band_map(record)
+    assert resolved["5ghz"]["channel"] == 44
+
+
+def test_network_device_facts_outlet_positions_aliases_zero_and_duplicates() -> None:
+    """outlet_positions is read-only, keeps first match, supports zero and aliases."""
+    device: dict[str, Any] = {
+        "id": "pdu1",
+        "outlet_table": [
+            "not-a-dict",
+            {"index": True, "name": "bool-ignored"},
+            {"index": float("inf"), "name": "overflow-ignored"},
+            {"index": "bad", "outlet_idx": 1, "name": "bad-primary-ignored"},
+            {"outlet_idx": 0, "name": "Zero Outlet"},
+            {"outletIdx": "1", "name": "First One"},
+            {"index": 1, "name": "Duplicate One"},
+            {"outlet_idx": "nope", "outletIdx": {}, "name": "Unindexed"},
+            {"index": 2, "name": "Second"},
+        ],
+    }
+    site_facts = build_site_network_facts({"pdu1": device}, {})
+    positions = site_facts.devices["pdu1"].outlet_positions
+
+    assert dict(positions) == {0: 4, 1: 5, 2: 8}
+    with pytest.raises(TypeError):
+        positions[3] = 0  # type: ignore[index]
+
+    no_table_facts = build_site_network_facts(
+        {"pdu2": {"id": "pdu2", "outlet_table": "bad"}}, {}
+    )
+    assert dict(no_table_facts.devices["pdu2"].outlet_positions) == {}
+
+
+def test_network_outlet_uses_facts_index_supports_overlay_and_fallback() -> None:
+    """network_outlet uses published positions, reflects overlays, and falls back."""
+    row0 = {"outlet_idx": 0, "relay_state": False, "name": "Zero"}
+    row1 = {"index": 1, "relay_state": True, "name": "First"}
+    row1_dup = {"index": 1, "relay_state": False, "name": "Dup"}
+    device = {"id": "pdu1", "outlet_table": [row0, row1, row1_dup]}
+    site_facts = build_site_network_facts({"pdu1": device}, {})
+    snapshot: dict[str, Any] = {
+        "devices": {"site1": {"pdu1": device}},
+        NETWORK_FACTS_KEY: {"site1": site_facts},
+    }
+
+    assert network_outlet(snapshot, "site1", "pdu1", 0) is row0
+    assert network_outlet(snapshot, "site1", "pdu1", 1) is row1
+    assert network_outlet(snapshot, "site1", "pdu1", 99) is None
+    assert network_outlet(snapshot, "site1", "missing", 1) is None
+    assert (
+        network_outlet(
+            {"devices": {"site1": {"pdu1": {"id": "pdu1", "outlet_table": "bad"}}}},
+            "site1",
+            "pdu1",
+            1,
+        )
+        is None
+    )
+
+    # Copy-on-write overlay replacing row 1 in place reuses existing network_facts
+    overlaid_row1 = {**row1, "relay_state": False}
+    overlaid_snapshot: dict[str, Any] = {
+        **snapshot,
+        "devices": {
+            "site1": {
+                "pdu1": {
+                    **device,
+                    "outlet_table": [row0, overlaid_row1, row1_dup],
+                }
+            }
+        },
+    }
+    assert network_outlet(overlaid_snapshot, "site1", "pdu1", 1) is overlaid_row1
+    assert network_outlet(snapshot, "site1", "pdu1", 1) is row1
+
+    # Stale/mismatched position against published facts returns None safely
+    shrunk_snapshot: dict[str, Any] = {
+        **snapshot,
+        "devices": {"site1": {"pdu1": {**device, "outlet_table": [row0]}}},
+    }
+    assert network_outlet(shrunk_snapshot, "site1", "pdu1", 1) is None
+    mismatched_snapshot: dict[str, Any] = {
+        **snapshot,
+        "devices": {
+            "site1": {
+                "pdu1": {**device, "outlet_table": [row0, {"index": 9}, row1_dup]}
+            }
+        },
+    }
+    assert network_outlet(mismatched_snapshot, "site1", "pdu1", 1) is None
+
+    # Fallback linear scan when snapshot has no network_facts or non-SiteNetworkFacts
+    raw_snapshot: dict[str, Any] = {"devices": {"site1": {"pdu1": device}}}
+    assert network_outlet(raw_snapshot, "site1", "pdu1", 0) is row0
+    assert network_outlet(raw_snapshot, "site1", "pdu1", 1) is row1
+    assert network_outlet(raw_snapshot, "site1", "pdu1", 99) is None
+    bad_facts_snapshot: dict[str, Any] = {
+        "devices": {"site1": {"pdu1": device}},
+        NETWORK_FACTS_KEY: {"site1": "not-facts"},
+    }
+    assert network_outlet(bad_facts_snapshot, "site1", "pdu1", 1) is row1
