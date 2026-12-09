@@ -215,12 +215,36 @@ async def test_other_response_errors_raise_the_command_key(error: Exception) -> 
             ),
             True,
         ),
+        (
+            UniFiResponseError(
+                "API returned non-JSON response (status 200)",
+                status_code=200,
+                response_body='{"meta":{"rc":"ok"},"data":[',
+            ),
+            False,
+        ),
+        (
+            UniFiResponseError(
+                "API returned non-JSON response (status 200)",
+                status_code=200,
+                response_body="\ufeff[1, 2",
+            ),
+            False,
+        ),
         (UniFiResponseError("Voucher response failed validation", 200), False),
         (UniFiNotFoundError("Voucher v1 not found", status_code=200), False),
         (UniFiNotFoundError("Not found", status_code=404), True),
         (UniFiResponseError("Server error", status_code=500), False),
     ],
-    ids=["200-non-json", "200-malformed", "200-no-record", "404", "500"],
+    ids=[
+        "200-non-json",
+        "200-truncated-object",
+        "200-truncated-bom-array",
+        "200-malformed",
+        "200-no-record",
+        "404",
+        "500",
+    ],
 )
 def test_unsupported_response_needs_a_body_on_2xx(
     error: Exception, *, expected: bool

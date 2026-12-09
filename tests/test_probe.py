@@ -76,6 +76,14 @@ _NON_JSON_PAGE = UniFiResponseError(
         (UniFiNotFoundError("Not found", status_code=404), "unsupported"),
         (UniFiResponseError("Bad request", status_code=400), "unsupported"),
         (UniFiResponseError("HTML page", status_code=200), "unsupported"),
+        (
+            UniFiResponseError(
+                "Truncated JSON",
+                status_code=200,
+                response_body='{"meta":{"rc":"ok"},"data":[',
+            ),
+            "error",
+        ),
         (UniFiResponseError("Redirect", status_code=302), "unsupported"),
         (ValueError("Unexpected"), "error"),
     ],
@@ -90,6 +98,7 @@ _NON_JSON_PAGE = UniFiResponseError(
         "404",
         "400",
         "200-non-json",
+        "200-truncated-json",
         "302",
         "unexpected",
     ],
@@ -174,20 +183,60 @@ async def test_probe_protect_statuses(
     client.cameras.get_all.assert_awaited_once_with(expected_unsupported=True)
 
 
+def _response_error_with_json_cause(body: str) -> UniFiResponseError:
+    """Create a 200 UniFiResponseError chained from json.JSONDecodeError."""
+    err = UniFiResponseError(
+        "API returned non-JSON response (status 200)",
+        status_code=200,
+        response_body=body,
+    )
+    err.__cause__ = json.JSONDecodeError("Expecting value", body, 0)
+    return err
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
         (_MALFORMED, True),
         (_NO_RECORD, False),
         (_NON_JSON_PAGE, False),
+        (
+            UniFiResponseError(
+                "Truncated object",
+                status_code=200,
+                response_body='  {"meta":{"rc":"ok"}',
+            ),
+            True,
+        ),
+        (
+            UniFiResponseError(
+                "Truncated BOM array",
+                status_code=200,
+                response_body='\ufeff [{"id": 1',
+            ),
+            True,
+        ),
+        (_response_error_with_json_cause("not-html-json-err"), True),
+        (_response_error_with_json_cause("<!doctype html><html>"), False),
         (UniFiResponseError("Bad request", status_code=400), False),
         (UniFiNotFoundError("Not found", status_code=404), False),
         (ValueError("Unexpected"), False),
     ],
-    ids=["malformed", "no-record", "non-json", "400", "404", "other"],
+    ids=[
+        "malformed",
+        "no-record",
+        "non-json",
+        "truncated-object",
+        "truncated-bom-array",
+        "json-cause-non-html",
+        "json-cause-html",
+        "400",
+        "404",
+        "other",
+    ],
 )
 def test_is_malformed_response(error: Exception, *, expected: bool) -> None:
-    """Only a 200 JSON answer whose record failed to parse is malformed."""
+    """A 2xx validation failure or malformed/truncated JSON body is malformed."""
     assert is_malformed_response(error) is expected
 
 
@@ -652,6 +701,23 @@ async def test_web_page_is_unsupported() -> None:
     assert result.status is ProbeStatus.UNSUPPORTED
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"code":"SUCCESS","data":[',
+        "\ufeff[1, 2",
+        '"unterminated',
+    ],
+    ids=["truncated-object", "truncated-bom-array", "truncated-scalar"],
+)
+async def test_access_truncated_json_is_error_not_unsupported(body: str) -> None:
+    """Access strips response_body but keeps JSONDecodeError for truncated JSON."""
+    result = await async_probe_access(_client(FakeResponse(200, body)))
+    assert result.status is ProbeStatus.ERROR
+    assert result.error is not None
+    assert describe_error(result.error).error_category == "malformed_response"
+
+
 async def test_server_error_is_unreachable() -> None:
     result = await async_probe_access(_client(FakeResponse(503, "{}")))
     assert result.status is ProbeStatus.UNREACHABLE
@@ -677,6 +743,12 @@ async def test_envelope_without_success_code_is_unsupported() -> None:
         (UniFiConnectionError("private"), "connection"),
         (UniFiNotFoundError("private", status_code=404), "not_found"),
         (UniFiResponseError("private", status_code=200), "malformed_response"),
+        (
+            UniFiResponseError(
+                "private", status_code=200, response_body='{"meta":{"rc":"ok"}'
+            ),
+            "malformed_response",
+        ),
         (_NON_JSON_PAGE, "non_json_response"),
         (UniFiResponseError("private", status_code=502), "http_error"),
         (RuntimeError("private"), "unexpected"),
