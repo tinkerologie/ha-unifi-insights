@@ -389,6 +389,11 @@ Vite builds six Lovelace cards from `frontend/src/`. The bundles go to
 `custom_components/unifi_insights/frontend/`. `frontend.py` serves them
 through `hass.http.async_register_static_paths`. A content digest in the
 URL identifies the current bundle.
+Only these entry URLs carry the digest, and the static path is cached for
+31 days, so an entry bundle imports only content-hashed `chunks/` files and
+never another entry bundle. The five card entries are thin wrappers in
+`frontend/src/entries/`; `topology-card.js` imports the card modules, which
+Vite puts in shared hashed chunks. `tests/test_frontend.py` checks this.
 
 `websocket_api.py` provides `unifi_insights/topology/{sources,get,subscribe,node_details}`
 and `unifi_insights/protect/{sources,get,subscribe}`. Snapshots use versioned

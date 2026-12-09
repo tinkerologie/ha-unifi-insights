@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -202,6 +203,42 @@ def test_manifest_loads_after_web_components() -> None:
 def test_bundle_is_shipped() -> None:
     """The Marketplace and HACS install the repository tree, so commit the bundle."""
     assert (FRONTEND_PATH / CARD_FILES[0]).is_file()
+
+
+_RELATIVE_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*["'](\.{1,2}/[^"']+)["']""")
+_HASHED_CHUNK = re.compile(r"\./chunks/[\w-]+-[\w-]{8}\.js")
+
+
+def _relative_imports(path: Path) -> list[str]:
+    return _RELATIVE_IMPORT.findall(path.read_text(encoding="utf-8"))
+
+
+def test_entry_bundles_import_only_hashed_chunks() -> None:
+    """Entry bundles must not import other entry bundles (issue #571).
+
+    Only the entry URLs carry the ``?v=`` cache-busting query, and the static
+    path is cached for 31 days. A plain ``./site-health-card.js`` import from
+    ``topology-card.js`` therefore loads a copy the browser kept from an older
+    release, whose chunk imports 404 after the upgrade.
+    """
+    for filename in (*CARD_FILES, frontend.PANEL_FILE):
+        imports = _relative_imports(FRONTEND_PATH / filename)
+        assert imports, filename
+        for specifier in imports:
+            assert _HASHED_CHUNK.fullmatch(specifier), (filename, specifier)
+            assert (FRONTEND_PATH / specifier).is_file(), (filename, specifier)
+
+
+def test_shared_chunks_import_existing_chunks() -> None:
+    """Every chunk import resolves to a chunk shipped with the same build."""
+    chunks = FRONTEND_PATH / "chunks"
+    for chunk in chunks.glob("*.js"):
+        for specifier in _relative_imports(chunk):
+            assert re.fullmatch(r"\./[\w-]+-[\w-]{8}\.js", specifier), (
+                chunk.name,
+                specifier,
+            )
+            assert (chunks / specifier).is_file(), (chunk.name, specifier)
 
 
 # --- Device groups panel (issue #519) ----------------------------------------
