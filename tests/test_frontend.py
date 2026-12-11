@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -202,6 +203,65 @@ def test_manifest_loads_after_web_components() -> None:
 def test_bundle_is_shipped() -> None:
     """The Marketplace and HACS install the repository tree, so commit the bundle."""
     assert (FRONTEND_PATH / CARD_FILES[0]).is_file()
+
+
+# Rolldown writes dynamic imports with backticks: import(`./chunks/x-hash.js`).
+_RELATIVE_IMPORT = re.compile(
+    r"""\b(?:from|import)\s*\(?\s*["'`](\.{1,2}/[^"'`]+)["'`]"""
+)
+_HASHED_CHUNK = re.compile(r"\./chunks/[\w-]+-[\w-]{8}\.js")
+
+
+def _relative_imports(path: Path) -> list[str]:
+    return _RELATIVE_IMPORT.findall(path.read_text(encoding="utf-8"))
+
+
+def test_relative_imports_finds_every_import_form(tmp_path) -> None:
+    """The import scan sees static, re-export and dynamic imports."""
+    bundle = tmp_path / "bundle.js"
+    bundle.write_text(
+        'import{a as b}from"./chunks/a-AAAAAAAA.js";'
+        "import'./chunks/b-BBBBBBBB.js';"
+        'export*from"./c.js";'
+        "const d=()=>import(`./d.js`);"
+        'const e="./not-an-import.js";'
+    )
+    assert _relative_imports(bundle) == [
+        "./chunks/a-AAAAAAAA.js",
+        "./chunks/b-BBBBBBBB.js",
+        "./c.js",
+        "./d.js",
+    ]
+
+
+def test_entry_bundles_import_only_hashed_chunks() -> None:
+    """Entry bundles must not import other entry bundles (issue #571).
+
+    Only the entry URLs carry the ``?v=`` cache-busting query, and the static
+    path is cached for 31 days. A plain ``./site-health-card.js`` import from
+    ``topology-card.js`` therefore loads a copy the browser kept from an older
+    release, whose chunk imports 404 after the upgrade.
+    """
+    for filename in (*CARD_FILES, frontend.PANEL_FILE):
+        imports = _relative_imports(FRONTEND_PATH / filename)
+        assert imports, filename
+        for specifier in imports:
+            assert _HASHED_CHUNK.fullmatch(specifier), (filename, specifier)
+            assert (FRONTEND_PATH / specifier).is_file(), (filename, specifier)
+
+
+def test_shared_chunks_import_existing_chunks() -> None:
+    """Every chunk import resolves to a chunk shipped with the same build."""
+    chunks = FRONTEND_PATH / "chunks"
+    shipped = sorted(chunks.glob("*.js"))
+    assert shipped
+    for chunk in shipped:
+        for specifier in _relative_imports(chunk):
+            assert re.fullmatch(r"\./[\w-]+-[\w-]{8}\.js", specifier), (
+                chunk.name,
+                specifier,
+            )
+            assert (chunks / specifier).is_file(), (chunk.name, specifier)
 
 
 # --- Device groups panel (issue #519) ----------------------------------------

@@ -13,13 +13,17 @@ export default defineConfig({
     sourcemap: false,
     reportCompressedSize: false,
     rollupOptions: {
+      // Only the entry URLs carry the `?v=` cache-busting query, so no entry
+      // may import another entry (#571). The card entries are thin wrappers
+      // around the card modules, which `src/index.ts` also imports; the card
+      // code therefore lands in content-hashed chunks.
       input: {
         "topology-card": "src/index.ts",
-        "site-health-card": "src/site-health-card.ts",
-        "internet-activity-card": "src/internet-activity-card.ts",
-        "performance-card": "src/performance-card.ts",
-        "protect-status-card": "src/protect-status-card.ts",
-        "timeline-card": "src/timeline-card.ts",
+        "site-health-card": "src/entries/site-health-card.ts",
+        "internet-activity-card": "src/entries/internet-activity-card.ts",
+        "performance-card": "src/entries/performance-card.ts",
+        "protect-status-card": "src/entries/protect-status-card.ts",
+        "timeline-card": "src/entries/timeline-card.ts",
         "device-groups-panel": "src/panel/device-groups-panel.ts",
       },
       output: {
