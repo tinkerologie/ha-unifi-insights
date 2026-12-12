@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-12
+
 ### Changed
 
+- Bump `unifi-official-api` from `3.5.0` to `3.6.0` for transient gateway retry (`502`/`503`/`504`) and hardened JSON parse diagnostics.
 - Pre-index Network device `outlet_table` positions in `NetworkDeviceFacts` (shared across `UnifiOutletSensor` and `UnifiOutletSwitch` via `network_outlet`) and pre-build `radios_by_band` once per details poll for access point radio discovery and `UnifiRadioSensor` reads. [#575](https://github.com/tinkerologie/ha-unifi-insights/issues/575)
 
 ### Fixed
