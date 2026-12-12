@@ -997,6 +997,33 @@ class TestProtectOnlyPollingBehavior:
         assert data["sites"] == {}
 
     @pytest.mark.asyncio
+    async def test_unconfirmed_network_malformed_json_does_not_disable_network(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """Truncated 200 JSON on /sites fails the poll without disabling Network."""
+        network_client = _create_site_listing_client()
+        network_client.sites.get_all.side_effect = UniFiResponseError(
+            "API returned non-JSON response (status 200)",
+            status_code=200,
+            response_body='{"data":[{"id":"site-1"',
+        )
+
+        coordinator = UnifiInsightsConfigCoordinator(
+            hass=hass,
+            network_client=network_client,
+            protect_client=MagicMock(),
+            entry=mock_config_entry,
+            network_available=True,
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator.network_available is True
+
+    @pytest.mark.asyncio
     async def test_empty_sites_response_confirms_network(
         self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
     ) -> None:
@@ -2246,6 +2273,48 @@ class TestUnifiConfigCoordinator:
         res3 = await coordinator._async_update_data()
         assert res3[data_key]["default"] == {"r1": rec}
         assert (data_key, "default") not in coordinator.failed_sections
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("data_key", "endpoint_attr", "list_method"),
+        RULE_SECTION_PARAMS,
+    )
+    async def test_rule_section_malformed_200_json_keeps_previous_data(
+        self,
+        coordinator: UnifiInsightsConfigCoordinator,
+        data_key: str,
+        endpoint_attr: str,
+        list_method: str,
+    ) -> None:
+        """Truncated 200 JSON on an optional section keeps cached records."""
+        site = _create_mock_model(
+            {"id": "default", "name": "Default", "internalReference": "default"}
+        )
+        coordinator.network_client.sites.get_all = AsyncMock(return_value=[site])
+        rec = {"_id": "r1", "name": "R1", "enabled": True}
+        endpoint = getattr(coordinator.network_client, endpoint_attr)
+        setattr(
+            endpoint, list_method, AsyncMock(return_value=[_create_mock_model(rec)])
+        )
+
+        res1 = await coordinator._async_update_data()
+        assert res1[data_key]["default"] == {"r1": rec}
+        assert (data_key, "default") not in coordinator.failed_sections
+
+        setattr(
+            endpoint,
+            list_method,
+            AsyncMock(
+                side_effect=UniFiResponseError(
+                    "API returned non-JSON response (status 200)",
+                    status_code=200,
+                    response_body='{"data":[{"_id":"r1"',
+                )
+            ),
+        )
+        res2 = await coordinator._async_update_data()
+        assert res2[data_key]["default"] == {"r1": rec}
+        assert (data_key, "default") in coordinator.failed_sections
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

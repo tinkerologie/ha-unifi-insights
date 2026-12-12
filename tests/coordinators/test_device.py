@@ -85,6 +85,8 @@ from custom_components.unifi_insights.data_transforms import (
     SiteNetworkFacts,
     build_site_network_facts,
     device_facts,
+    network_outlet,
+    radio_band_map,
 )
 from custom_components.unifi_insights.entity import is_device_online
 from tests.conftest import (
@@ -1971,7 +1973,7 @@ class TestOutletPayloadSafety:
         await _seed_complete_outlet_poll(owners)
         controller = self._wire(owners)
         devices = owners.network_client.devices
-        devices.get_all.side_effect = UniFiResponseError("offline", status_code=502)
+        devices.get_all.side_effect = UniFiResponseError("offline", status_code=500)
         devices.get_legacy_site_devices.side_effect = None
         devices.get_legacy_site_devices.return_value = [
             copy.deepcopy(COMPLETE_OUTLET_DEVICE)
@@ -2014,7 +2016,7 @@ class TestOutletPayloadSafety:
         no_arrays = copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
         no_arrays.pop("outlet_table")
         no_arrays.pop("outlet_overrides")
-        devices.get_all.side_effect = UniFiResponseError("offline", status_code=502)
+        devices.get_all.side_effect = UniFiResponseError("offline", status_code=500)
         devices.get_legacy_site_devices.side_effect = None
         devices.get_legacy_site_devices.return_value = [no_arrays]
         await owners.device.async_refresh()
@@ -2654,7 +2656,7 @@ class TestUnifiDeviceCoordinator:
         caplog.set_level(logging.DEBUG)
         endpoint = coordinator.network_client.devices
         require_mock(endpoint.get_all).side_effect = UniFiResponseError(
-            "offline", status_code=502
+            "offline", status_code=500
         )
         endpoint.get_legacy_site_devices = AsyncMock(
             return_value=[{"_id": "legacy1", "mac": "AA:BB:CC:DD:EE:FF"}]
@@ -2690,7 +2692,7 @@ class TestUnifiDeviceCoordinator:
         )
 
         require_mock(endpoint.get_all).side_effect = UniFiResponseError(
-            "offline", status_code=502
+            "offline", status_code=500
         )
         for _ in range(2):
             await coordinator._process_site("default", legacy_site_name="default")
@@ -2983,10 +2985,28 @@ class TestUnifiDeviceCoordinator:
             await coordinator._process_site("default")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [502, 503, 504])
+    async def test_process_site_gateway_5xx_does_not_fall_back(
+        self, coordinator: UnifiInsightsDeviceCoordinator, status_code: int
+    ) -> None:
+        """Transient 502/503/504 gateway errors propagate without legacy fallback."""
+        coordinator.network_client.devices.get_all = AsyncMock(
+            side_effect=UniFiResponseError("Gateway error", status_code=status_code)
+        )
+
+        with pytest.raises(UniFiResponseError) as exc_info:
+            await coordinator._process_site("default", legacy_site_name="default")
+
+        assert exc_info.value.status_code == status_code
+        require_mock(
+            coordinator.network_client.devices.get_legacy_site_devices
+        ).assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_process_site_4xx_does_not_fall_back(
         self, coordinator: UnifiInsightsDeviceCoordinator
     ):
-        """Only 5xx triggers the legacy fallback; a 4xx error propagates."""
+        """Only HTTP 500 triggers the legacy fallback; a 4xx error propagates."""
         coordinator.network_client.devices.get_all = AsyncMock(
             side_effect=UniFiResponseError("Forbidden", status_code=403)
         )
@@ -3790,9 +3810,9 @@ class TestUnifiDeviceCoordinator:
                 "_remove_stale_device",
                 wraps=owners.device._remove_stale_device,
             ) as mock_remove:
-                # Poll 2: fallback to legacy /stat/device
+                # Poll 2: fallback to legacy /stat/device (v1 HTTP 500)
                 owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                    "down", status_code=503
+                    "down", status_code=500
                 )
                 owners.network_client.devices.get_legacy_site_devices.return_value = [
                     copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -3930,7 +3950,7 @@ class TestUnifiDeviceCoordinator:
 
             # Poll 4: fallback to legacy /stat/device with both devices
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
@@ -4004,7 +4024,7 @@ class TestUnifiDeviceCoordinator:
 
             # Poll 4: fallback to legacy /stat/device returning PDU
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
@@ -4040,9 +4060,9 @@ class TestUnifiDeviceCoordinator:
             )
             assert entry_id in device_config_entry_ids(reg_dev)
 
-            # Poll 1: coordinator starts in fallback (v1 503), no aliases committed
+            # Poll 1: coordinator starts in fallback (v1 500), no aliases committed
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -4081,10 +4101,10 @@ class TestUnifiDeviceCoordinator:
             v1_id = SAMPLE_PDU_DEVICE["id"]
             legacy_id = SAMPLE_PDU_LEGACY_DEVICE["_id"]
 
-            # Poll 1: restart while in fallback (v1 down with 503)
+            # Poll 1: restart while in fallback (v1 down with 500)
             # No aliases committed yet, so the device is keyed by its legacy ID.
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
@@ -4115,7 +4135,7 @@ class TestUnifiDeviceCoordinator:
             # Because the v1 alias was recorded in poll 2, fallback must reuse
             # the v1 ID rather than churning back to the legacy ID.
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             await owners.device.async_refresh()
 
@@ -4216,6 +4236,52 @@ class TestUnifiDeviceCoordinator:
             await async_shutdown_owners(owners)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [502, 503, 504])
+    async def test_refresh_gateway_5xx_skips_legacy_preserves_inventory_and_recovers(
+        self, hass: HomeAssistant, status_code: int
+    ) -> None:
+        """502/503/504 skips legacy fallback, keeps inventory/aliases, and recovers."""
+        owners = build_seeded_owners(hass)
+        try:
+            mac = SAMPLE_PDU_DEVICE["mac"]
+            owners.network_client.devices.get_all.return_value = [
+                copy.deepcopy(SAMPLE_PDU_DEVICE)
+            ]
+            await owners.config.async_refresh()
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is True
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+
+            owners.network_client.devices.get_legacy_site_devices.reset_mock()
+            owners.network_client.devices.get_all.side_effect = UniFiResponseError(
+                "gateway error", status_code=status_code
+            )
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is False
+            owners.network_client.devices.get_legacy_site_devices.assert_not_awaited()
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+
+            # Next successful v1 poll recovers cleanly
+            owners.network_client.devices.get_all.side_effect = None
+            owners.network_client.devices.get_all.return_value = [
+                copy.deepcopy(SAMPLE_PDU_DEVICE)
+            ]
+            await owners.device.async_refresh()
+
+            assert owners.device.last_update_success is True
+            assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
+            assert owners.device._inventory_state.sources[SITE_ID] == "v1"
+            assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
+        finally:
+            await async_shutdown_owners(owners)
+
+    @pytest.mark.asyncio
     async def test_refresh_genuine_removal_on_persistent_fallback_site(
         self, hass: HomeAssistant
     ) -> None:
@@ -4231,7 +4297,7 @@ class TestUnifiDeviceCoordinator:
                 "name": "Switch",
             }
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
-                "down", status_code=503
+                "down", status_code=500
             )
             owners.network_client.devices.get_legacy_site_devices.return_value = [
                 copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
@@ -5762,6 +5828,7 @@ class TestAccessPointRadioDetails:
         }
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": True,
         }
 
@@ -5905,6 +5972,7 @@ class TestAccessPointRadioDetails:
         result = await coordinator._async_update_data()
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": True,
         }
         assert result["port_details"]["default"][AP_ID] == {
@@ -5938,6 +6006,7 @@ class TestAccessPointRadioDetails:
 
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": [],
+            "radios_by_band": radio_band_map([]),
             "available": True,
         }
 
@@ -5993,6 +6062,7 @@ class TestAccessPointRadioDetails:
         await coordinator._async_update_data()
         assert coordinator._available is True
 
+        first_details = coordinator.data["radio_details"]["default"][AP_ID]
         get.side_effect = error
         clock.advance(SCAN_INTERVAL_DEVICE_DETAILS.total_seconds())
         result = await coordinator._async_update_data()
@@ -6000,8 +6070,14 @@ class TestAccessPointRadioDetails:
         assert coordinator._available is True
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE,
+            "radios_by_band": radio_band_map(RADIO_SAMPLE),
             "available": False,
         }
+        assert (
+            result["radio_details"]["default"][AP_ID]["radios_by_band"]
+            is first_details["radios_by_band"]
+        )
+        assert first_details["available"] is True
         assert result["stats"]["default"][AP_ID]["id"] == AP_ID
 
     async def test_details_failure_without_previous_publishes_nothing(
@@ -6053,6 +6129,7 @@ class TestAccessPointRadioDetails:
 
         assert result["radio_details"]["default"][AP_ID] == {
             "radios": RADIO_SAMPLE[:1],
+            "radios_by_band": radio_band_map(RADIO_SAMPLE[:1]),
             "available": True,
         }
 
@@ -7006,3 +7083,138 @@ async def test_led_brightness_comes_only_from_the_matching_classic_record(
     ]
     await owner.async_refresh()
     assert BRIGHTNESS not in owner.data["devices"][SITE_ID][AP_ID]
+
+
+async def test_outlet_overlays_preserve_network_facts_index_and_old_snapshot(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Immediate and pending-write overlays serve updated rows via outlet_positions."""
+    owners = build_seeded_owners(hass)
+    try:
+        await owners.config.async_refresh()
+        owner = owners.device
+        await owner.async_refresh()
+        # 1. Initial poll publishes network_facts with outlet_positions
+        initial_snapshot = owner.data
+        initial_facts = initial_snapshot[NETWORK_FACTS_KEY]
+        initial_row1 = network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1)
+        assert initial_row1 is not None
+        assert initial_row1["relay_state"] is True
+        assert initial_facts[SITE_ID].devices[PDU_ID].outlet_positions[1] == 0
+
+        # 2. Immediate _publish_outlet overlay reuses network_facts without rebuilding
+        def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> Any:
+            msg = "build_site_network_facts must not run during _publish_outlet"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(
+            "custom_components.unifi_insights.coordinators.device.build_site_network_facts",
+            _forbid_rebuild,
+        )
+        owner._publish_outlet(
+            SITE_ID,
+            PDU_ID,
+            1,
+            {"relay_state": False},
+            [{"index": 1, "relay_state": False}],
+        )
+        immediate_snapshot = owner.data
+        assert immediate_snapshot[NETWORK_FACTS_KEY] is initial_facts
+        immediate_row1 = network_outlet(immediate_snapshot, SITE_ID, PDU_ID, 1)
+        assert immediate_row1 is not None
+        assert immediate_row1["relay_state"] is False
+        # Old snapshot retains its original row by identity
+        assert network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1) is initial_row1
+        assert initial_row1["relay_state"] is True
+
+        # 3. Pending-write overlay during next poll (controller reports old True)
+        monkeypatch.undo()
+        owner._record_outlet_write(
+            (SITE_ID, PDU_ID, 1),
+            {"relay_state": False},
+            [{"index": 1, "relay_state": False}],
+        )
+        await owner.async_refresh()
+        polled_snapshot = owner.data
+        polled_row1 = network_outlet(polled_snapshot, SITE_ID, PDU_ID, 1)
+        assert polled_row1 is not None
+        assert polled_row1["relay_state"] is False
+        assert polled_snapshot[NETWORK_FACTS_KEY] is not initial_facts
+        assert (
+            polled_snapshot[NETWORK_FACTS_KEY][SITE_ID]
+            .devices[PDU_ID]
+            .outlet_positions[1]
+            == 0
+        )
+        # Prior snapshots remain untouched
+        assert network_outlet(initial_snapshot, SITE_ID, PDU_ID, 1) is initial_row1
+        assert initial_row1["relay_state"] is True
+    finally:
+        await async_shutdown_owners(owners)
+
+
+async def test_outlet_bad_primary_index_and_overflow_agree_across_overlays(
+    hass: HomeAssistant,
+) -> None:
+    """Malformed and overflowing outlet rows skip consistently across overlays."""
+    owners = build_seeded_owners(hass)
+    try:
+        owners.network_client.devices.get_all.return_value = [
+            Device.model_validate(
+                {
+                    **SAMPLE_PDU_DEVICE,
+                    "outlet_table": [
+                        {
+                            "index": float("inf"),
+                            "name": "Overflow",
+                            "relay_state": False,
+                        },
+                        {
+                            "index": "bad",
+                            "outlet_idx": 1,
+                            "name": "Bad Primary",
+                            "relay_state": False,
+                        },
+                        {"index": 1, "name": "Real Outlet 1", "relay_state": False},
+                    ],
+                    "outlet_overrides": [{"index": 1, "relay_state": False}],
+                }
+            )
+        ]
+        owners.network_client.devices.get_legacy_site_devices.return_value = []
+        await owners.config.async_refresh()
+        owner = owners.device
+        await owner.async_refresh()
+
+        facts = owner.data[NETWORK_FACTS_KEY][SITE_ID].devices[PDU_ID]
+        assert dict(facts.outlet_positions) == {1: 2}
+        row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert row is not None
+        assert row["name"] == "Real Outlet 1"
+        assert row["relay_state"] is False
+
+        # Immediate _publish_outlet overlay updates the same row network_outlet reads
+        owner._publish_outlet(
+            SITE_ID,
+            PDU_ID,
+            1,
+            {"relay_state": True},
+            [{"index": 1, "relay_state": True}],
+        )
+        immediate_row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert immediate_row is not None
+        assert immediate_row["relay_state"] is True
+
+        # Pending-write reconciliation overlay also updates the same row
+        owner._record_outlet_write(
+            (SITE_ID, PDU_ID, 1),
+            {"relay_state": True},
+            [{"index": 1, "relay_state": True}],
+        )
+        await owner.async_refresh()
+        reconciled_row = network_outlet(owner.data, SITE_ID, PDU_ID, 1)
+        assert reconciled_row is not None
+        assert reconciled_row["relay_state"] is True
+    finally:
+        await async_shutdown_owners(owners)

@@ -62,6 +62,7 @@ from tests.fixtures.assertions import patch_attribute, require_mock, require_not
 from tests.fixtures.command_owners import autospec_command_owners, protect_owner
 from tests.fixtures.entities import EntityCollector
 from tests.fixtures.facade_data import (
+    facade_data,
     set_availability,
     with_camera,
     with_client,
@@ -4678,3 +4679,49 @@ def test_outlet_serviceable_availability(
     )
 
     assert switch.available is False
+
+
+def test_outlet_switch_reads_preindexed_facts_without_rebuilding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outlet switches read published outlet_positions and reflect COW overlays."""
+    pdu_device = {
+        "id": "pdu1",
+        "name": "PDU",
+        "state": "ONLINE",
+        "outlet_table": [
+            {"index": 0, "name": "Zero", "relay_state": False, "cycle_enabled": False},
+            {"index": 1, "name": "First", "relay_state": True, "cycle_enabled": False},
+            {"index": 1, "name": "Dup", "relay_state": False, "cycle_enabled": True},
+        ],
+    }
+    initial = facade_data(devices={"site1": {"pdu1": pdu_device}})
+    coordinator = MagicMock()
+    coordinator.data = initial
+
+    def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> Any:
+        msg = "build_site_network_facts must not run during outlet switch reads"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(
+        "custom_components.unifi_insights.data_transforms.build_site_network_facts",
+        _forbid_rebuild,
+    )
+
+    sw0 = UnifiOutletSwitch(
+        coordinator, OUTLET_RELAY_SWITCH, "site1", "pdu1", outlet_index=0
+    )
+    sw1 = UnifiOutletSwitch(
+        coordinator, OUTLET_RELAY_SWITCH, "site1", "pdu1", outlet_index=1
+    )
+    assert sw0.is_on is False
+    assert sw1.is_on is True
+
+    overlaid_table = list(pdu_device["outlet_table"])
+    overlaid_table[1] = {**overlaid_table[1], "relay_state": False}
+    coordinator.data = {
+        **initial,
+        "devices": {"site1": {"pdu1": {**pdu_device, "outlet_table": overlaid_table}}},
+    }
+    assert sw1.is_on is False
+    assert initial["devices"]["site1"]["pdu1"]["outlet_table"][1]["relay_state"] is True

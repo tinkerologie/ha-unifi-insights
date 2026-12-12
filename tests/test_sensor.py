@@ -5042,6 +5042,56 @@ class TestSensorAdditionalCoverageGaps:
         assert sensor.native_value is None
         assert sensor.extra_state_attributes is None
 
+    def test_outlet_sensor_reads_preindexed_facts_without_rebuilding(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Outlet sensor reads use published positions and reflect COW overlays."""
+        pdu_device = {
+            "id": "pdu1",
+            "name": "PDU",
+            "state": "ONLINE",
+            "outlet_table": [
+                {"index": 0, "name": "Zero", "relay_state": True, "power": 12.5},
+                {"index": 1, "name": "First", "relay_state": True, "power": 42.0},
+                {"index": 1, "name": "Duplicate", "relay_state": False, "power": 99.0},
+            ],
+        }
+        initial = facade_data(devices={"site1": {"pdu1": pdu_device}})
+        coordinator = MagicMock()
+        coordinator.data = initial
+
+        def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> Any:
+            msg = "build_site_network_facts must not run during outlet property reads"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(
+            "custom_components.unifi_insights.data_transforms.build_site_network_facts",
+            _forbid_rebuild,
+        )
+
+        desc = next(d for d in OUTLET_SENSOR_TYPES if d.key == "power")
+        sensor0 = UnifiOutletSensor(coordinator, desc, "site1", "pdu1", outlet_index=0)
+        sensor1 = UnifiOutletSensor(coordinator, desc, "site1", "pdu1", outlet_index=1)
+        assert sensor0.native_value == 12.5
+        assert sensor1.native_value == 42.0
+
+        # Simulate copy-on-write outlet overlay preserving network_facts identity
+        overlaid_table = list(pdu_device["outlet_table"])
+        overlaid_table[1] = {**overlaid_table[1], "relay_state": False, "power": 0.0}
+        coordinator.data = {
+            **initial,
+            "devices": {
+                "site1": {"pdu1": {**pdu_device, "outlet_table": overlaid_table}}
+            },
+        }
+        assert sensor1.native_value == 0.0
+        assert sensor1.extra_state_attributes == {
+            "index": 1,
+            "name": "First",
+            "relay_state": False,
+        }
+        assert initial["devices"]["site1"]["pdu1"]["outlet_table"][1]["power"] == 42.0
+
     def test_site_client_sensor_clients_not_dict(self) -> None:
         """Test UnifiSiteClientSensor native_value with invalid clients."""
         coordinator = MagicMock()
