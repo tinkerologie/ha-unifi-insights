@@ -338,8 +338,8 @@ class TestUnifiInsightsInnerSpaceCoordinator:
             await coord._async_update_data()
 
         assert any(
-            "Response is not JSON for GET /proxy/innerspace/integration/v1/project"
-            in r.getMessage()
+            "Response is not JSON for GET project" in r.getMessage()
+            and "reason=non_json" in r.getMessage()
             for r in caplog.records
         )
         assert coord.available is False

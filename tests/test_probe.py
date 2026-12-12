@@ -506,8 +506,10 @@ async def test_probe_absent_application_html_logs_no_warning(
     debug_messages = [
         r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
     ]
+    route_label = path.rsplit("/", 1)[-1]
     assert any(
-        f"Expected unsupported-endpoint non-JSON response for GET {path}" in m
+        f"Expected unsupported-endpoint non-JSON response for GET {route_label}" in m
+        and "reason=non_json" in m
         for m in debug_messages
     )
     assert any(probe_log in m and "200" in m for m in debug_messages)
@@ -719,7 +721,9 @@ async def test_access_truncated_json_is_error_not_unsupported(body: str) -> None
 
 
 async def test_server_error_is_unreachable() -> None:
-    result = await async_probe_access(_client(FakeResponse(503, "{}")))
+    result = await async_probe_access(
+        _client(FakeResponse(503, "{}"), FakeResponse(503, "{}"))
+    )
     assert result.status is ProbeStatus.UNREACHABLE
 
 
