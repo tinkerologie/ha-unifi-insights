@@ -96,6 +96,8 @@ from .data_transforms import (
     always_true,
     count_active_vouchers,
     device_facts,
+    drive_disks_at_risk,
+    drive_disks_at_risk_attributes,
     drive_fan_profile_attributes,
     drive_mapping,
     drive_memory_usage,
@@ -4248,9 +4250,8 @@ DRIVE_HUB_SENSORS: tuple[UnifiDriveSensorEntityDescription, ...] = (
         key="drive_disks_at_risk",
         translation_key="drive_disks_at_risk",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: (
-            counts[3] if (counts := drive_storage_counts(data)) is not None else None
-        ),
+        value_fn=drive_disks_at_risk,
+        attributes_fn=drive_disks_at_risk_attributes,
     ),
     UnifiDriveSensorEntityDescription(
         key="drive_cpu_usage",

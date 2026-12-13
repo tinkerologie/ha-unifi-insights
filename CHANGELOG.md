@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Report UniFi Drive **Disks at risk** as `unknown` instead of `0` when physical disks exist without `status` or `smart_status` telemetry, expose `unknown_health_disks` on both **Disks at risk** and **Storage problem**, and return `unknown` for **Storage problem** when neither pools nor disks report health telemetry. [#581](https://github.com/tinkerologie/ha-unifi-insights/issues/581)
+
 ## [2026.12.2] - 2026-12-12
 
 ### Changed

@@ -46,6 +46,8 @@ from custom_components.unifi_insights.const import (
     SCAN_INTERVAL_DRIVE,
 )
 from custom_components.unifi_insights.data_transforms import (
+    drive_disks_at_risk,
+    drive_disks_at_risk_attributes,
     drive_hub_online,
     drive_storage_problem,
     drive_storage_problem_attributes,
@@ -364,3 +366,102 @@ def test_drive_hub_transforms_without_reported_state() -> None:
     assert drive_hub_online({"system_info": {"device_state": "OFFLINE"}}) is False
     assert drive_storage_problem({"storage": None}) is None
     assert drive_storage_problem_attributes({"storage": None}) is None
+
+
+def test_drive_storage_health_unknown_and_mixed_disk_coverage() -> None:
+    """Missing disk health is distinct from a zero count; known faults still alert."""
+    unknown_disks = [{"status": None, "smart_status": None} for _ in range(4)]
+
+    # 1. Operational pool + 4 disks lacking health telemetry -> disks at risk unknown,
+    #    storage problem False, unknown_health_disks == 4 on both.
+    op_pool_unknown_disks = {
+        "storage": {
+            "pools": [{"status": "fullyOperational"}],
+            "disks": unknown_disks,
+        }
+    }
+    assert drive_disks_at_risk(op_pool_unknown_disks) is None
+    assert drive_disks_at_risk_attributes(op_pool_unknown_disks) == {
+        "unknown_health_disks": 4
+    }
+    assert drive_storage_problem(op_pool_unknown_disks) is False
+    assert drive_storage_problem_attributes(op_pool_unknown_disks) == {
+        "pool_count": 1,
+        "disk_count": 4,
+        "degraded_pools": 0,
+        "unhealthy_disks": 0,
+        "unknown_health_disks": 4,
+    }
+
+    # 2. Mixed: 1 failing disk + 3 unknown -> disks at risk == 1, problem True.
+    mixed_failing = {
+        "storage": {
+            "pools": [{"status": "fullyOperational"}],
+            "disks": [
+                {"status": None, "smart_status": "failing"},
+                *unknown_disks[:3],
+            ],
+        }
+    }
+    assert drive_disks_at_risk(mixed_failing) == 1
+    assert drive_disks_at_risk_attributes(mixed_failing) == {"unknown_health_disks": 3}
+    assert drive_storage_problem(mixed_failing) is True
+
+    # 3. Mixed: 1 healthy disk + 3 unknown -> disks at risk == 0, problem False.
+    mixed_healthy = {
+        "storage": {
+            "pools": [{"status": "fullyOperational"}],
+            "disks": [
+                {"status": "normal", "smart_status": None},
+                *unknown_disks[:3],
+            ],
+        }
+    }
+    assert drive_disks_at_risk(mixed_healthy) == 0
+    assert drive_disks_at_risk_attributes(mixed_healthy) == {"unknown_health_disks": 3}
+    assert drive_storage_problem(mixed_healthy) is False
+
+    # 4. Degraded pool + 4 unknown disks -> storage problem True, disks at risk unknown.
+    degraded_pool_unknown_disks = {
+        "storage": {
+            "pools": [{"status": "degraded"}],
+            "disks": unknown_disks,
+        }
+    }
+    assert drive_storage_problem(degraded_pool_unknown_disks) is True
+    assert drive_disks_at_risk(degraded_pool_unknown_disks) is None
+
+    # 5. No pools (or pool without status) + 4 unknown disks -> both unknown.
+    no_health_signal = {
+        "storage": {
+            "pools": [{"status": None}],
+            "disks": unknown_disks,
+        }
+    }
+    assert drive_storage_problem(no_health_signal) is None
+    assert drive_disks_at_risk(no_health_signal) is None
+
+    # 6. Zero disks + operational pool -> disks at risk == 0, unknown_health_disks == 0.
+    zero_disks = {
+        "storage": {
+            "pools": [{"status": "fullyOperational"}],
+            "disks": [],
+        }
+    }
+    assert drive_disks_at_risk(zero_disks) == 0
+    assert drive_disks_at_risk_attributes(zero_disks) == {"unknown_health_disks": 0}
+    assert drive_storage_problem(zero_disks) is False
+
+    # 7. Missing storage -> both None.
+    assert drive_disks_at_risk({"storage": None}) is None
+    assert drive_disks_at_risk_attributes({"storage": None}) is None
+
+    # 8. Non-mapping entries in pools/disks are safely ignored.
+    malformed = {
+        "storage": {
+            "pools": ["bad-pool", {"status": "fullyOperational"}],
+            "disks": ["bad-disk", {"status": "normal"}],
+        }
+    }
+    assert drive_disks_at_risk(malformed) == 0
+    assert drive_storage_problem(malformed) is False
