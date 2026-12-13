@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add a read-only **Active WAN** sensor on gateway devices resolved from merged Classic API gateway WAN and uplink telemetry (`explicit` → `uplink_ip` → `uplink_interface` including `uplink_ifname` for PPPoE/tunnel links), with `display_name` and `match_source` attributes, `unknown` state on missing or ambiguous uplink data, and bounded reuse across transient Classic API fetch failures. [#582](https://github.com/tinkerologie/ha-unifi-insights/issues/582)
+
 ### Fixed
 
 - Report UniFi Drive **Disks at risk** as `unknown` instead of `0` when physical disks exist without `status` or `smart_status` telemetry, expose `unknown_health_disks` on both **Disks at risk** and **Storage problem**, and return `unknown` for **Storage problem** when neither pools nor disks report health telemetry. [#581](https://github.com/tinkerologie/ha-unifi-insights/issues/581)

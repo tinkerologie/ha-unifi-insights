@@ -40,6 +40,8 @@ from custom_components.unifi_insights.data_transforms import (
     SiteNetworkFacts,
     VoucherSettings,
     _field,
+    active_wan_attributes,
+    active_wan_value,
     as_bits_per_second,
     build_site_network_facts,
     bytes_to_bits_per_second,
@@ -64,6 +66,7 @@ from custom_components.unifi_insights.data_transforms import (
     network_radio_details,
     network_radio_stats,
     normalize_innerspace_snapshot,
+    normalize_legacy_active_wan,
     normalize_legacy_storage,
     normalize_legacy_wans,
     normalize_mac,
@@ -220,6 +223,192 @@ def test_normalize_legacy_wans_without_wan_data():
         )
         == []
     )
+
+
+def test_normalize_legacy_active_wan_pppoe_failover_and_dynamic_ip() -> None:
+    """Active WAN tracks failover between PPPoE WAN1 and 5G WAN3 when both are up."""
+    base = {
+        "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0", "ip": "192.0.2.18"},
+        "wan3": {"ifname": "gre2", "uplink_ifname": "gre2", "ip": "10.10.10.10"},
+        "last_wan_status": {"WAN": "online", "WAN3": "online"},
+    }
+
+    # Fiber primary active via uplink IP
+    assert normalize_legacy_active_wan(
+        {**base, "uplink": {"name": "ppp0", "ip": "192.0.2.18"}}
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "uplink_ip"}
+
+    # Failover to 5G WAN3 while WAN1 stays online
+    assert normalize_legacy_active_wan(
+        {**base, "uplink": {"name": "gre2", "ip": "10.10.10.10"}}
+    ) == {"id": "WAN3", "display_name": "WAN3", "match_source": "uplink_ip"}
+
+    # Failback to fiber with a new dynamic IP
+    updated = {
+        **base,
+        "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0", "ip": "198.51.100.42"},
+        "uplink": {"name": "ppp0", "ip": "198.51.100.42"},
+    }
+    assert normalize_legacy_active_wan(updated) == {
+        "id": "WAN1",
+        "display_name": "WAN",
+        "match_source": "uplink_ip",
+    }
+
+
+def test_normalize_legacy_active_wan_interface_explicit_and_ambiguous() -> None:
+    """Explicit match wins; interface checks uplink_ifname first; ties yield None."""
+    # Explicit active_wan takes precedence even without matching uplink IP
+    assert normalize_legacy_active_wan(
+        {
+            "active_wan": "WAN3",
+            "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0", "ip": "192.0.2.18"},
+            "wan3": {"ifname": "gre2", "uplink_ifname": "gre2", "ip": "10.10.10.10"},
+            "last_wan_status": {"WAN": "online", "WAN3": "online"},
+        }
+    ) == {"id": "WAN3", "display_name": "WAN3", "match_source": "explicit"}
+
+    # Explicit interface name match on gateway and uplink.wan_name match
+    assert normalize_legacy_active_wan(
+        {
+            "active_wan_interface": "ppp0",
+            "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0"},
+            "wan3": {"ifname": "gre2", "uplink_ifname": "gre2"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN1", "match_source": "explicit"}
+    assert normalize_legacy_active_wan(
+        {
+            "uplink": {"wan_name": "WAN"},
+            "wan1": {"ifname": "eth12"},
+            "last_wan_status": {"WAN": "online"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "explicit"}
+
+    # Explicit unmatched value falls through to uplink matching
+    assert normalize_legacy_active_wan(
+        {
+            "active_wan": "unknown_iface",
+            "uplink": {"name": "eth8"},
+            "wan1": {"ifname": "eth8"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN1", "match_source": "uplink_interface"}
+
+    # PPPoE uplink_ifname match when uplink IP is missing or unspecified
+    assert normalize_legacy_active_wan(
+        {
+            "uplink": {"name": "ppp0", "ip": "0.0.0.0"},  # noqa: S104
+            "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0"},
+            "wan3": {"ifname": "gre2", "uplink_ifname": "gre2"},
+            "last_wan_status": {"WAN": "online", "WAN3": "online"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "uplink_interface"}
+
+    # Plain ifname match when uplink_ifname is absent
+    assert normalize_legacy_active_wan(
+        {
+            "uplink": {"ifname": "eth8"},
+            "wan1": {"ifname": "eth8"},
+            "wan2": {"ifname": "eth9"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN1", "match_source": "uplink_interface"}
+
+    # Missing uplink -> None (does not fall back to up/alive/order)
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "wan1": {"ifname": "eth12", "up": True},
+                "last_wan_status": {"WAN": "online"},
+                "last_wan_interfaces": {"WAN": {"ip": "192.0.2.18", "alive": True}},
+            }
+        )
+        is None
+    )
+
+    # Ambiguous IP tie across WANs -> None (does not guess)
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "uplink": {"name": "ppp0", "ip": "100.64.0.1"},
+                "wan1": {
+                    "ifname": "eth12",
+                    "uplink_ifname": "ppp0",
+                    "ip": "100.64.0.1",
+                },
+                "wan3": {"ifname": "gre2", "uplink_ifname": "gre2", "ip": "100.64.0.1"},
+            }
+        )
+        is None
+    )
+
+    # Ambiguous interface tie across WANs -> None
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "uplink": {"name": "eth8"},
+                "wan1": {"ifname": "eth8", "uplink_ifname": "eth8"},
+                "wan2": {"ifname": "eth8", "uplink_ifname": "eth8"},
+            }
+        )
+        is None
+    )
+
+    # Explicit tie across multiple WANs yields None (never falls through to uplink IP)
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "active_wan_interface": "eth8",
+                "uplink": {"name": "ppp0", "ip": "192.0.2.18"},
+                "wan1": {"ifname": "eth8", "ip": "192.0.2.18"},
+                "wan2": {"ifname": "eth8", "ip": "198.51.100.1"},
+            }
+        )
+        is None
+    )
+
+    # Uplink with no IP and no interface, or non-matching interface -> None
+    assert (
+        normalize_legacy_active_wan({"uplink": {}, "wan1": {"ifname": "eth8"}}) is None
+    )
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "uplink": {"name": "eth99", "ip": "192.0.2.99"},
+                "wan1": {"ifname": "eth8", "ip": "192.0.2.1"},
+                "wan0": {"ifname": "eth99"},
+                "last_wan_status": {
+                    "": "online",
+                    3: "online",
+                    "custom": "online",
+                    "WAN": "online",
+                },
+                "last_wan_interfaces": {"WAN": "not-a-dict"},
+            }
+        )
+        is None
+    )
+
+    # No WAN candidates -> None
+    assert (
+        normalize_legacy_active_wan({"uplink": {"name": "eth8", "ip": "1.2.3.4"}})
+        is None
+    )
+
+    # Value and attribute helpers handle present and absent active_wan safely
+    record = {
+        "active_wan": {
+            "id": "WAN3",
+            "display_name": "WAN3",
+            "match_source": "uplink_ip",
+        }
+    }
+    assert active_wan_value(record) == "WAN3"
+    assert active_wan_attributes(record) == {
+        "display_name": "WAN3",
+        "match_source": "uplink_ip",
+    }
+    assert active_wan_value({}) is None
+    assert active_wan_attributes({}) is None
+    assert active_wan_attributes({"active_wan": {"id": "WAN1"}}) is None
 
 
 def test_normalize_innerspace_snapshot_excludes_shapes_and_urls_and_correlates_macs():

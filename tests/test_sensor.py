@@ -57,6 +57,7 @@ from custom_components.unifi_insights.sensor import (
     SITE_CLIENT_SENSOR_TYPES,
     SITE_INTERNET_ACTIVITY_SENSOR_TYPES,
     STORAGE_SENSOR_TYPES,
+    WAN_SENSOR_TYPES,
     UnifiInsightsSensor,
     UnifiOutletSensor,
     UnifiPortSensor,
@@ -6033,3 +6034,69 @@ def test_port_speed_statistics_metadata(
     assert sensor.state_class == SensorStateClass.MEASUREMENT
     assert sensor.device_class == SensorDeviceClass.DATA_RATE
     assert sensor.native_unit_of_measurement == UnitOfDataRate.MEGABITS_PER_SECOND
+
+
+def test_active_wan_sensor_state_and_attributes(
+    hass: HomeAssistant, mock_coordinator: MagicMock
+) -> None:
+    """Gateway Active WAN sensor exposes ID, display name, and match source."""
+    mock_coordinator.hass = hass
+    mock_coordinator.data = with_sections(
+        mock_coordinator.data,
+        devices={
+            "site1": {
+                "device1": {
+                    "id": "device1",
+                    "name": "Gateway",
+                    "active_wan": {
+                        "id": "WAN1",
+                        "display_name": "WAN",
+                        "match_source": "uplink_ip",
+                    },
+                }
+            }
+        },
+    )
+    active_wan_desc = next(
+        desc for desc in WAN_SENSOR_TYPES if desc.key == "active_wan"
+    )
+    wan_ip_desc = next(desc for desc in WAN_SENSOR_TYPES if desc.key == "wan_ip")
+
+    sensor = UnifiInsightsSensor(mock_coordinator, active_wan_desc, "site1", "device1")
+    wan_ip_sensor = UnifiInsightsSensor(
+        mock_coordinator, wan_ip_desc, "site1", "device1"
+    )
+    assert sensor.native_value == "WAN1"
+    assert sensor.extra_state_attributes == {
+        "display_name": "WAN",
+        "match_source": "uplink_ip",
+    }
+    assert wan_ip_sensor.extra_state_attributes is None
+
+    # Failover update to WAN3
+    mock_coordinator.data = with_sections(
+        mock_coordinator.data,
+        devices={
+            "site1": {
+                "device1": {
+                    "id": "device1",
+                    "name": "Gateway",
+                    "active_wan": {
+                        "id": "WAN3",
+                        "display_name": "WAN3",
+                        "match_source": "uplink_interface",
+                    },
+                }
+            }
+        },
+    )
+    assert sensor.native_value == "WAN3"
+    assert sensor.extra_state_attributes == {
+        "display_name": "WAN3",
+        "match_source": "uplink_interface",
+    }
+
+    # Missing device record returns None for both value and attributes
+    mock_coordinator.data = with_sections(mock_coordinator.data, devices={"site1": {}})
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes is None

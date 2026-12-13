@@ -280,6 +280,7 @@ Use the UniFi app to install firmware.
 | _Outlet name_ Power, Voltage, Current, Power Factor          | Sensor         | Per PDU outlet                                                                         |
 | WAN Status                                                   | Binary sensor  | Gateway online state (for the link state, use the WAN connection)                      |
 | _WAN name_ Connection                                        | Binary sensor  | Internet connection state of each WAN (DHCP, static or PPPoE)                          |
+| Active WAN                                                   | Sensor         | Active WAN on the gateway (`WAN1`, `WAN3`), with `display_name` and `match_source` attributes. Shows `unknown` when uplink data is missing or when load balancing mixes uplink fields. |
 | _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                       |
 | WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                           |
 | LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.       |

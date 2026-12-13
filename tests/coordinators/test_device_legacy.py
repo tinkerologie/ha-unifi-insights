@@ -15,6 +15,7 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     map_legacy_site_names,
 )
 from custom_components.unifi_insights.coordinators.device import (
+    MAX_STATS_REUSE_POLLS,
     UnifiInsightsDeviceCoordinator,
 )
 
@@ -663,3 +664,40 @@ def test_merge_legacy_led_brightness_without_a_classic_record() -> None:
     }
     UnifiInsightsDeviceCoordinator._merge_legacy_led_data(device, None)
     assert device == {"id": "v1-device"}
+
+
+def test_merge_and_reuse_legacy_active_wan_bounded_by_failure_limit(
+    mock_device_coordinator: UnifiInsightsDeviceCoordinator,
+) -> None:
+    """Active WAN merges from Classic API and expires after MAX_STATS_REUSE_POLLS."""
+    mac = "aa:bb:cc:dd:ee:01"
+    legacy_by_mac = {
+        mac: {
+            "mac": mac,
+            "uplink": {"name": "ppp0", "ip": "192.0.2.18"},
+            "wan1": {"ifname": "eth12", "uplink_ifname": "ppp0", "ip": "192.0.2.18"},
+            "wan3": {"ifname": "gre2", "uplink_ifname": "gre2", "ip": "10.10.10.10"},
+            "last_wan_status": {"WAN": "online", "WAN3": "online"},
+        }
+    }
+    device: dict[str, Any] = {"id": "gw-1", "macAddress": mac}
+    UnifiInsightsDeviceCoordinator._merge_legacy_wan_data(device, legacy_by_mac)
+    assert device["active_wan"] == {
+        "id": "WAN1",
+        "display_name": "WAN",
+        "match_source": "uplink_ip",
+    }
+
+    coordinator = mock_device_coordinator
+    coordinator.data = {"devices": {"site-1": {"gw-1": device}}, "stats": {}}
+
+    # Bounded reuse keeps active_wan across transient legacy fetch failures.
+    for _ in range(MAX_STATS_REUSE_POLLS):
+        fresh: list[dict[str, Any]] = [{"id": "gw-1", "macAddress": mac}]
+        coordinator._reuse_previous_wans("site-1", fresh)
+        assert fresh[0]["active_wan"]["id"] == "WAN1"
+
+    # Once consecutive failures exceed the reuse bound, active_wan drops to unknown.
+    expired: list[dict[str, Any]] = [{"id": "gw-1", "macAddress": mac}]
+    coordinator._reuse_previous_wans("site-1", expired)
+    assert "active_wan" not in expired[0]
