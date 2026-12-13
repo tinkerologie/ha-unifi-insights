@@ -254,6 +254,7 @@ async def test_drive_hub_sensors_enabled_and_diagnostic_tiers(
     risk = _sensor_state(hass, hub_id, "drive_disks_at_risk")
     assert risk.state == "0"
     assert risk.attributes["state_class"] == SensorStateClass.MEASUREMENT
+    assert risk.attributes["unknown_health_disks"] == 0
 
     cpu = _sensor_state(hass, hub_id, "drive_cpu_usage")
     assert float(cpu.state) == pytest.approx(22.4)
@@ -565,6 +566,51 @@ async def test_drive_hub_nic_speed_formats_and_sparse_edge_cases(
     assert by_key["drive_storage_total"].native_value == 2000
     assert by_key["drive_storage_usage"].native_value == pytest.approx(62.5)
     assert by_key["drive_fan_profile"].extra_state_attributes is None
+
+
+async def test_drive_disks_at_risk_unknown_when_all_disks_lack_health(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+) -> None:
+    """Disks without status/smart_status render Disks at risk as unknown (#581)."""
+    _setup_drive_only_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-1", status="fullyOperational")],
+            disks=[
+                DrivePhysicalDisk(type="HDD", temperature=44),
+                DrivePhysicalDisk(type="HDD", temperature=45),
+                DrivePhysicalDisk(type="HDD", temperature=45),
+                DrivePhysicalDisk(type="HDD", temperature=45),
+            ],
+        ),
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    hub_id = coordinator.hub_identifier
+
+    risk = _sensor_state(hass, hub_id, "drive_disks_at_risk")
+    assert risk.state == STATE_UNKNOWN
+    assert risk.attributes["unknown_health_disks"] == 4
+
+    ent_reg = er.async_get(hass)
+    problem_eid = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{hub_id}_drive_storage_problem"
+    )
+    assert problem_eid is not None
+    problem = hass.states.get(problem_eid)
+    assert problem is not None
+    assert problem.state == "off"
+    assert problem.attributes["unknown_health_disks"] == 4
+    assert problem.attributes["disk_count"] == 4
 
 
 def test_drive_hub_sensor_translations_and_icons_defined() -> None:

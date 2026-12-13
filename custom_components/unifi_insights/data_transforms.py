@@ -1455,6 +1455,7 @@ __all__ = [
     "UPTIME_STAT_KEYS",
     "AvailabilityOwner",
     "ClientConnectionType",
+    "DriveStorageHealth",
     "NetworkDeviceFacts",
     "NetworkDeviceKind",
     "NetworkPortFacts",
@@ -1476,6 +1477,8 @@ __all__ = [
     "device_serviceable",
     "drive_disk_problem",
     "drive_disk_problem_attributes",
+    "drive_disks_at_risk",
+    "drive_disks_at_risk_attributes",
     "drive_fan_profile_attributes",
     "drive_hub_online",
     "drive_mapping",
@@ -1492,6 +1495,7 @@ __all__ = [
     "drive_status_is_problem",
     "drive_storage_capacity",
     "drive_storage_counts",
+    "drive_storage_health",
     "drive_storage_problem",
     "drive_storage_problem_attributes",
     "first_not_none",
@@ -2293,10 +2297,21 @@ def drive_status_is_problem(status: object) -> bool:
     return isinstance(status, str) and status.strip().lower() in DRIVE_PROBLEM_STATUSES
 
 
-def drive_storage_counts(
-    data: Mapping[str, Any],
-) -> tuple[int, int, int, int] | None:
-    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
+@dataclass(frozen=True, slots=True)
+class DriveStorageHealth:
+    """Aggregated pool and physical-disk health counts for UniFi Drive."""
+
+    pool_count: int
+    disk_count: int
+    degraded_pools: int
+    unhealthy_disks: int
+    unknown_health_disks: int
+    evaluated_pools: int
+    evaluated_disks: int
+
+
+def drive_storage_health(data: Mapping[str, Any]) -> DriveStorageHealth | None:
+    """Return aggregated pool and disk health counts, or None when storage is absent."""
     storage = data.get("storage")
     if not isinstance(storage, Mapping):
         return None
@@ -2304,21 +2319,75 @@ def drive_storage_counts(
     raw_disks = storage.get("disks")
     pools = raw_pools if isinstance(raw_pools, list) else []
     disks = raw_disks if isinstance(raw_disks, list) else []
-    degraded_pools = sum(
-        1
-        for pool in pools
-        if isinstance(pool, Mapping) and drive_status_is_problem(pool.get("status"))
+    degraded_pools = 0
+    evaluated_pools = 0
+    for pool in pools:
+        if not isinstance(pool, Mapping):
+            continue
+        verdict = drive_pool_problem(pool)
+        if verdict is not None:
+            evaluated_pools += 1
+            if verdict:
+                degraded_pools += 1
+    unhealthy_disks = 0
+    unknown_health_disks = 0
+    evaluated_disks = 0
+    for disk in disks:
+        if not isinstance(disk, Mapping):
+            continue
+        verdict = drive_disk_problem(disk)
+        if verdict is None:
+            unknown_health_disks += 1
+        else:
+            evaluated_disks += 1
+            if verdict:
+                unhealthy_disks += 1
+    return DriveStorageHealth(
+        pool_count=len(pools),
+        disk_count=len(disks),
+        degraded_pools=degraded_pools,
+        unhealthy_disks=unhealthy_disks,
+        unknown_health_disks=unknown_health_disks,
+        evaluated_pools=evaluated_pools,
+        evaluated_disks=evaluated_disks,
     )
-    unhealthy_disks = sum(
-        1
-        for disk in disks
-        if isinstance(disk, Mapping)
-        and (
-            drive_status_is_problem(disk.get("status"))
-            or drive_status_is_problem(disk.get("smart_status"))
-        )
+
+
+def drive_storage_counts(
+    data: Mapping[str, Any],
+) -> tuple[int, int, int, int] | None:
+    """Return (pool_count, disk_count, degraded_pools, unhealthy_disks) or None."""
+    health = drive_storage_health(data)
+    if health is None:
+        return None
+    return (
+        health.pool_count,
+        health.disk_count,
+        health.degraded_pools,
+        health.unhealthy_disks,
     )
-    return len(pools), len(disks), degraded_pools, unhealthy_disks
+
+
+def drive_disks_at_risk(data: Mapping[str, Any]) -> int | None:
+    """Return unhealthy disk count, or None when no disk reports health telemetry."""
+    health = drive_storage_health(data)
+    if health is None:
+        return None
+    if health.disk_count == 0:
+        return 0
+    if health.evaluated_disks == 0:
+        return None
+    return health.unhealthy_disks
+
+
+def drive_disks_at_risk_attributes(
+    data: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Return safe coverage attributes for the Drive disks-at-risk sensor."""
+    health = drive_storage_health(data)
+    if health is None:
+        return None
+    return {"unknown_health_disks": health.unknown_health_disks}
 
 
 def drive_storage_capacity(
@@ -2473,26 +2542,33 @@ def drive_hub_online(data: Mapping[str, Any]) -> bool:
 
 def drive_storage_problem(data: Mapping[str, Any]) -> bool | None:
     """Return True when any Drive pool or disk reports a degraded/failing state."""
-    counts = drive_storage_counts(data)
-    if counts is None:
+    health = drive_storage_health(data)
+    if health is None:
         return None
-    _, _, degraded_pools, unhealthy_disks = counts
-    return degraded_pools > 0 or unhealthy_disks > 0
+    if health.degraded_pools > 0 or health.unhealthy_disks > 0:
+        return True
+    if (
+        health.evaluated_pools == 0
+        and health.evaluated_disks == 0
+        and (health.pool_count > 0 or health.disk_count > 0)
+    ):
+        return None
+    return False
 
 
 def drive_storage_problem_attributes(
     data: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """Return safe summary counts for the Drive storage problem sensor."""
-    counts = drive_storage_counts(data)
-    if counts is None:
+    health = drive_storage_health(data)
+    if health is None:
         return None
-    pool_count, disk_count, degraded_pools, unhealthy_disks = counts
     return {
-        "pool_count": pool_count,
-        "disk_count": disk_count,
-        "degraded_pools": degraded_pools,
-        "unhealthy_disks": unhealthy_disks,
+        "pool_count": health.pool_count,
+        "disk_count": health.disk_count,
+        "degraded_pools": health.degraded_pools,
+        "unhealthy_disks": health.unhealthy_disks,
+        "unknown_health_disks": health.unknown_health_disks,
     }
 
 
