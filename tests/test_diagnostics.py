@@ -5,21 +5,25 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.components.diagnostics.const import REDACTED
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.helpers.json import ExtendedJSONEncoder, JSONEncoder
 from pytest_homeassistant.common import MockConfigEntry
-from unifi_official_api import UniFiResponseError, __version__
+from unifi_official_api import UniFiNotFoundError, UniFiResponseError, __version__
 from unifi_official_api.access.models import AccessDevice, AccessDoor, AccessUser
 from unifi_official_api.const import SENSITIVE_CREDENTIAL_KEYS
 from unifi_official_api.innerspace import InnerSpaceAccessPoint, InnerSpaceFloorPlan
+from unifi_official_api.network import SpeedtestResult, UniFiNetworkClient
 from unifi_official_api.network.models.client import Client
+from unifi_official_api.protect import UniFiProtectClient
 from unifi_official_api.protect.models import ExternalArmProfile
 
 from custom_components.unifi_insights import CarrierFabricData
@@ -52,15 +56,24 @@ from custom_components.unifi_insights.diagnostics import (
     _redact_coordinator_data,
     async_get_config_entry_diagnostics,
     build_internet_activity_status_diagnostics,
+    build_wan_derived_diagnostics,
+)
+from tests.fixtures.command_owners import (
+    autospec_client,
+    seed_network_client,
+    seed_protect_client,
 )
 from tests.fixtures.facade_data import frozen, with_protect_collection, with_sections
 from tests.fixtures.library_responses import (
     SAMPLE_ALARM_HUB,
     SAMPLE_ALARM_HUB_TAMPER_EVENT,
     SAMPLE_EXTERNAL_ARM_PROFILE,
+    SAMPLE_PDU_DEVICE,
+    SAMPLE_PDU_LEGACY_DEVICE,
     SAMPLE_SIREN,
     SAMPLE_THREAD_LINK_STATION,
     SAMPLE_UDM_PRO_OVERVIEW,
+    SAMPLE_UDM_PRO_OVERVIEW_API,
     SAMPLE_UDM_PRO_STATS,
 )
 from tests.fixtures.mobility_responses import (
@@ -2145,3 +2158,731 @@ async def test_diagnostics_config_section_failures_defaults_empty(
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
 
     assert diagnostics["config_section_failures"] == []
+
+
+# --- WAN derived diagnostics (#591) ------------------------------------------
+
+
+async def test_diagnostics_wan_derived_end_to_end_summary_and_redaction(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    enable_custom_integrations: Any,
+) -> None:
+    """End-to-end diagnostics exports redacted wan_derived per gateway only."""
+    gateway_mac = SAMPLE_UDM_PRO_OVERVIEW_API["macAddress"]
+    legacy_gateway = {
+        "mac": gateway_mac,
+        "type": "udm",
+        "uplink": {
+            "ip": "198.51.100.10",
+            "ip6": "2001:db8:1::10",
+            "name": "eth8",
+            "up": True,
+        },
+        "wan1": {
+            "ip": "198.51.100.10",
+            "ip6": "2001:db8:1::10",
+            "ifname": "eth8",
+            "up": True,
+            "mac": "AA:BB:CC:DD:EE:01",
+            "comment": "Primary Fiber Secret Comment",
+        },
+        "wan2": {
+            "ip": "203.0.113.20",
+            "ifname": "eth9",
+            "up": False,
+            "mac": "AA:BB:CC:DD:EE:02",
+        },
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "geo_info": {
+            "WAN": {
+                "isp_name": "FiberCo Secret ISP",
+                "isp_organization": "FiberCo Residential LLC",
+                "asn": 64512,
+                "city": "Secretville",
+                "country_name": "Wonderland",
+                "latitude": 30.2672,
+                "longitude": -97.7431,
+            },
+            "WAN2": {
+                "isp_name": "BackupISP",
+                "asn": "64513",
+            },
+        },
+        "speedtest-status": {
+            "xput_download": 942.5,
+            "xput_upload": 488.2,
+            "latency": 8.4,
+            "rundate": 1700000000,
+            "source_interface": "if!eth8",
+            "server": {
+                "provider": "Speedtest Secret Provider",
+                "provider_url": "https://speedtest.secret.example:8080/upload.php",
+                "city": "ServerCity",
+                "country": "ServerCountry",
+                "cc": "SC",
+                "lat": 30.5,
+                "lon": -97.5,
+            },
+        },
+    }
+
+    network = autospec_client(UniFiNetworkClient)
+    seed_network_client(network)
+    network.devices.get_all.return_value = [
+        copy.deepcopy(SAMPLE_UDM_PRO_OVERVIEW_API),
+        copy.deepcopy(SAMPLE_PDU_DEVICE),
+    ]
+    network.devices.get_statistics.return_value = copy.deepcopy(SAMPLE_UDM_PRO_STATS)
+    network.devices.get_legacy_site_devices.return_value = [
+        legacy_gateway,
+        copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE),
+    ]
+    protect = autospec_client(UniFiProtectClient)
+    seed_protect_client(protect)
+
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=protect),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+
+    assert diagnostics["wan_derived"] == [
+        {
+            "site_index": 0,
+            "gateway_index": 0,
+            "active_wan": {
+                "key": "WAN1",
+                "match_source": "uplink_ip",
+            },
+            "wan_count": 2,
+            "multi_wan": True,
+            "wan_internet_reachable": True,
+            "has_wan_ipv4": True,
+            "has_wan_ipv6": True,
+            "wans": [
+                {
+                    "key": "wan",
+                    "canonical_id": "WAN1",
+                    "up": True,
+                    "alive": True,
+                    "connected": True,
+                    "has_ipv4": True,
+                    "has_ipv6": True,
+                    "has_geo": True,
+                },
+                {
+                    "key": "wan2",
+                    "canonical_id": "WAN2",
+                    "up": False,
+                    "alive": True,
+                    "connected": False,
+                    "has_ipv4": True,
+                    "has_ipv6": False,
+                    "has_geo": True,
+                },
+            ],
+            "local_geo": {
+                "available": True,
+                "wan_keys": ["WAN1", "WAN2"],
+                "active_wan_available": True,
+                "fields_present": {
+                    "isp_name": True,
+                    "isp_organization": True,
+                    "asn": True,
+                    "city": True,
+                    "country_name": True,
+                },
+            },
+            "speedtest": {
+                "available": True,
+                "source": "speedtest_status",
+                "v2_speedtest_supported": True,
+                "targeted_speedtest_supported": None,
+                "in_progress": False,
+                "per_wan_keys": ["WAN1"],
+                "has_download": True,
+                "has_upload": True,
+                "has_ping": True,
+                "has_last_run": True,
+                "has_source_interface": True,
+                "has_server": True,
+                "server_fields_present": {
+                    "provider": True,
+                    "provider_url": True,
+                    "city": True,
+                    "country": True,
+                },
+            },
+        }
+    ]
+
+    # Nothing sensitive may appear anywhere in wan_derived OR in the full report.
+    wan_derived_dump = json.dumps(diagnostics["wan_derived"], default=str)
+    full_dump = json.dumps(diagnostics, default=str)
+    for sensitive in (
+        "198.51.100.10",
+        "203.0.113.20",
+        "2001:db8:1::10",
+        gateway_mac,
+        "AA:BB:CC:DD:EE:01",
+        "AA:BB:CC:DD:EE:02",
+        "FiberCo Secret ISP",
+        "FiberCo Residential LLC",
+        "64512",
+        "64513",
+        "Secretville",
+        "Wonderland",
+        "BackupISP",
+        "Speedtest Secret Provider",
+        "https://speedtest.secret.example:8080/upload.php",
+        "speedtest.secret.example",
+        "ServerCity",
+        "ServerCountry",
+        mock_config_entry.data[CONF_API_KEY],
+    ):
+        assert sensitive not in wan_derived_dump
+        assert sensitive not in full_dump
+    assert SAMPLE_UDM_PRO_OVERVIEW_API["id"] not in wan_derived_dump
+    assert "Primary Fiber Secret Comment" not in wan_derived_dump
+    assert "Primary Fiber Secret Comment" not in full_dump
+    assert "default" not in wan_derived_dump
+
+    device_diag = diagnostics["data"]["devices"]["default"][
+        SAMPLE_UDM_PRO_OVERVIEW_API["id"]
+    ]
+    assert device_diag["id"] == REDACTED
+    assert device_diag["active_wan"]["display_name"] == REDACTED
+    assert device_diag["active_wan"]["match_source"] == "uplink_ip"
+    assert device_diag["wan_ip"] == REDACTED
+    assert device_diag["wan_ipv6"] == REDACTED
+    assert device_diag["wan_geo"] == REDACTED
+    assert device_diag["speedtest"]["download_mbps"] == 942.5
+    assert device_diag["speedtest"]["server"] == {
+        "provider": REDACTED,
+        "provider_url": REDACTED,
+        "city": REDACTED,
+        "country": REDACTED,
+    }
+
+
+async def test_diagnostics_redacts_raw_legacy_wan_geo_and_speedtest_fields(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    enable_custom_integrations: Any,
+) -> None:
+    """Raw legacy-fallback WAN/geo/speedtest sensitive fields are fully redacted."""
+    coordinator = init_integration.runtime_data.coordinator
+    raw_gateway = {
+        "id": "gw-legacy-1",
+        "name": "Main Gateway",
+        "model": "UCG-Ultra",
+        "features": {"gateway": True},
+        "wan_ip": "198.51.100.44",
+        "wan_ipv6": "2001:db8:cafe::44",
+        "wan1": {
+            "ip": "198.51.100.44",
+            "ip6": "2001:db8:cafe::44",
+            "ipv6_addresses": ["2001:db8:cafe::45"],
+            "dns": ["198.51.100.53", "203.0.113.53"],
+            "mac": "AA:BB:CC:11:22:99",
+            "up": True,
+        },
+        "geo_info": {
+            "WAN": {
+                "isp_name": "RawGeoISP",
+                "isp_organization": "RawGeoOrg",
+                "asn": 64520,
+                "city": "RawGeoCity",
+                "country_name": "RawGeoCountry",
+                "latitude": 40.7128,
+                "longitude": -74.006,
+                "zip": "10001",
+            }
+        },
+        "active_geo_info": {"WAN": {"isp_name": "ActiveGeoISP"}},
+        "last_geo_info": {"WAN": {"isp_name": "LastGeoISP"}},
+        "wan_geo": {
+            "WAN1": {
+                "isp_name": "NormalizedISP",
+                "isp_organization": "NormalizedOrg",
+                "asn": "64520",
+                "city": "NormalizedCity",
+                "country_name": "NormalizedCountry",
+            }
+        },
+        "speedtest-status": {
+            "xput_download": 500.0,
+            "xput_upload": 250.0,
+            "latency": 11.2,
+            "rundate": 1700000100,
+            "server": {
+                "provider": "RawServerProvider",
+                "provider_url": "https://raw-speedtest.example.test/upload",
+                "city": "RawServerCity",
+                "country": "RawServerCountry",
+                "cc": "RS",
+                "lat": 40.7,
+                "lon": -74.0,
+            },
+        },
+        "server_provider_url": "https://flat-speedtest.example.test/upload",
+        "speedtest": {
+            "source": "uplink",
+            "download_mbps": 500.0,
+            "upload_mbps": 250.0,
+            "ping_ms": 11.2,
+            "last_run": 1700000100.0,
+        },
+    }
+    coordinator.data = with_sections(
+        coordinator.data,
+        devices={
+            "site-secret-1": {"gw-legacy-1": raw_gateway},
+            "site-z-bad": "not-a-dict",
+        },
+    )
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, init_integration)
+    diag_device = diagnostics["data"]["devices"]["site-secret-1"]["gw-legacy-1"]
+
+    assert diag_device["features"] == {"gateway": True}
+    assert diag_device["wan_ip"] == REDACTED
+    assert diag_device["wan_ipv6"] == REDACTED
+    assert diag_device["geo_info"] == REDACTED
+    assert diag_device["active_geo_info"] == REDACTED
+    assert diag_device["last_geo_info"] == REDACTED
+    assert diag_device["wan_geo"] == REDACTED
+    assert diag_device["server_provider_url"] == REDACTED
+    assert diag_device["wan1"]["ip"] == REDACTED
+    assert diag_device["wan1"]["ip6"] == REDACTED
+    assert diag_device["wan1"]["ipv6_addresses"] == REDACTED
+    assert diag_device["wan1"]["dns"] == REDACTED
+    assert diag_device["wan1"]["mac"].startswith("**REDACTED-MAC-")
+    assert diag_device["speedtest-status"]["xput_download"] == 500.0
+    assert diag_device["speedtest-status"]["server"] == {
+        "provider": REDACTED,
+        "provider_url": REDACTED,
+        "city": REDACTED,
+        "country": REDACTED,
+        "cc": REDACTED,
+        "lat": REDACTED,
+        "lon": REDACTED,
+    }
+
+    # Coordinator snapshot must remain untouched.
+    assert raw_gateway["wan_ip"] == "198.51.100.44"
+    assert raw_gateway["wan_geo"]["WAN1"]["isp_name"] == "NormalizedISP"
+
+    full_dump = json.dumps(diagnostics, default=str)
+    for secret in (
+        "198.51.100.44",
+        "2001:db8:cafe::44",
+        "2001:db8:cafe::45",
+        "198.51.100.53",
+        "203.0.113.53",
+        "AA:BB:CC:11:22:99",
+        "RawGeoISP",
+        "RawGeoOrg",
+        "64520",
+        "RawGeoCity",
+        "RawGeoCountry",
+        "10001",
+        "ActiveGeoISP",
+        "LastGeoISP",
+        "NormalizedISP",
+        "NormalizedOrg",
+        "NormalizedCity",
+        "NormalizedCountry",
+        "RawServerProvider",
+        "raw-speedtest.example.test",
+        "RawServerCity",
+        "RawServerCountry",
+        "flat-speedtest.example.test",
+    ):
+        assert secret not in full_dump
+
+    assert diagnostics["wan_derived"] == [
+        {
+            "site_index": 0,
+            "gateway_index": 0,
+            "active_wan": {"key": None, "match_source": None},
+            "wan_count": 0,
+            "multi_wan": False,
+            "wan_internet_reachable": None,
+            "has_wan_ipv4": True,
+            "has_wan_ipv6": True,
+            "wans": [],
+            "local_geo": {
+                "available": True,
+                "wan_keys": ["WAN1"],
+                "active_wan_available": True,
+                "fields_present": {
+                    "isp_name": True,
+                    "isp_organization": True,
+                    "asn": True,
+                    "city": True,
+                    "country_name": True,
+                },
+            },
+            "speedtest": {
+                "available": True,
+                "source": "uplink",
+                "v2_speedtest_supported": None,
+                "targeted_speedtest_supported": None,
+                "in_progress": False,
+                "per_wan_keys": [],
+                "has_download": True,
+                "has_upload": True,
+                "has_ping": True,
+                "has_last_run": True,
+                "has_source_interface": False,
+                "has_server": False,
+                "server_fields_present": {
+                    "provider": False,
+                    "provider_url": False,
+                    "city": False,
+                    "country": False,
+                },
+            },
+        }
+    ]
+
+
+def test_build_wan_derived_diagnostics_handles_malformed_and_hostile_inputs() -> None:
+    """Malformed shapes and hostile strings are bounded/bucketed and never leak."""
+    assert build_wan_derived_diagnostics(None) == []
+    assert build_wan_derived_diagnostics("not-a-mapping") == []
+
+    raw_devices: dict[str, Any] = {
+        "site-b-secret": "not-a-mapping",
+        "site-a-secret": {
+            "ap-1": {"model": "U7-Pro", "features": {"accessPoint": True}},
+            "bad-dev": "not-a-mapping",
+            "gw-1": {
+                "model": "UDM-Pro",
+                "features": {"gateway": True},
+                "active_wan": {
+                    "id": "198.51.100.99",
+                    "match_source": "https://evil.example/match",
+                },
+                "wans": [
+                    "not-a-mapping",
+                    {
+                        "key": "aa:bb:cc:dd:ee:ff",
+                        "name": "198.51.100.99",
+                        "up": "not-a-bool",
+                        "alive": 1,
+                        "connected": False,
+                    },
+                    {
+                        "name": "WAN1",
+                        "up": True,
+                        "alive": True,
+                        "connected": True,
+                    },
+                    {
+                        "key": 42,
+                        "name": 42,
+                        "up": False,
+                        "alive": False,
+                        "connected": False,
+                    },
+                ],
+                "wan_geo": {
+                    123: {"isp_name": "NumericKeyISP"},
+                    "evil.host.example": {"isp_name": "EvilHostISP"},
+                    "WAN1": {"isp_name": ""},
+                    "WAN2": {"isp_name": "OnlyWan2ISP"},
+                },
+                "speedtest": {
+                    "source": "https://evil.example/source",
+                    "source_interface": "if!eth8",
+                },
+            },
+            "gw-2-empty-active": {
+                "active_wan": {"id": "   ", "match_source": None},
+                "wans": [
+                    {"key": f"wan{i}", "up": True, "alive": True} for i in range(1, 20)
+                ],
+                "speedtest": {},
+            },
+            "gw-3-geo-only": {
+                "wan_geo": {"WAN": {"city": "Metropolis"}},
+            },
+            "gw-4-speedtest-only": {
+                "speedtest": {"source": "v2_history", "download_mbps": 100.0},
+            },
+            "gw-5-wans-only": {
+                "wans": [{"key": "wan", "up": False, "alive": False}],
+            },
+            "gw-6-active-only": {
+                "active_wan": {"match_source": "only_wan_up"},
+            },
+        },
+    }
+
+    summaries = build_wan_derived_diagnostics(raw_devices)
+    assert len(summaries) == 6
+
+    gw1 = summaries[0]
+    assert gw1["site_index"] == 0
+    assert gw1["gateway_index"] == 0
+    assert gw1["active_wan"] == {"key": "other", "match_source": "other"}
+    assert gw1["wans"] == [
+        {
+            "key": "other",
+            "canonical_id": "other",
+            "up": None,
+            "alive": None,
+            "connected": False,
+            "has_ipv4": False,
+            "has_ipv6": False,
+            "has_geo": False,
+        },
+        {
+            "key": "wan1",
+            "canonical_id": "WAN1",
+            "up": True,
+            "alive": True,
+            "connected": True,
+            "has_ipv4": False,
+            "has_ipv6": False,
+            "has_geo": False,
+        },
+        {
+            "key": "other",
+            "canonical_id": "other",
+            "up": False,
+            "alive": False,
+            "connected": False,
+            "has_ipv4": False,
+            "has_ipv6": False,
+            "has_geo": False,
+        },
+    ]
+    assert gw1["local_geo"] == {
+        "available": True,
+        "wan_keys": ["WAN2"],
+        "active_wan_available": False,
+        "fields_present": {
+            "isp_name": True,
+            "isp_organization": False,
+            "asn": False,
+            "city": False,
+            "country_name": False,
+        },
+    }
+    assert gw1["speedtest"]["available"] is True
+    assert gw1["speedtest"]["source"] == "other"
+    assert gw1["speedtest"]["has_source_interface"] is True
+
+    gw2 = summaries[1]
+    assert gw2["active_wan"] == {"key": None, "match_source": None}
+    assert gw2["wan_count"] == 16  # bounded by _MAX_WAN_DERIVED_WANS
+    assert gw2["speedtest"]["available"] is False
+    assert gw2["speedtest"]["source"] is None
+
+    gw3 = summaries[2]
+    assert gw3["local_geo"]["wan_keys"] == ["WAN1"]
+    assert gw3["local_geo"]["active_wan_available"] is True
+
+    gw4 = summaries[3]
+    assert gw4["speedtest"]["source"] == "v2_history"
+    assert gw4["speedtest"]["has_download"] is True
+
+    gw5 = summaries[4]
+    assert gw5["wans"][0]["canonical_id"] == "WAN1"
+    assert gw5["wans"][0]["up"] is False
+    assert gw5["wans"][0]["alive"] is False
+    assert gw5["wans"][0]["connected"] is False
+
+    gw6 = summaries[5]
+    assert gw6["active_wan"] == {"key": None, "match_source": "only_wan_up"}
+
+    rendered = json.dumps(summaries)
+    for forbidden in (
+        "site-a-secret",
+        "site-b-secret",
+        "198.51.100.99",
+        "evil.example",
+        "aa:bb:cc:dd:ee:ff",
+        "NumericKeyISP",
+        "EvilHostISP",
+        "OnlyWan2ISP",
+        "Metropolis",
+        "if!eth8",
+    ):
+        assert forbidden not in rendered
+
+
+def test_build_wan_derived_diagnostics_bounds_gateway_count() -> None:
+    """Gateway summaries are bounded to prevent unbounded diagnostics growth."""
+    raw_devices = {
+        "site-1": {f"gw-{i:02d}": {"features": {"gateway": True}} for i in range(40)}
+    }
+    summaries = build_wan_derived_diagnostics(raw_devices)
+    assert len(summaries) == 32
+    assert [s["gateway_index"] for s in summaries] == list(range(32))
+
+
+async def test_diagnostics_wan_derived_v2_speedtest_capability_and_redaction(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    enable_custom_integrations: Any,
+) -> None:
+    """Report v2_speedtest_supported and per_wan_keys in wan_derived with redaction."""
+    gateway_mac = SAMPLE_UDM_PRO_OVERVIEW_API["macAddress"]
+    legacy_gateway = {
+        "mac": gateway_mac,
+        "type": "udm",
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ip": "198.51.100.10", "ifname": "eth8", "up": True},
+        "wan2": {"ip": "203.0.113.20", "ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 0.0,
+            "xput_upload": 0.0,
+            "latency": 0,
+            "rundate": 0,
+        },
+    }
+
+    network = autospec_client(UniFiNetworkClient)
+    seed_network_client(network)
+    network.devices.get_all.return_value = [copy.deepcopy(SAMPLE_UDM_PRO_OVERVIEW_API)]
+    network.devices.get_statistics.return_value = copy.deepcopy(SAMPLE_UDM_PRO_STATS)
+    network.devices.get_legacy_site_devices.return_value = [legacy_gateway]
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=datetime(2026, 12, 14, 1, 0, tzinfo=UTC),
+            server={
+                "provider": "PerWanSecretProvider",
+                "provider_url": "https://perwan.secret.example/test",
+                "city": "PerWanSecretCity",
+                "country": "PerWanSecretCountry",
+            },
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            interface_name="eth9",
+            download_mbps=120.0,
+            upload_mbps=30.0,
+            latency_ms=14.0,
+            timestamp=datetime(2026, 12, 14, 1, 5, tzinfo=UTC),
+        ),
+    ]
+    protect = autospec_client(UniFiProtectClient)
+    seed_protect_client(protect)
+
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=protect),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    st_diag = diagnostics["wan_derived"][0]["speedtest"]
+    assert st_diag["v2_speedtest_supported"] is True
+    assert st_diag["source"] == "v2_history"
+    assert st_diag["per_wan_keys"] == ["WAN1", "WAN2"]
+
+    full_dump = json.dumps(diagnostics, default=str)
+    for secret in (
+        "PerWanSecretProvider",
+        "perwan.secret.example",
+        "PerWanSecretCity",
+        "PerWanSecretCountry",
+    ):
+        assert secret not in full_dump
+
+    # Reload with HTTP 404 -> v2_speedtest_supported latches to False in diagnostics.
+    network.speedtest.get_history.side_effect = UniFiNotFoundError("not found")
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=protect),
+        ),
+    ):
+        await hass.config_entries.async_reload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    diagnostics_unsupported = await async_get_config_entry_diagnostics(
+        hass, mock_config_entry
+    )
+    assert (
+        diagnostics_unsupported["wan_derived"][0]["speedtest"]["v2_speedtest_supported"]
+        is False
+    )
+
+    # Hostile speedtest_by_wan keys are ignored and bounded safely.
+    hostile_summaries = build_wan_derived_diagnostics(
+        {
+            "site-1": {
+                "gw-by-wan-only": {
+                    "speedtest_by_wan": {
+                        123: {"download_mbps": 100.0},
+                        "evil.example": {"download_mbps": 100.0},
+                        "WAN1": "not-a-mapping",
+                        "WAN2": {"source": "v2_history"},
+                        "WAN3": {"source": "v2_history", "download_mbps": 250.0},
+                    }
+                }
+            }
+        },
+        v2_speedtest_supported=False,
+    )
+    assert len(hostile_summaries) == 1
+    assert hostile_summaries[0]["speedtest"]["v2_speedtest_supported"] is False
+    assert hostile_summaries[0]["speedtest"]["per_wan_keys"] == ["WAN3"]
+    assert hostile_summaries[0]["speedtest"]["available"] is True
+    assert "evil.example" not in json.dumps(hostile_summaries)
+
+    bounded_by_wan = build_wan_derived_diagnostics(
+        {
+            "site-1": {
+                "gw-many-wans": {
+                    "speedtest_by_wan": {
+                        f"WAN{i}": {"download_mbps": float(i)} for i in range(1, 25)
+                    }
+                }
+            }
+        }
+    )
+    assert len(bounded_by_wan[0]["speedtest"]["per_wan_keys"]) == 16

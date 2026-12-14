@@ -41,6 +41,7 @@ from .const import (
     SERVICE_PTZ_PATROL,
     SERVICE_RECONNECT_CLIENT,
     SERVICE_REMOVE_CLIENTS,
+    SERVICE_RUN_SPEEDTEST,
     SERVICE_SET_CHIME_PAIRED_DOORBELLS,
     SERVICE_SET_CHIME_REPEAT_TIMES,
     SERVICE_SET_CHIME_RINGTONE,
@@ -74,6 +75,7 @@ from .service_targets import (
     resolve_protect_console_call,
     resolve_refresh_call,
     resolve_rule_export_call,
+    resolve_speedtest_call,
 )
 
 # Schemas are typed against probatio, the library HA 2026.10 annotates its schema
@@ -215,6 +217,15 @@ POWER_CYCLE_PORT_SCHEMA = vol.Schema(
         vol.Optional("entity_id"): TARGET_SELECTOR_SCHEMA,
         vol.Optional("target"): TARGET_DICT_SCHEMA,
         vol.Required("port_idx"): vol.All(cv.positive_int, vol.Range(min=1)),
+    }
+)
+
+# Schema for run_speedtest service
+RUN_SPEEDTEST_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): TARGET_SELECTOR_SCHEMA,
+        vol.Optional("site_id"): cv.string,
+        vol.Optional("wan"): cv.string,
     }
 )
 
@@ -803,6 +814,19 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         """Handle the power cycle port service call."""
         await _async_handle_power_cycle_port(hass, call)
 
+    async def async_handle_run_speedtest(call: ServiceCall) -> None:
+        """Handle the run_speedtest service call."""
+        target = resolve_speedtest_call(hass, call)
+        _LOGGER.info(
+            "Starting speedtest on gateway %s in site %s (wan=%s)",
+            target.device_id,
+            target.site_id,
+            target.wan_key or "default",
+        )
+        await target.device_commands.async_run_speedtest(
+            target.site_id, target.device_id, wan_key=target.wan_key
+        )
+
     async def async_handle_set_hdr_mode(call: ServiceCall) -> None:
         """Handle the set_hdr_mode service call."""
         mode = call.data["mode"]
@@ -854,6 +878,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_POWER_CYCLE_PORT,
         async_handle_power_cycle_port,
         schema=POWER_CYCLE_PORT_SCHEMA,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RUN_SPEEDTEST,
+        async_handle_run_speedtest,
+        schema=RUN_SPEEDTEST_SCHEMA,
     )
 
     hass.services.async_register(
@@ -1288,6 +1319,9 @@ async def async_unload_services(hass: HomeAssistant) -> None:
 
     if hass.services.has_service(DOMAIN, SERVICE_POWER_CYCLE_PORT):
         hass.services.async_remove(DOMAIN, SERVICE_POWER_CYCLE_PORT)
+
+    if hass.services.has_service(DOMAIN, SERVICE_RUN_SPEEDTEST):
+        hass.services.async_remove(DOMAIN, SERVICE_RUN_SPEEDTEST)
 
     if hass.services.has_service(DOMAIN, SERVICE_SET_HDR_MODE):
         hass.services.async_remove(DOMAIN, SERVICE_SET_HDR_MODE)

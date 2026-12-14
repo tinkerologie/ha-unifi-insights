@@ -230,7 +230,9 @@ def test_device_info_uses_site_gateway(mock_coordinator: MagicMock) -> None:
         mock_coordinator, PORT_FORWARD_SWITCH, "site1", "pf1"
     )
     assert switch.device_info is not None
-    assert (DOMAIN, "site1_gw1") in switch.device_info["identifiers"]
+    identifiers = switch.device_info.identifiers
+    assert isinstance(identifiers, set)
+    assert (DOMAIN, "site1_gw1") in identifiers
 
 
 def test_device_info_falls_back_to_site_device(mock_coordinator: MagicMock) -> None:
@@ -240,7 +242,9 @@ def test_device_info_falls_back_to_site_device(mock_coordinator: MagicMock) -> N
         mock_coordinator, PORT_FORWARD_SWITCH, "site1", "pf1"
     )
     assert switch.device_info is not None
-    assert (DOMAIN, "site_site1") in switch.device_info["identifiers"]
+    identifiers = switch.device_info.identifiers
+    assert isinstance(identifiers, set)
+    assert (DOMAIN, "site_site1") in identifiers
 
 
 @pytest.mark.parametrize(

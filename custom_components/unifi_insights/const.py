@@ -414,6 +414,7 @@ LIGHT_MODE_OFF: Final = "off"
 
 # UniFi Network Services
 SERVICE_POWER_CYCLE_PORT: Final = "power_cycle_port"
+SERVICE_RUN_SPEEDTEST: Final = "run_speedtest"
 SERVICE_AUTHORIZE_GUEST: Final = "authorize_guest"
 SERVICE_RECONNECT_CLIENT: Final = "reconnect_client"
 SERVICE_REMOVE_CLIENTS: Final = "remove_clients"

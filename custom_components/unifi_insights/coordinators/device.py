@@ -52,10 +52,16 @@ from custom_components.unifi_insights.data_transforms import (
     _has_feature,
     build_site_network_facts,
     device_facts,
+    device_kind,
     is_legacy_led_device_id,
     is_network_led_override,
     normalize_legacy_active_wan,
+    normalize_legacy_speedtest,
     normalize_legacy_storage,
+    normalize_legacy_wan_geo,
+    normalize_legacy_wan_interfaces,
+    normalize_legacy_wan_ip,
+    normalize_legacy_wan_ipv6,
     normalize_legacy_wans,
     normalize_official_ports,
     radio_band_map,
@@ -77,9 +83,10 @@ from .device_inventory import (
     NetworkInventoryState,
     reconcile_inventory,
 )
+from .device_speedtest import DeviceSpeedtestHelper, gateway_log_label
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Mapping
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -97,6 +104,13 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 WAKE_BROADCAST_TIMEOUT_SECONDS: Final = 5
+SPEEDTEST_POLL_INTERVAL_SECONDS: Final = 15.0
+SPEEDTEST_TIMEOUT_SECONDS: Final = 300.0
+
+
+async def _async_sleep(seconds: float) -> None:
+    """Sleep for ``seconds`` (indirected for isolated speedtest watcher tests)."""
+    await asyncio.sleep(seconds)
 
 
 class SiteProcessResult(NamedTuple):
@@ -113,6 +127,8 @@ class SiteProcessResult(NamedTuple):
     # Access point radio settings by device ID, as published to the facade.
     radio_details: dict[str, dict[str, Any]]
     port_details: dict[str, OfficialPortDetails]
+    # Canonical WAN ID -> interface name (e.g. {"WAN1": "eth8"}) by device ID.
+    wan_interfaces: dict[str, dict[str, str]]
     legacy_macs: LegacyMacs = None
 
 
@@ -900,6 +916,13 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         self._vpn_connection_failures: dict[str, int] = {}
         # Consecutive polls each site's legacy device call has failed for.
         self._legacy_wan_failures: dict[str, int] = {}
+        # Gateway speedtest state, v2 polling, and watcher orchestration (ADR-018).
+        self._speedtest = DeviceSpeedtestHelper()
+        self._speedtest_in_progress = self._speedtest.in_progress
+        self._speedtest_tasks = self._speedtest.tasks
+        self._wan_interfaces = self._speedtest.wan_interfaces
+        self._latched_speedtest_by_wan = self._speedtest.latched_by_wan
+        self._latched_gateway_speedtest = self._speedtest.latched_gateway
         # When each access point's radio settings were last requested, and the
         # radios those requests last returned, keyed by (site_id, device_id)
         # (#454). A failed attempt is recorded too, so retries follow the
@@ -924,10 +947,49 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             # available}}. Entities read it through data_transforms.
             "radio_details": {},
             "port_details": {},
+            "speedtest_in_progress": {},
             # site_id -> SiteNetworkFacts, rebuilt (never mutated) per refresh
             NETWORK_FACTS_KEY: {},
             "last_update": None,
         }
+
+    @property
+    def v2_speedtest_supported(self) -> bool | None:
+        """Return whether v2 per-WAN speedtest history is supported, or None."""
+        return self._speedtest.v2_supported
+
+    @property
+    def targeted_speedtest_supported(self) -> bool | None:
+        """Return whether targeted per-WAN speedtest triggers are supported, or None."""
+        return self._speedtest.targeted_supported
+
+    @property
+    def speedtest_in_progress(self) -> frozenset[tuple[str, str]]:
+        """Return ``(site_id, device_id)`` pairs with a triggered speedtest running."""
+        return frozenset(self._speedtest.in_progress)
+
+    def is_speedtest_in_progress(self, site_id: str, device_id: str) -> bool:
+        """Return True when a triggered speedtest is currently running on a gateway."""
+        return (site_id, device_id) in self._speedtest.in_progress
+
+    def _build_speedtest_in_progress_map(
+        self, site_ids: Collection[str] | None = None
+    ) -> dict[str, dict[str, bool]]:
+        """Build a fresh copy-on-write map of active speedtests for the snapshot."""
+        return self._speedtest.build_in_progress_map(site_ids)
+
+    def _publish_speedtest_in_progress(self) -> None:
+        """Publish updated speedtest-in-progress state copy-on-write and notify."""
+        self.data = {
+            **self.data,
+            "speedtest_in_progress": self._build_speedtest_in_progress_map(),
+        }
+        self.async_update_listeners()
+
+    async def async_shutdown(self) -> None:
+        """Cancel active speedtest watchers and clear state before shutdown."""
+        await self._speedtest.async_shutdown(self._publish_speedtest_in_progress)
+        await super().async_shutdown()
 
     @staticmethod
     def _normalize_mac(value: Any) -> str | None:
@@ -1380,6 +1442,24 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         active_wan = normalize_legacy_active_wan(legacy_device)
         if active_wan is not None:
             device_dict["active_wan"] = active_wan
+        if (
+            wans
+            or active_wan is not None
+            or device_kind(device_dict) == "gateway"
+            or device_kind(legacy_device) == "gateway"
+        ):
+            wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
+            if wan_ip is not None:
+                device_dict["wan_ip"] = wan_ip
+            wan_ipv6 = normalize_legacy_wan_ipv6(legacy_device, active_wan=active_wan)
+            if wan_ipv6 is not None:
+                device_dict["wan_ipv6"] = wan_ipv6
+            wan_geo = normalize_legacy_wan_geo(legacy_device)
+            if wan_geo:
+                device_dict["wan_geo"] = wan_geo
+            speedtest = normalize_legacy_speedtest(legacy_device)
+            if speedtest is not None:
+                device_dict["speedtest"] = speedtest
 
     @classmethod
     def _merge_legacy_storage_data(
@@ -1445,6 +1525,16 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                     device[field] = value
             if isinstance(active_wan := previous.get("active_wan"), dict):
                 device["active_wan"] = active_wan
+            if isinstance(wan_ip := previous.get("wan_ip"), str):
+                device["wan_ip"] = wan_ip
+            if isinstance(wan_ipv6 := previous.get("wan_ipv6"), str):
+                device["wan_ipv6"] = wan_ipv6
+            if isinstance(wan_geo := previous.get("wan_geo"), dict):
+                device["wan_geo"] = wan_geo
+            if isinstance(speedtest := previous.get("speedtest"), dict):
+                device["speedtest"] = speedtest
+            if isinstance(speedtest_by_wan := previous.get("speedtest_by_wan"), dict):
+                device["speedtest_by_wan"] = speedtest_by_wan
 
     async def _fetch_vpn_connections(
         self, site_id: str, legacy_site_name: str | None
@@ -1959,10 +2049,31 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 self._merge_legacy_wan_data(device, legacy_devices_by_mac)
                 self._merge_legacy_storage_data(device, legacy_devices_by_mac)
 
+        wan_interfaces: dict[str, dict[str, str]] = {}
+        if legacy_devices_by_mac:
+            for device in devices:
+                dev_id = device.get("id")
+                if not dev_id:
+                    continue
+                legacy_dev = self._legacy_device_for(device, legacy_devices_by_mac)
+                if legacy_dev is not None and (
+                    ifaces := normalize_legacy_wan_interfaces(legacy_dev)
+                ):
+                    wan_interfaces[str(dev_id)] = ifaces
+
         if legacy_failed:
             self._reuse_previous_wans(site_id, devices)
         else:
             self._legacy_wan_failures.pop(site_id, None)
+            await self._speedtest.async_reconcile_site_gateways(
+                network_client=self.network_client,
+                site_id=site_id,
+                legacy_site_name=legacy_site_name,
+                devices=devices,
+                legacy_device_for=lambda dev: self._legacy_device_for(
+                    dev, legacy_devices_by_mac
+                ),
+            )
 
         legacy_macs: LegacyMacs = None
         if legacy_site_name is not None:
@@ -2057,6 +2168,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 for device_id, _, ports in detail_results
                 if ports is not None
             },
+            wan_interfaces=wan_interfaces,
             legacy_macs=legacy_macs,
         )
 
@@ -2100,6 +2212,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 for site_id, count in self._legacy_wan_failures.items()
                 if site_id in site_ids
             }
+            self._speedtest.prune_sites(site_ids)
 
             if not site_ids:
                 # Deliberately no stale-device cleanup here: an empty site
@@ -2116,6 +2229,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 self.data = {
                     **self.data,
                     **sections,
+                    "speedtest_in_progress": self._build_speedtest_in_progress_map(
+                        site_ids
+                    ),
                     "last_update": datetime.now(tz=UTC),
                 }
                 return self.data
@@ -2212,8 +2328,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 raw_outlet_arrays,
                 radio_details,
                 port_details,
+                site_wan_interfaces,
                 legacy_macs,
             ), vpn in zip(site_ids, site_results, vpn_results, strict=True):
+                for dev_id, ifaces in site_wan_interfaces.items():
+                    self._wan_interfaces[(site_id, dev_id)] = ifaces
                 # Judge the raw controller record before the pending overlay
                 # changes it: a saved entry must never establish provenance.
                 for device_id, polled_device in polled_devices.items():
@@ -2304,6 +2423,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 for key, attempt in self._radio_details_last_attempt.items()
                 if key in polled_device_keys
             }
+            self._speedtest.prune_devices(polled_device_keys)
 
             self._available = True
             self._pending_outlet_writes = pending_outlet_writes
@@ -2314,6 +2434,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             self.data = {
                 **self.data,
                 **sections,
+                "speedtest_in_progress": self._build_speedtest_in_progress_map(
+                    site_ids
+                ),
                 "last_update": datetime.now(tz=UTC),
             }
 
@@ -2974,4 +3097,80 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             ) from err
         _LOGGER.debug(
             "Sent Wake-on-LAN packet (directed broadcast: %s)", broadcast is not None
+        )
+
+    @staticmethod
+    def _gateway_log_label(device: Mapping[str, Any], device_id: str) -> str:
+        """Return a safe gateway label for logs (name or ID, never IPs/MACs)."""
+        return gateway_log_label(device, device_id)
+
+    def _resolve_wan_interface_name(
+        self,
+        site_id: str,
+        device_id: str,
+        device: Mapping[str, Any],
+        canonical_wan: str,
+    ) -> str | None:
+        """Return the gateway's WAN interface name (e.g. ``eth8``) for one WAN."""
+        return self._speedtest.resolve_wan_interface_name(
+            site_id, device_id, device, canonical_wan
+        )
+
+    async def _async_poll_until_speedtest_advances(
+        self,
+        site_id: str,
+        device_id: str,
+        baseline_timestamps: Mapping[str, float],
+    ) -> bool:
+        """Poll every 15s up to 5 minutes until any speedtest timestamp advances."""
+        return await self._speedtest.async_poll_until_advanced(
+            site_id=site_id,
+            device_id=device_id,
+            baseline_timestamps=baseline_timestamps,
+            get_device=self.get_device,
+            async_refresh=self.async_refresh,
+            sleep_fn=_async_sleep,
+            poll_interval=SPEEDTEST_POLL_INTERVAL_SECONDS,
+            poll_timeout=SPEEDTEST_TIMEOUT_SECONDS,
+        )
+
+    async def async_run_speedtest(
+        self,
+        site_id: str,
+        device_id: str,
+        *,
+        wan_key: str | None = None,
+    ) -> None:
+        """
+        Trigger a whole-gateway or targeted per-WAN speedtest on a UniFi gateway.
+
+        Sets ``speedtest_in_progress`` immediately, delegates triggering to
+        ``UniFiNetworkClient.speedtest.trigger(...)``, and launches an entry-bound
+        background watcher polling every 15 s up to 5 minutes until any gateway or
+        per-WAN speedtest timestamp advances.
+
+        If a targeted per-WAN run raises ``UniFiUnsupportedError`` or times out
+        without advancing any timestamp, falls back once to a whole-gateway
+        speedtest, logs a warning naming the gateway and WAN, and latches
+        ``targeted_speedtest_supported = False`` for the session.
+        """
+        await self._speedtest.async_run_speedtest(
+            hass=self.hass,
+            config_entry=self.config_entry,
+            network_client=self.network_client,
+            coordinator_data=self.data,
+            site_id=site_id,
+            device_id=device_id,
+            wan_key=wan_key,
+            get_device=self.get_device,
+            resolve_legacy_site_name=lambda sid: (
+                self.config_coordinator.async_resolve_legacy_site_name(
+                    sid, verified_only=False
+                )
+            ),
+            async_refresh=self.async_refresh,
+            publish_in_progress=self._publish_speedtest_in_progress,
+            sleep_fn=_async_sleep,
+            poll_interval=SPEEDTEST_POLL_INTERVAL_SECONDS,
+            poll_timeout=SPEEDTEST_TIMEOUT_SECONDS,
         )

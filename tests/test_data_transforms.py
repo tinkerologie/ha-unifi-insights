@@ -162,6 +162,7 @@ def test_normalize_legacy_wans_uses_controller_status():
             "name": "WAN",
             "status": "online",
             "alive": True,
+            "up": True,
             "ip": "198.51.100.7",
             "connected": True,
         },
@@ -170,6 +171,7 @@ def test_normalize_legacy_wans_uses_controller_status():
             "name": "WAN2",
             "status": "offline",
             "alive": False,
+            "up": None,
             "ip": None,
             "connected": False,
         },
@@ -312,17 +314,14 @@ def test_normalize_legacy_active_wan_interface_explicit_and_ambiguous() -> None:
         }
     ) == {"id": "WAN1", "display_name": "WAN1", "match_source": "uplink_interface"}
 
-    # Missing uplink -> None (does not fall back to up/alive/order)
-    assert (
-        normalize_legacy_active_wan(
-            {
-                "wan1": {"ifname": "eth12", "up": True},
-                "last_wan_status": {"WAN": "online"},
-                "last_wan_interfaces": {"WAN": {"ip": "192.0.2.18", "alive": True}},
-            }
-        )
-        is None
-    )
+    # Missing uplink falls back to sole physical-up WAN (only_wan_up)
+    assert normalize_legacy_active_wan(
+        {
+            "wan1": {"ifname": "eth12", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "last_wan_interfaces": {"WAN": {"ip": "192.0.2.18", "alive": True}},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "only_wan_up"}
 
     # Ambiguous IP tie across WANs -> None (does not guess)
     assert (
@@ -365,27 +364,25 @@ def test_normalize_legacy_active_wan_interface_explicit_and_ambiguous() -> None:
         is None
     )
 
-    # Uplink with no IP and no interface, or non-matching interface -> None
+    # Uplink with no IP/interface and no up/alive WAN -> None;
+    # non-matching uplink with sole reachable WAN falls back to only_wan_alive
     assert (
         normalize_legacy_active_wan({"uplink": {}, "wan1": {"ifname": "eth8"}}) is None
     )
-    assert (
-        normalize_legacy_active_wan(
-            {
-                "uplink": {"name": "eth99", "ip": "192.0.2.99"},
-                "wan1": {"ifname": "eth8", "ip": "192.0.2.1"},
-                "wan0": {"ifname": "eth99"},
-                "last_wan_status": {
-                    "": "online",
-                    3: "online",
-                    "custom": "online",
-                    "WAN": "online",
-                },
-                "last_wan_interfaces": {"WAN": "not-a-dict"},
-            }
-        )
-        is None
-    )
+    assert normalize_legacy_active_wan(
+        {
+            "uplink": {"name": "eth99", "ip": "192.0.2.99"},
+            "wan1": {"ifname": "eth8", "ip": "192.0.2.1"},
+            "wan0": {"ifname": "eth99"},
+            "last_wan_status": {
+                "": "online",
+                3: "online",
+                "custom": "online",
+                "WAN": "online",
+            },
+            "last_wan_interfaces": {"WAN": "not-a-dict"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "only_wan_alive"}
 
     # No WAN candidates -> None
     assert (
@@ -723,11 +720,35 @@ def test_is_volatile_storage_mount(
 
 
 def test_normalize_legacy_wans_non_ip_string() -> None:
-    """Non-IP string in WAN address triggers ValueError in IP parsing and is kept."""
+    """Malformed or IPv6 last_wan_interfaces.ip falls back to wan_block.ip."""
     (wan,) = normalize_legacy_wans(
         {"last_wan_interfaces": {"WAN": {"ip": "not-an-ip", "alive": True}}}
     )
-    assert wan["ip"] == "not-an-ip"
+    assert wan["ip"] is None
+
+    (wan_fallback, wan2_v6) = normalize_legacy_wans(
+        {
+            "wan1": {"ip": "198.51.100.7", "up": True},
+            "wan2": {"ip": "203.0.113.2", "up": True},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "not-an-ip", "alive": True},
+                "WAN2": {"ip": "2001:db8::1", "alive": True},
+            },
+        }
+    )
+    assert wan_fallback["ip"] == "198.51.100.7"
+    assert wan2_v6["ip"] == "203.0.113.2"
+
+    # Non-IP string in active-WAN uplink matching is also tolerated safely.
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "uplink": {"ip": "not-an-ip"},
+                "wan1": {"ip": "not-an-ip", "up": True},
+            }
+        )
+        is not None
+    )
 
 
 def test_transform_innerspace_device_site_id_preserved_from_raw() -> None:
@@ -1354,18 +1375,17 @@ MALFORMED_STATS: dict[str, Any] = {
 # --- Shared primitives ----------------------------------------------------
 
 
-# ADR-011: data_transforms may import Home Assistant's pure utilities and the
-# pure integration modules only, so coordinators and builders can use it
+# ADR-011 / ADR-018: data_transforms may import Home Assistant's pure utilities
+# and the pure integration modules only, so coordinators and builders can use it
 # without an import cycle.
-_TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset({"const", "innerspace_transforms"})
+_TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset(
+    {"const", "innerspace_transforms", "wan_transforms"}
+)
 
 
-def _transforms_imports() -> list[tuple[str, int]]:
-    """Return (module, level) for every import in data_transforms.py."""
-    path = (
-        Path(__file__).parents[1]
-        / "custom_components/unifi_insights/data_transforms.py"
-    )
+def _module_imports(filename: str) -> list[tuple[str, int]]:
+    """Return (module, level) for every import in one integration module."""
+    path = Path(__file__).parents[1] / "custom_components/unifi_insights" / filename
     found: list[tuple[str, int]] = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom):
@@ -1377,11 +1397,21 @@ def _transforms_imports() -> list[tuple[str, int]]:
 
 def test_data_transforms_imports_only_pure_modules() -> None:
     """Home Assistant imports are limited to homeassistant.util.*."""
-    for module, level in _transforms_imports():
+    for module, level in _module_imports("data_transforms.py"):
         if level:
             assert level == 1, module
             assert module in _TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS, module
         elif module.startswith("homeassistant"):
+            assert module.startswith("homeassistant.util"), module
+        else:
+            assert not module.startswith("custom_components"), module
+
+
+def test_wan_transforms_imports_only_pure_modules() -> None:
+    """wan_transforms imports only stdlib and homeassistant.util.*."""
+    for module, level in _module_imports("wan_transforms.py"):
+        assert level == 0, module
+        if module.startswith("homeassistant"):
             assert module.startswith("homeassistant.util"), module
         else:
             assert not module.startswith("custom_components"), module

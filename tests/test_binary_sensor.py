@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.const import EntityCategory
-from homeassistant.helpers.typing import UNDEFINED
 
 from custom_components.unifi_insights.binary_sensor import (
     BINARY_SENSOR_TYPES,
@@ -31,6 +30,7 @@ from custom_components.unifi_insights.const import (
     DEVICE_TYPE_SENSOR,
 )
 from custom_components.unifi_insights.data_transforms import NetworkPortFacts
+from tests.conftest import HA_UNDEFINED
 from tests.fixtures.entities import EntityCollector
 from tests.fixtures.facade_data import (
     with_camera,
@@ -1099,7 +1099,13 @@ class TestWanLinkBinarySensor:
         """Malformed WAN entries or a non-list WAN field create no sensors."""
         gw = {
             **mock_coordinator.data["devices"]["site1"]["gw"],
-            "wans": ["wan", {"name": "No key"}, {"key": "wan", "name": "WAN"}],
+            "wans": [
+                "wan",
+                {"name": "No key"},
+                {"key": 123, "name": "Int key"},
+                {"key": "   ", "name": "Blank key"},
+                {"key": "wan", "name": "WAN"},
+            ],
         }
         mock_coordinator.data = with_network_device(
             mock_coordinator.data, "site1", "gw", gw
@@ -1120,6 +1126,32 @@ class TestWanLinkBinarySensor:
             e for e in added_entities if isinstance(e, UnifiInsightsWanLinkBinarySensor)
         ]
         assert [(e._device_id, e._wan_key) for e in wan_sensors] == [("gw", "wan")]
+
+    async def test_wan_link_is_off_when_physical_up_is_false(
+        self, hass: HomeAssistant, mock_coordinator: MagicMock
+    ) -> None:
+        """UnifiInsightsWanLinkBinarySensor.is_on returns False when up is False."""
+        sensor = UnifiInsightsWanLinkBinarySensor(
+            coordinator=mock_coordinator,
+            site_id="site1",
+            device_id="gw",
+            wan_key="wan",
+            wan_name="WAN",
+        )
+        mock_coordinator.data = with_device_fields(
+            mock_coordinator.data,
+            "site1",
+            "gw",
+            wans=[
+                {
+                    "key": "wan",
+                    "name": "WAN",
+                    "connected": True,
+                    "up": False,
+                }
+            ],
+        )
+        assert sensor.is_on is False
 
 
 class TestSiteToSiteVpnBinarySensor:
@@ -1872,7 +1904,7 @@ class TestUnifiPortBinarySensor:
         assert sensor.translation_placeholders == {"port_label": "SFP+ 1"}
         assert getattr(sensor, "_attr_name", None) is None
 
-        assert sensor.entity_description.name in (None, UNDEFINED)
+        assert sensor.entity_description.name in (None, HA_UNDEFINED)
 
         sensor_fallback = UnifiPortBinarySensor(
             coordinator=mock_coordinator,
@@ -2320,6 +2352,7 @@ def test_every_binary_sensor_description_preserves_effective_category(
             "storage_nearly_full",
             "device_status",
             "wan_status",
+            "speedtest_in_progress",
             "camera_microphone",
             "sensor_mounted_incorrectly",
         }

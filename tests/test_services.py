@@ -42,6 +42,7 @@ from custom_components.unifi_insights.const import (
     DEFAULT_VOUCHER_NAME,
     DOMAIN,
     SERVICE_POWER_CYCLE_PORT,
+    SERVICE_RUN_SPEEDTEST,
 )
 from custom_components.unifi_insights.coordinators.access import (
     UnifiInsightsAccessCoordinator,
@@ -1052,6 +1053,7 @@ class TestAsyncSetupServices:
         assert hass.services.has_service(DOMAIN, SERVICE_REFRESH_DATA)
         assert hass.services.has_service(DOMAIN, SERVICE_RESTART_DEVICE)
         assert hass.services.has_service(DOMAIN, SERVICE_POWER_CYCLE_PORT)
+        assert hass.services.has_service(DOMAIN, SERVICE_RUN_SPEEDTEST)
         assert hass.services.has_service(DOMAIN, "set_hdr_mode")
         assert hass.services.has_service(DOMAIN, "set_video_mode")
         assert hass.services.has_service(DOMAIN, "set_mic_volume")
@@ -1092,6 +1094,7 @@ class TestAsyncUnloadServices:
         await async_unload_services(hass)
         assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH_DATA)
         assert not hass.services.has_service(DOMAIN, SERVICE_POWER_CYCLE_PORT)
+        assert not hass.services.has_service(DOMAIN, SERVICE_RUN_SPEEDTEST)
         assert not hass.services.has_service(DOMAIN, SERVICE_RECONNECT_CLIENT)
         assert not hass.services.has_service(DOMAIN, SERVICE_REMOVE_CLIENTS)
         for action in (

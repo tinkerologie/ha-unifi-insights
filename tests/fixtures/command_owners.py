@@ -66,7 +66,13 @@ DOORBELL_IDS = (SAMPLE_DOORBELL_CAMERA["id"], "doorbell_cam_2")
 
 # Read methods that return a list; every one is seeded empty first so an
 # unseeded read is an empty answer, never a MagicMock leaking into the data.
-_LIST_READ_PREFIXES = ("get_all", "list_", "get_legacy", "get_active_legacy")
+_LIST_READ_PREFIXES = (
+    "get_all",
+    "get_history",
+    "list_",
+    "get_legacy",
+    "get_active_legacy",
+)
 
 
 def _two_doorbell_chime() -> dict[str, Any]:
@@ -163,6 +169,7 @@ def seed_network_client(client: NonCallableMagicMock) -> None:
     client.reports.get_site_report.return_value = []
     client.stats.get_source.return_value = StatisticsSource("LEGACY")
     client.stats.get_recent_series.return_value = []
+    client.speedtest.get_history.return_value = []
 
 
 def seed_protect_client(client: NonCallableMagicMock) -> None:
