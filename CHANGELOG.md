@@ -7,11 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2026.12.3] - 2026-12-14
-
 ### Added
 
-- Add a read-only **Active WAN** sensor on gateway devices resolved from merged Classic API gateway WAN and uplink telemetry (`explicit` → `uplink_ip` → `uplink_interface` including `uplink_ifname` for PPPoE/tunnel links), with `display_name` and `match_source` attributes, `unknown` state on missing or ambiguous uplink data, and bounded reuse across transient Classic API fetch failures. [#582](https://github.com/tinkerologie/ha-unifi-insights/issues/582)
 - Add a default-enabled **Active WAN name** gateway sensor displaying the friendly WAN name qualified by its physical chassis port (`Port N`) from controller `physical_ports` / `port_table` metadata (synchronized with **Active WAN**'s `display_name` attribute), extend Active WAN resolution with `only_wan_up` → `only_wan_alive` fallbacks (returning `unknown` on ties), and add per-WAN diagnostic **WAN physical link** binary sensors (disabled by default) on multi-WAN gateways. [#586](https://github.com/tinkerologie/ha-unifi-insights/issues/586)
 - Add passive gateway speedtest sensors read from existing Classic API device data (zero new HTTP requests): default-enabled **Speedtest download** (`Mbit/s`), **Speedtest upload** (`Mbit/s`), and **Speedtest ping** (`ms`), plus diagnostic disabled-by-default **Speedtest last run** (UTC timestamp) and test-server metadata sensors (**Speedtest server provider**, **Speedtest server provider URL**, **Speedtest server city**, **Speedtest server country**). Parses `speedtest-status` atomically (falling back atomically to legacy `uplink` speedtest fields only when `speedtest-status` is absent, never mixing runs) and reads server details strictly from the `server` sub-object. [#590](https://github.com/tinkerologie/ha-unifi-insights/issues/590)
 - Add a gateway **WAN IPv6 address** (`wan_ipv6`) diagnostic sensor (disabled by default) reporting only routable IPv6 addresses (filtering `fe80::/10`, `::`, `::1`, multicast, and IPv4-mapped addresses across UniFi field variants with active uplink → matching WAN → gateway root fallback), add per-WAN diagnostic IPv4 and routable IPv6 sensors (disabled by default) on multi-WAN gateways, and redact IPv6 fields in Download Diagnostics. [#588](https://github.com/tinkerologie/ha-unifi-insights/issues/588)
@@ -28,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Remove Home Assistant 2026.12+ deprecations and adopt current compatibility best practices: avoid combining `async_update_reload_and_abort` with active config entry update listeners during reauth and reconfigure flows, replace deprecated `ATTR_BRIGHTNESS` / `ATTR_DURATION` / `ATTR_VOLUME_LEVEL` constants with `LightServiceArgument` and `SirenServiceArgument` (with fallback for HA 2026.9–2026.10), link Config and Drive Repair issues to their `config_entry_id`, raise `UpdateFailedUnreachable` on unreachable/timeout coordinator failures on HA 2026.12+ (logging once at `INFO`), and remove deprecated `DeviceInfo` mapping access, `UNDEFINED` imports, and config-entry-less device attachments in the test suite. [#587](https://github.com/tinkerologie/ha-unifi-insights/issues/587)
 - Fix gateway **WAN IP Address** (`wan_ip`) to prefer the active WAN uplink IPv4 address (falling back to the gateway's own IP only when uplink IP is unavailable), fix **WAN status** (`wan_status`) to report cross-checked WAN internet reachability when WAN data is present (falling back to gateway online state only when WAN data is absent), and cross-check WAN physical link state (`up`) in per-WAN **Connection** (`wan_link`) binary sensors so an unplugged WAN cable immediately reports disconnected. [#586](https://github.com/tinkerologie/ha-unifi-insights/issues/586)
+
+## [2026.12.3] - 2026-12-14
+
+### Added
+
+- Add a read-only **Active WAN** sensor on gateway devices resolved from merged Classic API gateway WAN and uplink telemetry (`explicit` → `uplink_ip` → `uplink_interface` including `uplink_ifname` for PPPoE/tunnel links), with `display_name` and `match_source` attributes, `unknown` state on missing or ambiguous uplink data, and bounded reuse across transient Classic API fetch failures. [#582](https://github.com/tinkerologie/ha-unifi-insights/issues/582)
+
+### Fixed
+
 - Report UniFi Drive **Disks at risk** as `unknown` instead of `0` when physical disks exist without `status` or `smart_status` telemetry, expose `unknown_health_disks` on both **Disks at risk** and **Storage problem**, and return `unknown` for **Storage problem** when neither pools nor disks report health telemetry. [#581](https://github.com/tinkerologie/ha-unifi-insights/issues/581)
 
 ## [2026.12.2] - 2026-12-12
