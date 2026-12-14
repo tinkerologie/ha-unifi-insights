@@ -2632,10 +2632,34 @@ class TestUnifiDeviceCoordinator:
         for _ in range(4):
             await coordinator.async_refresh()
             assert not coordinator.last_update_success
-        outage = f"Error fetching {DOMAIN}_device data: {detail}"
-        assert [
-            r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
-        ] == [outage]
+        from custom_components.unifi_insights.coordinators.base import (  # noqa: PLC0415
+            UNREACHABLE_UPDATE_ERROR,
+        )
+
+        is_unreachable = UNREACHABLE_UPDATE_ERROR is not UpdateFailed and isinstance(
+            error, (UniFiConnectionError, UniFiTimeoutError)
+        )
+        outage = (
+            f"{DOMAIN}_device is unavailable: {detail}"
+            if is_unreachable
+            else f"Error fetching {DOMAIN}_device data: {detail}"
+        )
+
+        def outage_records() -> list[str]:
+            return [
+                r.getMessage()
+                for r in caplog.records
+                if (
+                    r.levelno == logging.INFO
+                    if is_unreachable
+                    else r.levelno >= logging.WARNING
+                )
+                and r.getMessage() == outage
+            ]
+
+        assert outage_records() == [outage]
+        if is_unreachable:
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         require_mock(coordinator.network_client.devices.get_all).side_effect = None
         await coordinator.async_refresh()
         assert coordinator.last_update_success
@@ -2643,9 +2667,7 @@ class TestUnifiDeviceCoordinator:
         assert caplog.messages.count(recovery) == 1
         require_mock(coordinator.network_client.devices.get_all).side_effect = error
         await coordinator.async_refresh()
-        assert [
-            r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
-        ] == [outage, outage]
+        assert outage_records() == [outage, outage]
 
     async def test_legacy_fallback_logs_only_site_transitions(
         self,

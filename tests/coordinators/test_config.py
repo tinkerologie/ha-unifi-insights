@@ -3339,6 +3339,7 @@ class TestSectionBackoffAndStaleVisibility:
         assert "next_retry_in=600s" in caplog.text
         issue = issue_reg.async_get_issue(DOMAIN, issue_id)
         assert issue is not None
+        assert issue.config_entry_id == config.config_entry.entry_id
         assert issue.severity == ir.IssueSeverity.WARNING
         assert issue.translation_key == "config_section_stale"
         assert issue.translation_placeholders == {
