@@ -16,7 +16,12 @@ from unifi_official_api.network.models.client import ClientType
 from unifi_official_api.network.models.device import DeviceState
 from unifi_official_api.network.models.voucher import Voucher
 
-from custom_components.unifi_insights import entity, topology
+from custom_components.unifi_insights import (
+    data_transforms,
+    entity,
+    topology,
+    wan_transforms,
+)
 from custom_components.unifi_insights.console_identity import (
     normalize_mac as console_normalize_mac,
 )
@@ -1415,6 +1420,29 @@ def test_wan_transforms_imports_only_pure_modules() -> None:
             assert module.startswith("homeassistant.util"), module
         else:
             assert not module.startswith("custom_components"), module
+
+
+def test_wan_transforms_all_and_data_transforms_reexports() -> None:
+    """Every public def/class in wan_transforms is exported via both __all__ lists."""
+    path = (
+        Path(__file__).parents[1] / "custom_components/unifi_insights/wan_transforms.py"
+    )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    public_defs = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and not node.name.startswith("_")
+    }
+    wan_all = set(wan_transforms.__all__)
+    dt_all = set(data_transforms.__all__)
+
+    assert len(wan_transforms.__all__) == len(wan_all)
+    assert public_defs <= wan_all, sorted(public_defs - wan_all)
+    assert wan_all <= dt_all, sorted(wan_all - dt_all)
+    for name in wan_all:
+        assert hasattr(wan_transforms, name), name
+        assert hasattr(data_transforms, name), name
 
 
 @pytest.mark.parametrize(

@@ -176,11 +176,93 @@ jobs:
               }
             }
 
-            const changelogModified = changedFiles.some((f) => f.filename === "CHANGELOG.md");
+            const changelogFile = changedFiles.find((f) => f.filename === "CHANGELOG.md");
+            const changelogModified = Boolean(changelogFile);
             if (changedFiles.length > 0 && !changelogModified) {
               errors.push(
                 "CHANGELOG.md must be updated under [Unreleased] with details of the changes in this PR.",
               );
+            }
+
+            const manifestFile = changedFiles.find(
+              (f) => f.filename === "custom_components/unifi_insights/manifest.json",
+            );
+            const manifestVersionChanged = Boolean(
+              manifestFile &&
+                manifestFile.patch &&
+                manifestFile.patch
+                  .split("\n")
+                  .some(
+                    (line) =>
+                      (line.startsWith("+") || line.startsWith("-")) &&
+                      !line.startsWith("+++") &&
+                      !line.startsWith("---") &&
+                      /"version"\s*:/.test(line),
+                  ),
+            );
+
+            if (changelogFile && changelogFile.patch && !manifestVersionChanged) {
+              try {
+                const headRepo = context.payload.pull_request.head.repo;
+                const headOwner = (headRepo && headRepo.owner && headRepo.owner.login) || owner;
+                const headRepoName = (headRepo && headRepo.name) || repo;
+                const { data: changelogContent } = await github.rest.repos.getContent({
+                  owner: headOwner,
+                  repo: headRepoName,
+                  path: "CHANGELOG.md",
+                  ref: context.payload.pull_request.head.sha,
+                });
+
+                if (!Array.isArray(changelogContent) && changelogContent.content) {
+                  const changelogText = Buffer.from(changelogContent.content, "base64").toString("utf8");
+                  const changelogLines = changelogText.split(/\r?\n/);
+                  const unreleasedIdx = changelogLines.findIndex((line) => /^## \[Unreleased\]/i.test(line));
+                  const searchStart = unreleasedIdx >= 0 ? unreleasedIdx + 1 : 0;
+                  let firstReleaseLine = -1;
+                  for (let i = searchStart; i < changelogLines.length; i++) {
+                    if (/^## \[\d/.test(changelogLines[i])) {
+                      firstReleaseLine = i + 1;
+                      break;
+                    }
+                  }
+
+                  if (firstReleaseLine > 0) {
+                    const offendingLines = [];
+                    let currentNewLine = null;
+                    for (const patchLine of changelogFile.patch.split("\n")) {
+                      const hunkMatch = patchLine.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+                      if (hunkMatch) {
+                        currentNewLine = Number.parseInt(hunkMatch[1], 10);
+                        continue;
+                      }
+                      if (currentNewLine === null) continue;
+                      if (patchLine.startsWith("+") && !patchLine.startsWith("+++")) {
+                        if (currentNewLine >= firstReleaseLine) {
+                          offendingLines.push(currentNewLine);
+                        }
+                        currentNewLine++;
+                      } else if (patchLine.startsWith("-") && !patchLine.startsWith("---")) {
+                        continue;
+                      } else if (patchLine.startsWith("\\")) {
+                        continue;
+                      } else {
+                        currentNewLine++;
+                      }
+                    }
+
+                    if (offendingLines.length > 0) {
+                      const firstHeading = changelogLines[firstReleaseLine - 1].trim();
+                      const sampleLines = offendingLines.slice(0, 5).join(", ");
+                      errors.push(
+                        'CHANGELOG.md entries for non-release PRs must be added only under "## [Unreleased]" ' +
+                          `(found added line(s) at or after "${firstHeading}", line ${firstReleaseLine}: ${sampleLines}).`,
+                      );
+                    }
+                  }
+                }
+              } catch (err) {
+                core.warning(`Could not validate CHANGELOG.md release section boundaries: ${err.message}`);
+              }
             }
 
             const deprecatedPatternChecks = [

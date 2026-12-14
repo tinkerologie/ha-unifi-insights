@@ -253,13 +253,7 @@ def _match_explicit_active_wan(
     legacy_device: Mapping[str, Any],
     candidates: Mapping[str, _ActiveWanCandidate],
 ) -> tuple[bool, _ActiveWanCandidate | None]:
-    """
-    Resolve an explicit active WAN / interface field when present.
-
-    Returns ``(True, candidate)`` on a unique match, ``(True, None)`` when an
-    explicit field tied across multiple WANs (ambiguous), and ``(False, None)``
-    when no explicit field matched any candidate.
-    """
+    """Resolve an explicit active WAN / interface field when present."""
     raw_values: list[str] = [
         val
         for key in _EXPLICIT_ACTIVE_WAN_KEYS
@@ -384,18 +378,9 @@ def normalize_legacy_active_wan(
     """
     Resolve the active local WAN from a Classic API gateway record.
 
-    Resolution precedence:
-    1. Explicit active WAN / interface indicator on the gateway or uplink block.
-    2. Unique match of ``uplink.ip`` (excluding unspecified addresses) against
-       each WAN's reported IP.
-    3. Unique match of ``uplink.name`` / ``uplink.ifname`` against each WAN's
-       ``uplink_ifname`` first, then ``ifname`` / ``name``.
-    4. Sole WAN with physical link ``up`` (``only_wan_up``).
-    5. Sole WAN with cross-checked internet reachability (``only_wan_alive``).
-
-    Returns ``None`` whenever multiple WANs tie at an explicit/uplink step or
-    remain tied under multi-WAN active-active operation, or when no WAN is up
-    or reachable.
+    Precedence: explicit WAN/interface -> unique ``uplink.ip`` -> unique
+    ``uplink.name``/``ifname`` -> sole WAN ``up`` -> sole reachable WAN.
+    Returns ``None`` on ties or when no WAN is up or reachable.
     """
     candidates = _collect_wan_candidates(legacy_device)
     if not candidates:
@@ -535,14 +520,7 @@ def _valid_ipv4(value: object) -> str | None:
 
 
 def _routable_ipv6(value: object) -> str | None:
-    """
-    Return a canonical routable IPv6 address string, or None.
-
-    Rejects non-IPv6 values, link-local (``fe80::/10``), unspecified (``::``),
-    loopback (``::1``), multicast (``ff00::/8``), IPv4-mapped
-    (``::ffff:0:0/96``), and zone-scoped addresses. Strips optional CIDR
-    prefix length (for example ``/64``).
-    """
+    """Return canonical routable IPv6 (stripping CIDR), or None for non-routable."""
     text = _clean_text(value)
     if text is None or len(text) > _MAX_IP_TEXT_LEN:
         return None
@@ -576,12 +554,7 @@ def _extract_ipv6_from_mapping(entry: Mapping[str, Any]) -> str | None:
 
 
 def extract_routable_ipv6(block: Mapping[str, Any]) -> str | None:
-    """
-    Extract the first routable IPv6 address across UniFi field variants.
-
-    Checks scalar IPv6 keys first, then string/dict/list collection keys with
-    a bounded scan to guard against malformed controller payloads.
-    """
+    """Extract the first routable IPv6 address across UniFi scalar/collection keys."""
     for key in _IPV6_SCALAR_KEYS:
         if (addr := _routable_ipv6(block.get(key))) is not None:
             return addr
@@ -627,13 +600,7 @@ def normalize_legacy_wan_ip(
     *,
     active_wan: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """
-    Extract the active WAN IPv4 address from a Classic API gateway record.
-
-    Prefers ``uplink.ip`` when it is a valid non-unspecified IPv4 address;
-    otherwise falls back to the resolved active WAN's ``last_wan_interfaces``
-    or ``wan<n>`` IPv4 address when available.
-    """
+    """Extract active WAN IPv4 from ``uplink.ip`` or active WAN blocks."""
     uplink = legacy_device.get("uplink")
     if (
         isinstance(uplink, Mapping)
@@ -659,12 +626,7 @@ def normalize_legacy_wan_ip(
 
 
 def wan_ip_value(device: Mapping[str, Any]) -> str | None:
-    """
-    Return the active WAN uplink IPv4 address, falling back to gateway IP.
-
-    Checks merged ``wan_ip``, then ``uplink.ip``, then the active WAN's IP in
-    ``wans``, and finally falls back to the gateway device's own IP field.
-    """
+    """Return active WAN IPv4 (``wan_ip`` -> ``uplink.ip`` -> active WAN -> gateway)."""
     if (merged := _valid_ipv4(device.get("wan_ip"))) is not None:
         return merged
     uplink = device.get("uplink")
@@ -720,15 +682,7 @@ def normalize_legacy_wan_ipv6(
     *,
     active_wan: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """
-    Extract the active WAN routable IPv6 address from a Classic API gateway record.
-
-    Fallback order:
-    1. Active ``uplink`` block.
-    2. Matching WAN section (resolved ``active_wan``, or unique WAN matching
-       ``uplink.ip`` when ``active_wan`` is not provided).
-    3. Gateway root record.
-    """
+    """Extract active WAN routable IPv6 (``uplink`` -> matching WAN -> gateway root)."""
     uplink = legacy_device.get("uplink")
     if (
         isinstance(uplink, Mapping)
@@ -756,12 +710,7 @@ def normalize_legacy_wan_ipv6(
 
 
 def wan_ipv6_value(device: Mapping[str, Any]) -> str | None:
-    """
-    Return the active WAN routable IPv6 address for a gateway device.
-
-    Checks merged ``wan_ipv6``, then ``uplink``, then the active WAN entry in
-    ``wans``, and finally the gateway root record.
-    """
+    """Return active WAN IPv6 (``wan_ipv6`` -> ``uplink`` -> active WAN -> root)."""
     if (merged := _routable_ipv6(device.get("wan_ipv6"))) is not None:
         return merged
     uplink = device.get("uplink")
@@ -802,12 +751,7 @@ def wan_entry_reachable(wan: Mapping[str, Any]) -> bool:
 
 
 def wan_internet_reachable(device: Mapping[str, Any]) -> bool | None:
-    """
-    Return whether any WAN on the device has working internet reachability.
-
-    Returns ``None`` when the device has no merged WAN entries so callers can
-    distinguish absent WAN telemetry from a gateway whose WANs are all down.
-    """
+    """Return whether any merged WAN is reachable, or None when no WANs exist."""
     wans = device.get("wans")
     if not isinstance(wans, list):
         return None
@@ -831,15 +775,8 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
     """
     Return per-WAN connection state from a legacy gateway record.
 
-    The controller's per-WAN reachability lives in ``last_wan_status``
-    ({"WAN": "online"}) and ``last_wan_interfaces`` ({"WAN": {"ip": ...,
-    "alive": true}}), keyed by the same WAN names the UniFi UI shows. A WAN
-    that is configured but not in use does not appear in either.
-
-    The corresponding physical ``wan1..wanN`` block (when present) supplies the
-    physical link state ``up`` and fallback IPv4/IPv6 addresses; when ``up`` is
-    explicitly ``False``, cached reachability is overridden to disconnected so
-    an unplugged cable reports offline immediately.
+    Combines ``last_wan_status``, ``last_wan_interfaces``, and ``wan1..wanN``
+    (where ``up=False`` overrides cached reachability to disconnected).
     """
     statuses = legacy_device.get("last_wan_status")
     interfaces = legacy_device.get("last_wan_interfaces")
@@ -933,14 +870,7 @@ def wan_display_label(wan: Mapping[str, Any]) -> str:
 def normalize_legacy_wan_geo(
     legacy_device: Mapping[str, Any],
 ) -> dict[str, dict[str, str]]:
-    """
-    Extract per-WAN local ISP geolocation from Classic API gateway blocks.
-
-    Reads ``geo_info``, ``active_geo_info``, and ``last_geo_info`` in order.
-    Earlier blocks win per field; later blocks only fill fields left unset.
-    Only bounded, allowlisted ISP identity/location fields are retained so raw
-    coordinates and public IP addresses are never copied into the snapshot.
-    """
+    """Extract allowlisted per-WAN ISP geolocation across ``geo_info`` blocks."""
     merged: dict[str, dict[str, str]] = {}
     for block_name in _WAN_GEO_INFO_BLOCKS:
         block = legacy_device.get(block_name)
@@ -1160,14 +1090,7 @@ def _build_speedtest_record(
     source_interface: str | None = None,
     server: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """
-    Assemble one atomic gateway speedtest record, dropping unrun zero stubs.
-
-    Controllers report all-zero metrics with ``rundate=0`` before any speedtest
-    has ever run. Those map to ``None`` (``unknown`` in Home Assistant), while
-    a legitimate ``0`` metric from a run with a positive timestamp or another
-    positive measurement is preserved.
-    """
+    """Assemble one atomic gateway speedtest record, dropping unrun zero stubs."""
     has_positive_metric = any(
         val is not None and val > 0 for val in (download_mbps, upload_mbps, ping_ms)
     )
@@ -1198,15 +1121,7 @@ def _build_speedtest_record(
 def normalize_legacy_speedtest(
     legacy_device: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    """
-    Parse passive gateway speedtest telemetry atomically from Classic API data.
-
-    Reads ``speedtest-status`` as a single atomic record when present as a
-    non-empty mapping. Falls back to legacy ``uplink`` speedtest fields as a
-    single atomic record ONLY when ``speedtest-status`` is absent, so fields
-    from two different runs are never mixed. Server metadata is read strictly
-    from ``speedtest-status["server"]``.
-    """
+    """Parse passive speedtest atomically (``speedtest-status`` or ``uplink``)."""
     raw_status = legacy_device.get("speedtest-status")
     if isinstance(raw_status, Mapping) and raw_status:
         return _build_speedtest_record(
@@ -1986,3 +1901,56 @@ def speedtest_timestamp_advanced(
     if after_gw is None:
         return False
     return baseline_max is None or after_gw > baseline_max
+
+
+__all__ = [
+    "SPEEDTEST_ATTRIBUTION_VERSION",
+    "SPEEDTEST_SERVER_ATTRIBUTIONS",
+    "SPEEDTEST_THROUGHPUT_ATTRIBUTIONS",
+    "active_wan_attributes",
+    "active_wan_name_value",
+    "active_wan_value",
+    "canonical_wan_id",
+    "clean_wan_interface_name",
+    "extract_routable_ipv6",
+    "normalize_legacy_active_wan",
+    "normalize_legacy_speedtest",
+    "normalize_legacy_wan_geo",
+    "normalize_legacy_wan_interfaces",
+    "normalize_legacy_wan_ip",
+    "normalize_legacy_wan_ipv6",
+    "normalize_legacy_wans",
+    "normalize_speedtest_interface",
+    "normalize_v2_speedtest_records",
+    "reconcile_gateway_speedtest",
+    "speedtest_download_value",
+    "speedtest_in_progress_value",
+    "speedtest_last_run_value",
+    "speedtest_ping_value",
+    "speedtest_server_city_value",
+    "speedtest_server_country_value",
+    "speedtest_server_provider_url_value",
+    "speedtest_server_provider_value",
+    "speedtest_timestamp_advanced",
+    "speedtest_timestamp_snapshot",
+    "speedtest_upload_value",
+    "valid_wan_entries",
+    "validate_restored_speedtest_state",
+    "wan_asn_value",
+    "wan_city_value",
+    "wan_country_value",
+    "wan_display_label",
+    "wan_entry_ipv4_value",
+    "wan_entry_ipv6_value",
+    "wan_entry_reachable",
+    "wan_geo_entry_field",
+    "wan_geo_field_for_wan",
+    "wan_internet_reachable",
+    "wan_ip_value",
+    "wan_ipv6_value",
+    "wan_isp_organization_value",
+    "wan_isp_value",
+    "wan_speedtest_attribution",
+    "wan_speedtest_record",
+    "wan_speedtest_value",
+]

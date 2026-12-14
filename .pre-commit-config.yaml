@@ -68,3 +68,15 @@ repos:
         language: system
         pass_filenames: false
         files: ^custom_components/.+\.py$
+      - id: pyright
+        name: pyright
+        entry: ./script/type-check
+        language: system
+        pass_filenames: false
+        files: ^(custom_components|tests)/.+\.py$
+      - id: hassfest
+        name: hassfest
+        entry: bash -c 'if [ -d .local/ha-core ]; then ./script/hassfest; fi'
+        language: system
+        pass_filenames: false
+        files: ^custom_components/unifi_insights/(manifest\.json|strings\.json|translations/.+\.json|services\.yaml|icons\.json)$

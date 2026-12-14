@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import logging
 import sys
@@ -167,3 +168,71 @@ def test_report_patterns_ignore_other_integrations(smoke: Any, message: str) -> 
     for handler in _handlers(smoke):
         _emit(handler, message)
         assert handler.reports == []
+
+
+_INTEGRATION_ROOT = (
+    Path(__file__).resolve().parents[1] / "custom_components" / "unifi_insights"
+)
+_EXEMPT_PLATFORM_MODULES: frozenset[str] = frozenset(
+    {
+        "alarm_control_panel.py",
+        "binary_sensor.py",
+        "button.py",
+        "camera.py",
+        "cover.py",
+        "device_tracker.py",
+        "event.py",
+        "image.py",
+        "light.py",
+        "lock.py",
+        "media_player.py",
+        "number.py",
+        "select.py",
+        "sensor.py",
+        "siren.py",
+        "switch.py",
+        "update.py",
+    }
+)
+_DEFAULT_NON_PLATFORM_LINE_CAP = 2000
+_LEGACY_LINE_CAPS: dict[str, int] = {
+    "coordinators/device.py": 3200,
+    "data_transforms.py": 2700,
+    "coordinators/protect_events.py": 2150,
+    "coordinators/protect.py": 2100,
+}
+
+
+def test_non_platform_modules_respect_line_count_caps() -> None:
+    """Enforce ADR-011 non-platform module line-count caps (<= 2,000 or legacy cap)."""
+    violations: list[str] = []
+    for path in sorted(_INTEGRATION_ROOT.rglob("*.py")):
+        rel = path.relative_to(_INTEGRATION_ROOT).as_posix()
+        if rel in _EXEMPT_PLATFORM_MODULES:
+            continue
+        line_count = len(path.read_text(encoding="utf-8").splitlines())
+        cap = _LEGACY_LINE_CAPS.get(rel, _DEFAULT_NON_PLATFORM_LINE_CAP)
+        if line_count > cap:
+            violations.append(f"{rel}: {line_count} lines (cap {cap})")
+    assert not violations, (
+        "Non-platform modules exceeded ADR-011 line-count cap: " + ", ".join(violations)
+    )
+
+
+def test_entity_and_description_classes_use_unifi_prefix() -> None:
+    """Every top-level *Entity and *EntityDescription class starts with 'Unifi'."""
+    violations: list[str] = []
+    for path in sorted(_INTEGRATION_ROOT.rglob("*.py")):
+        rel = path.relative_to(_INTEGRATION_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        violations.extend(
+            f"{rel}:{node.lineno} {node.name}"
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name.endswith(("Entity", "EntityDescription"))
+            and not node.name.startswith("Unifi")
+        )
+    assert not violations, (
+        "Entity/EntityDescription classes must start with 'Unifi': "
+        + ", ".join(violations)
+    )
