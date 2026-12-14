@@ -106,6 +106,30 @@
       "speedtest_server_country": {
         "default": "mdi:earth"
       },
+      "per_wan_speedtest_download": {
+        "default": "mdi:download-network"
+      },
+      "per_wan_speedtest_upload": {
+        "default": "mdi:upload-network"
+      },
+      "per_wan_speedtest_ping": {
+        "default": "mdi:timer-outline"
+      },
+      "per_wan_speedtest_last_run": {
+        "default": "mdi:clock-outline"
+      },
+      "per_wan_speedtest_server_provider": {
+        "default": "mdi:server-network"
+      },
+      "per_wan_speedtest_server_provider_url": {
+        "default": "mdi:web"
+      },
+      "per_wan_speedtest_server_city": {
+        "default": "mdi:city"
+      },
+      "per_wan_speedtest_server_country": {
+        "default": "mdi:earth"
+      },
       "wan_isp": {
         "default": "mdi:web"
       },

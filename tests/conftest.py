@@ -118,6 +118,10 @@ def _create_mock_network_client() -> MagicMock:
     client.stats.get_source = AsyncMock(return_value=StatisticsSource("LEGACY"))
     client.stats.get_recent_series = AsyncMock(return_value=[])
 
+    # Setup speedtest namespace
+    client.speedtest = MagicMock()
+    client.speedtest.get_history = AsyncMock(return_value=[])
+
     # Legacy methods (keeping for backwards compatibility in tests)
     client.restart_device = AsyncMock(return_value=True)
     client.authorize_guest = AsyncMock(return_value=True)

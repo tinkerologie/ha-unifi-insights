@@ -604,6 +604,30 @@
       "speedtest_server_country": {
         "name": "Speedtest server country"
       },
+      "per_wan_speedtest_download": {
+        "name": "{wan_name} speedtest download"
+      },
+      "per_wan_speedtest_upload": {
+        "name": "{wan_name} speedtest upload"
+      },
+      "per_wan_speedtest_ping": {
+        "name": "{wan_name} speedtest ping"
+      },
+      "per_wan_speedtest_last_run": {
+        "name": "{wan_name} speedtest last run"
+      },
+      "per_wan_speedtest_server_provider": {
+        "name": "{wan_name} speedtest server provider"
+      },
+      "per_wan_speedtest_server_provider_url": {
+        "name": "{wan_name} speedtest server provider URL"
+      },
+      "per_wan_speedtest_server_city": {
+        "name": "{wan_name} speedtest server city"
+      },
+      "per_wan_speedtest_server_country": {
+        "name": "{wan_name} speedtest server country"
+      },
       "wan_isp": {
         "name": "WAN ISP"
       },

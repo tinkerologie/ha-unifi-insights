@@ -1127,7 +1127,10 @@ def _is_wan_gateway_record(device: Mapping[str, Any]) -> bool:
     wan_geo = device.get("wan_geo")
     if isinstance(wan_geo, Mapping) and bool(wan_geo):
         return True
-    return isinstance(device.get("speedtest"), Mapping)
+    if isinstance(device.get("speedtest"), Mapping):
+        return True
+    speedtest_by_wan = device.get("speedtest_by_wan")
+    return isinstance(speedtest_by_wan, Mapping) and bool(speedtest_by_wan)
 
 
 def _build_local_geo_derived(
@@ -1171,8 +1174,30 @@ def _build_local_geo_derived(
     return summary, geo_wan_ids
 
 
-def _build_speedtest_derived(device: Mapping[str, Any]) -> dict[str, Any]:
-    """Build allowlisted passive speedtest source and capability metadata."""
+def _speedtest_record_has_data(record: Mapping[str, Any]) -> bool:
+    """Return True when one normalized speedtest record holds any metric or server."""
+    wrapped = {"speedtest": record}
+    return any(
+        getter(wrapped) is not None
+        for getter in (
+            speedtest_download_value,
+            speedtest_upload_value,
+            speedtest_ping_value,
+            speedtest_last_run_value,
+            speedtest_server_provider_value,
+            speedtest_server_provider_url_value,
+            speedtest_server_city_value,
+            speedtest_server_country_value,
+        )
+    )
+
+
+def _build_speedtest_derived(
+    device: Mapping[str, Any],
+    *,
+    v2_speedtest_supported: bool | None = None,
+) -> dict[str, Any]:
+    """Build allowlisted speedtest source, capability, and per-WAN presence metadata."""
     record = device.get("speedtest")
     record_map = record if isinstance(record, Mapping) else None
     has_download = speedtest_download_value(device) is not None
@@ -1188,6 +1213,23 @@ def _build_speedtest_derived(device: Mapping[str, Any]) -> dict[str, Any]:
         "country": speedtest_server_country_value(device) is not None,
     }
     has_server = any(server_fields_present.values())
+
+    per_wan_keys: set[str] = set()
+    raw_by_wan = device.get("speedtest_by_wan")
+    if isinstance(raw_by_wan, Mapping):
+        for raw_wan_key, wan_record in sorted(
+            raw_by_wan.items(), key=lambda kv: str(kv[0])
+        ):
+            if len(per_wan_keys) >= _MAX_WAN_DERIVED_WANS:
+                break
+            if not isinstance(raw_wan_key, str) or not isinstance(wan_record, Mapping):
+                continue
+            canonical_id = _safe_canonical_wan_id(raw_wan_key)
+            if canonical_id is None or canonical_id == "other":
+                continue
+            if _speedtest_record_has_data(wan_record):
+                per_wan_keys.add(canonical_id)
+
     available = any(
         (
             has_download,
@@ -1196,6 +1238,7 @@ def _build_speedtest_derived(device: Mapping[str, Any]) -> dict[str, Any]:
             has_last_run,
             has_source_interface,
             has_server,
+            bool(per_wan_keys),
         )
     )
     raw_source = record_map.get("source") if record_map is not None else None
@@ -1205,9 +1248,14 @@ def _build_speedtest_derived(device: Mapping[str, Any]) -> dict[str, Any]:
         source = "other"
     else:
         source = None
+    v2_supported = (
+        v2_speedtest_supported if isinstance(v2_speedtest_supported, bool) else None
+    )
     return {
         "available": available,
         "source": source,
+        "v2_speedtest_supported": v2_supported,
+        "per_wan_keys": sorted(per_wan_keys),
         "has_download": has_download,
         "has_upload": has_upload,
         "has_ping": has_ping,
@@ -1222,6 +1270,8 @@ def _build_gateway_wan_derived(
     site_index: int,
     gateway_index: int,
     device: Mapping[str, Any],
+    *,
+    v2_speedtest_supported: bool | None = None,
 ) -> dict[str, Any]:
     """Build a strictly allowlisted derived WAN diagnostic summary for one gateway."""
     active_raw = device.get("active_wan")
@@ -1294,12 +1344,16 @@ def _build_gateway_wan_derived(
         "has_wan_ipv6": has_wan_ipv6,
         "wans": wan_entries,
         "local_geo": local_geo,
-        "speedtest": _build_speedtest_derived(device),
+        "speedtest": _build_speedtest_derived(
+            device, v2_speedtest_supported=v2_speedtest_supported
+        ),
     }
 
 
 def build_wan_derived_diagnostics(
     raw_devices: Any,
+    *,
+    v2_speedtest_supported: bool | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build a bounded, privacy-safe derived WAN diagnostic summary per gateway.
@@ -1323,7 +1377,12 @@ def build_wan_derived_diagnostics(
             if not isinstance(device, Mapping) or not _is_wan_gateway_record(device):
                 continue
             summaries.append(
-                _build_gateway_wan_derived(site_index, gateway_index, device)
+                _build_gateway_wan_derived(
+                    site_index,
+                    gateway_index,
+                    device,
+                    v2_speedtest_supported=v2_speedtest_supported,
+                )
             )
             gateway_index += 1
             if len(summaries) >= _MAX_WAN_DERIVED_GATEWAYS:
@@ -1506,13 +1565,27 @@ async def async_get_config_entry_diagnostics(
     config_section_failures = (
         raw_section_failures if isinstance(raw_section_failures, list) else []
     )
+    device_coordinator = getattr(data, "device_coordinator", None)
+    raw_v2_speedtest_supported = (
+        getattr(device_coordinator, "v2_speedtest_supported", None)
+        if device_coordinator is not None
+        else None
+    )
+    v2_speedtest_supported = (
+        raw_v2_speedtest_supported
+        if isinstance(raw_v2_speedtest_supported, bool)
+        else None
+    )
     diagnostics_data: dict[str, Any] = {
         "library_version": library_version,
         "connection": connection_info,
         "websocket": websocket_info,
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
         "data": _redact_coordinator_data(facade_data),
-        "wan_derived": build_wan_derived_diagnostics(facade_data.get("devices")),
+        "wan_derived": build_wan_derived_diagnostics(
+            facade_data.get("devices"),
+            v2_speedtest_supported=v2_speedtest_supported,
+        ),
         "internet_activity_status": build_internet_activity_status_diagnostics(
             raw_status
         ),

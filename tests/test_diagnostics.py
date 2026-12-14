@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -16,11 +17,11 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.helpers.json import ExtendedJSONEncoder, JSONEncoder
 from pytest_homeassistant.common import MockConfigEntry
-from unifi_official_api import UniFiResponseError, __version__
+from unifi_official_api import UniFiNotFoundError, UniFiResponseError, __version__
 from unifi_official_api.access.models import AccessDevice, AccessDoor, AccessUser
 from unifi_official_api.const import SENSITIVE_CREDENTIAL_KEYS
 from unifi_official_api.innerspace import InnerSpaceAccessPoint, InnerSpaceFloorPlan
-from unifi_official_api.network import UniFiNetworkClient
+from unifi_official_api.network import SpeedtestResult, UniFiNetworkClient
 from unifi_official_api.network.models.client import Client
 from unifi_official_api.protect import UniFiProtectClient
 from unifi_official_api.protect.models import ExternalArmProfile
@@ -2311,6 +2312,8 @@ async def test_diagnostics_wan_derived_end_to_end_summary_and_redaction(
             "speedtest": {
                 "available": True,
                 "source": "speedtest_status",
+                "v2_speedtest_supported": True,
+                "per_wan_keys": ["WAN1"],
                 "has_download": True,
                 "has_upload": True,
                 "has_ping": True,
@@ -2538,6 +2541,8 @@ async def test_diagnostics_redacts_raw_legacy_wan_geo_and_speedtest_fields(
             "speedtest": {
                 "available": True,
                 "source": "uplink",
+                "v2_speedtest_supported": None,
+                "per_wan_keys": [],
                 "has_download": True,
                 "has_upload": True,
                 "has_ping": True,
@@ -2730,3 +2735,150 @@ def test_build_wan_derived_diagnostics_bounds_gateway_count() -> None:
     summaries = build_wan_derived_diagnostics(raw_devices)
     assert len(summaries) == 32
     assert [s["gateway_index"] for s in summaries] == list(range(32))
+
+
+async def test_diagnostics_wan_derived_v2_speedtest_capability_and_redaction(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    enable_custom_integrations: Any,
+) -> None:
+    """Report v2_speedtest_supported and per_wan_keys in wan_derived with redaction."""
+    gateway_mac = SAMPLE_UDM_PRO_OVERVIEW_API["macAddress"]
+    legacy_gateway = {
+        "mac": gateway_mac,
+        "type": "udm",
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ip": "198.51.100.10", "ifname": "eth8", "up": True},
+        "wan2": {"ip": "203.0.113.20", "ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 0.0,
+            "xput_upload": 0.0,
+            "latency": 0,
+            "rundate": 0,
+        },
+    }
+
+    network = autospec_client(UniFiNetworkClient)
+    seed_network_client(network)
+    network.devices.get_all.return_value = [copy.deepcopy(SAMPLE_UDM_PRO_OVERVIEW_API)]
+    network.devices.get_statistics.return_value = copy.deepcopy(SAMPLE_UDM_PRO_STATS)
+    network.devices.get_legacy_site_devices.return_value = [legacy_gateway]
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=datetime(2026, 12, 14, 1, 0, tzinfo=UTC),
+            server={
+                "provider": "PerWanSecretProvider",
+                "provider_url": "https://perwan.secret.example/test",
+                "city": "PerWanSecretCity",
+                "country": "PerWanSecretCountry",
+            },
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            interface_name="eth9",
+            download_mbps=120.0,
+            upload_mbps=30.0,
+            latency_ms=14.0,
+            timestamp=datetime(2026, 12, 14, 1, 5, tzinfo=UTC),
+        ),
+    ]
+    protect = autospec_client(UniFiProtectClient)
+    seed_protect_client(protect)
+
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=protect),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    st_diag = diagnostics["wan_derived"][0]["speedtest"]
+    assert st_diag["v2_speedtest_supported"] is True
+    assert st_diag["source"] == "v2_history"
+    assert st_diag["per_wan_keys"] == ["WAN1", "WAN2"]
+
+    full_dump = json.dumps(diagnostics, default=str)
+    for secret in (
+        "PerWanSecretProvider",
+        "perwan.secret.example",
+        "PerWanSecretCity",
+        "PerWanSecretCountry",
+    ):
+        assert secret not in full_dump
+
+    # Reload with HTTP 404 -> v2_speedtest_supported latches to False in diagnostics.
+    network.speedtest.get_history.side_effect = UniFiNotFoundError("not found")
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=protect),
+        ),
+    ):
+        await hass.config_entries.async_reload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    diagnostics_unsupported = await async_get_config_entry_diagnostics(
+        hass, mock_config_entry
+    )
+    assert (
+        diagnostics_unsupported["wan_derived"][0]["speedtest"]["v2_speedtest_supported"]
+        is False
+    )
+
+    # Hostile speedtest_by_wan keys are ignored and bounded safely.
+    hostile_summaries = build_wan_derived_diagnostics(
+        {
+            "site-1": {
+                "gw-by-wan-only": {
+                    "speedtest_by_wan": {
+                        123: {"download_mbps": 100.0},
+                        "evil.example": {"download_mbps": 100.0},
+                        "WAN1": "not-a-mapping",
+                        "WAN2": {"source": "v2_history"},
+                        "WAN3": {"source": "v2_history", "download_mbps": 250.0},
+                    }
+                }
+            }
+        },
+        v2_speedtest_supported=False,
+    )
+    assert len(hostile_summaries) == 1
+    assert hostile_summaries[0]["speedtest"]["v2_speedtest_supported"] is False
+    assert hostile_summaries[0]["speedtest"]["per_wan_keys"] == ["WAN3"]
+    assert hostile_summaries[0]["speedtest"]["available"] is True
+    assert "evil.example" not in json.dumps(hostile_summaries)
+
+    bounded_by_wan = build_wan_derived_diagnostics(
+        {
+            "site-1": {
+                "gw-many-wans": {
+                    "speedtest_by_wan": {
+                        f"WAN{i}": {"download_mbps": float(i)} for i in range(1, 25)
+                    }
+                }
+            }
+        }
+    )
+    assert len(bounded_by_wan[0]["speedtest"]["per_wan_keys"]) == 16
