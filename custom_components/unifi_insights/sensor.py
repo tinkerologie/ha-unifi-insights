@@ -2407,53 +2407,76 @@ class UnifiInsightsWanSpeedtestSensor(UnifiInsightsEntity, RestoreSensor):
         """Restore verified v2 per-WAN speedtest state across HA restarts."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
-        if last_state is None:
-            return
-        last_sensor_data = await self.async_get_last_sensor_data()
-        extra_value = (
-            last_sensor_data.native_value if last_sensor_data is not None else None
-        )
-        validated = validate_restored_speedtest_state(
-            last_state.state,
-            extra_value,
-            last_state.attributes,
-            field=self.entity_description.speedtest_field,
+        if last_state is not None:
+            last_sensor_data = await self.async_get_last_sensor_data()
+            extra_value = (
+                last_sensor_data.native_value if last_sensor_data is not None else None
+            )
+            validated = validate_restored_speedtest_state(
+                last_state.state,
+                extra_value,
+                last_state.attributes,
+                field=self.entity_description.speedtest_field,
+                is_server_field=self.entity_description.is_server_field,
+            )
+            if validated is not None:
+                (
+                    self._restored_value,
+                    self._restored_attributed_by,
+                    self._restored_last_run,
+                ) = validated
+        self._latch_live_reading()
+
+    def _live_reading(
+        self,
+    ) -> tuple[float | datetime | str | None, str | None, float | None]:
+        """Return ``(value, attributed_by, last_run_epoch)`` from live data."""
+        device = network_device(self.coordinator.data, self._site_id, self._device_id)
+        if device is None:
+            return (None, None, None)
+        live_value = wan_speedtest_value(
+            device,
+            self._wan_key,
+            self.entity_description.speedtest_field,
             is_server_field=self.entity_description.is_server_field,
         )
-        if validated is not None:
-            (
-                self._restored_value,
-                self._restored_attributed_by,
-                self._restored_last_run,
-            ) = validated
+        live_attr, live_ts = wan_speedtest_attribution(
+            device,
+            self._wan_key,
+            is_server_field=self.entity_description.is_server_field,
+        )
+        return (live_value, live_attr, live_ts)
+
+    def _is_older_than_cached(self, live_ts: float | None) -> bool:
+        """Return True when a live reading would regress past the cached timestamp."""
+        return (
+            self._restored_value is not None
+            and self._restored_last_run is not None
+            and (live_ts is None or live_ts < self._restored_last_run)
+        )
+
+    def _latch_live_reading(self) -> None:
+        """Promote any accepted live reading into the monotonic fallback cache."""
+        live_value, live_attr, live_ts = self._live_reading()
+        if live_value is None or self._is_older_than_cached(live_ts):
+            return
+        self._restored_value = live_value
+        self._restored_attributed_by = live_attr
+        self._restored_last_run = live_ts
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Latch newest live speedtest reading before publishing updated state."""
+        self._latch_live_reading()
+        super()._handle_coordinator_update()
 
     def _resolved_reading(
         self,
     ) -> tuple[float | datetime | str | None, str | None, float | None, bool]:
         """Return ``(value, attributed_by, last_run_epoch, is_restored)``."""
-        device = network_device(self.coordinator.data, self._site_id, self._device_id)
-        live_value: float | datetime | str | None = None
-        live_attr: str | None = None
-        live_ts: float | None = None
-        if device is not None:
-            live_value = wan_speedtest_value(
-                device,
-                self._wan_key,
-                self.entity_description.speedtest_field,
-                is_server_field=self.entity_description.is_server_field,
-            )
-            live_attr, live_ts = wan_speedtest_attribution(
-                device,
-                self._wan_key,
-                is_server_field=self.entity_description.is_server_field,
-            )
-
+        live_value, live_attr, live_ts = self._live_reading()
         if live_value is not None:
-            if (
-                self._restored_value is not None
-                and self._restored_last_run is not None
-                and (live_ts is None or live_ts < self._restored_last_run)
-            ):
+            if self._is_older_than_cached(live_ts):
                 return (
                     self._restored_value,
                     self._restored_attributed_by,

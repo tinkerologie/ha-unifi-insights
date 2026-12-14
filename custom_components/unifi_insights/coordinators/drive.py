@@ -461,13 +461,20 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         for result in (storage_result, device_result):
             if isinstance(result, BaseException):
+                is_unreachable = isinstance(
+                    result, (UniFiConnectionError, UniFiTimeoutError)
+                )
+                ha_logs_unreachable = (
+                    is_unreachable and UNREACHABLE_UPDATE_ERROR is not UpdateFailed
+                )
                 if not self._unavailable_logged:
                     self._unavailable_logged = True
-                    _LOGGER.info(
-                        "UniFi Drive is unavailable (%s)", type(result).__name__
-                    )
+                    if not ha_logs_unreachable:
+                        _LOGGER.info(
+                            "UniFi Drive is unavailable (%s)", type(result).__name__
+                        )
                 msg = f"Error fetching UniFi Drive data ({type(result).__name__})"
-                if isinstance(result, (UniFiConnectionError, UniFiTimeoutError)):
+                if is_unreachable:
                     raise UNREACHABLE_UPDATE_ERROR(msg) from result
                 raise UpdateFailed(msg) from result
 

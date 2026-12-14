@@ -1320,3 +1320,183 @@ async def test_device_coordinator_prunes_stale_gateway_caches_in_active_site(
     assert new_key in device_coord._latched_speedtest_by_wan
     assert new_key in device_coord._latched_gateway_speedtest
     assert new_key in device_coord._wan_interfaces
+
+
+def test_speedtest_timestamp_advanced_ignores_failover_gateway_shift() -> None:
+    """Failover changing __gateway__ without a per-WAN advance never finishes early."""
+    # Failover from WAN1(T=100) to WAN2(T=200) shifts __gateway__ 100 -> 200.
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 100.0, "WAN1": 100.0, "WAN2": 200.0},
+            {"__gateway__": 200.0, "WAN1": 100.0, "WAN2": 200.0},
+        )
+        is False
+    )
+    # Genuine advance on WAN2 completes immediately.
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 100.0, "WAN1": 100.0, "WAN2": 200.0},
+            {"__gateway__": 300.0, "WAN1": 100.0, "WAN2": 300.0},
+        )
+        is True
+    )
+    # Newly appearing WAN with stale timestamp <= baseline_max does NOT complete.
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 200.0, "WAN1": 200.0},
+            {"__gateway__": 200.0, "WAN1": 200.0, "WAN2": 150.0},
+        )
+        is False
+    )
+    # Newly appearing WAN strictly newer than baseline_max completes.
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 200.0, "WAN1": 200.0},
+            {"__gateway__": 250.0, "WAN1": 200.0, "WAN2": 250.0},
+        )
+        is True
+    )
+    # Newly appearing WAN from empty baseline completes.
+    assert speedtest_timestamp_advanced({}, {"WAN1": 100.0}) is True
+    # Gateway-only snapshots (no concrete per-WAN keys in either snapshot).
+    assert speedtest_timestamp_advanced({}, {}) is False
+    assert speedtest_timestamp_advanced({"__gateway__": 100.0}, {}) is False
+    assert (
+        speedtest_timestamp_advanced({"__gateway__": 100.0}, {"__gateway__": 100.0})
+        is False
+    )
+    assert (
+        speedtest_timestamp_advanced({"__gateway__": 100.0}, {"__gateway__": 200.0})
+        is True
+    )
+    assert speedtest_timestamp_advanced({}, {"__gateway__": 100.0}) is True
+
+
+async def test_speedtest_watcher_does_not_falsely_finish_on_wan_failover(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Failover from WAN1(T=100) to WAN2(T=200) during watcher keeps watcher active."""
+    t_wan1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_wan2_old = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    t_wan2_new = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+
+    wan1_active_legacy = _legacy_dual_wan_gateway(rundate=int(t_wan1.timestamp()))
+    wan2_active_legacy = copy.deepcopy(wan1_active_legacy)
+    wan2_active_legacy["uplink"] = {
+        "ip": "203.0.113.20",
+        "name": "eth9",
+        "up": True,
+    }
+
+    network = _network_client(wan1_active_legacy)
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=500.0,
+            upload_mbps=90.0,
+            latency_ms=5.0,
+            timestamp=t_wan1,
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            download_mbps=250.0,
+            upload_mbps=40.0,
+            latency_ms=12.0,
+            timestamp=t_wan2_old,
+        ),
+    ]
+    await _setup_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.device_coordinator
+
+    poll_count = 0
+    saw_in_progress_after_failover = False
+
+    async def _step_sleep(_seconds: float) -> None:
+        nonlocal poll_count, saw_in_progress_after_failover
+        poll_count += 1
+        if poll_count == 1:
+            # Poll 1: Failover to WAN2 (T=200) without any new speedtest!
+            network.devices.get_legacy_site_devices.return_value = [wan2_active_legacy]
+        elif poll_count == 2:
+            # Poll 1 did NOT falsely finish -> watcher is still active here!
+            saw_in_progress_after_failover = device_coord.is_speedtest_in_progress(
+                "default", _GATEWAY_ID
+            )
+            # Poll 2: Genuine new speedtest finishes on WAN2 (T=300).
+            network.speedtest.get_history.return_value = [
+                SpeedtestResult(
+                    wan_networkgroup="WAN",
+                    download_mbps=500.0,
+                    upload_mbps=90.0,
+                    latency_ms=5.0,
+                    timestamp=t_wan1,
+                ),
+                SpeedtestResult(
+                    wan_networkgroup="WAN2",
+                    download_mbps=275.0,
+                    upload_mbps=50.0,
+                    latency_ms=10.0,
+                    timestamp=t_wan2_new,
+                ),
+            ]
+
+    with patch(
+        "custom_components.unifi_insights.coordinators.device._async_sleep",
+        side_effect=_step_sleep,
+    ):
+        await device_coord.async_run_speedtest("default", _GATEWAY_ID)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert poll_count == 2
+    assert saw_in_progress_after_failover is True
+    assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+
+
+async def test_speedtest_helper_and_transform_edge_cases() -> None:
+    """Cover prune_sites, already-done shutdown task, and timestamp edge cases."""
+    from custom_components.unifi_insights.coordinators.device_speedtest import (  # noqa: PLC0415
+        DeviceSpeedtestHelper,
+    )
+    from custom_components.unifi_insights.wan_transforms import (  # noqa: PLC0415
+        speedtest_last_run_value,
+        wan_ip_value,
+    )
+
+    assert wan_ip_value({}) is None
+    naive_dt = speedtest_last_run_value(
+        {"speedtest": {"last_run": "2026-12-14T01:00:00"}}
+    )
+    assert naive_dt == datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    assert speedtest_timestamp_snapshot({}) == {}
+    assert (
+        speedtest_timestamp_snapshot(
+            {"speedtest_by_wan": {"WAN1": {"last_run": "not-a-date"}}}
+        )
+        == {}
+    )
+
+    helper = DeviceSpeedtestHelper()
+    helper.latched_by_wan[("removed", "gw1")] = {"WAN1": {"download_mbps": 100.0}}
+    helper.latched_gateway[("removed", "gw1")] = {"download_mbps": 100.0}
+    helper.wan_interfaces[("removed", "gw1")] = {"WAN1": "eth8"}
+    helper.prune_sites({"default"})
+    assert ("removed", "gw1") not in helper.latched_by_wan
+    assert ("removed", "gw1") not in helper.latched_gateway
+    assert ("removed", "gw1") not in helper.wan_interfaces
+
+    done_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(0))
+    await done_task
+    helper.tasks[("default", "gw1")] = done_task
+    published = False
+
+    def _publish() -> None:
+        nonlocal published
+        published = True
+
+    await helper.async_shutdown(_publish)
+    assert helper.tasks == {}
+    assert published is False

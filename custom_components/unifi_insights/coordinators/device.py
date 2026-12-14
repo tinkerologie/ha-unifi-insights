@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -21,10 +20,8 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from unifi_official_api import (
     UniFiAuthenticationError,
     UniFiConnectionError,
-    UniFiNotFoundError,
     UniFiResponseError,
     UniFiTimeoutError,
-    UniFiUnsupportedError,
 )
 from unifi_official_api.network.models import (
     device_id_is_mac,
@@ -54,8 +51,6 @@ from custom_components.unifi_insights.data_transforms import (
     UPTIME_STAT_KEYS,
     _has_feature,
     build_site_network_facts,
-    canonical_wan_id,
-    clean_wan_interface_name,
     device_facts,
     device_kind,
     is_legacy_led_device_id,
@@ -70,11 +65,7 @@ from custom_components.unifi_insights.data_transforms import (
     normalize_legacy_wans,
     normalize_official_ports,
     radio_band_map,
-    reconcile_gateway_speedtest,
-    speedtest_timestamp_advanced,
-    speedtest_timestamp_snapshot,
     valid_network_led_brightness,
-    valid_wan_entries,
 )
 from custom_components.unifi_insights.data_transforms import (
     outlet_index as parse_outlet_index,
@@ -92,9 +83,10 @@ from .device_inventory import (
     NetworkInventoryState,
     reconcile_inventory,
 )
+from .device_speedtest import DeviceSpeedtestHelper, gateway_log_label
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Mapping
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -924,20 +916,13 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         self._vpn_connection_failures: dict[str, int] = {}
         # Consecutive polls each site's legacy device call has failed for.
         self._legacy_wan_failures: dict[str, int] = {}
-        # v2 per-WAN speedtest history capability (None=unprobed, True=supported,
-        # False=latched unsupported on 404/405 for the session) and latched
-        # per-WAN / gateway-wide speedtest records keyed by (site_id, device_id).
-        self._v2_speedtest_supported: bool | None = None
-        # Targeted per-WAN speedtest trigger capability (None=unprobed,
-        # True=confirmed, False=latched unsupported for the session).
-        self._targeted_speedtest_supported: bool | None = None
-        self._speedtest_in_progress: set[tuple[str, str]] = set()
-        self._speedtest_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
-        self._wan_interfaces: dict[tuple[str, str], dict[str, str]] = {}
-        self._latched_speedtest_by_wan: dict[
-            tuple[str, str], dict[str, dict[str, Any]]
-        ] = {}
-        self._latched_gateway_speedtest: dict[tuple[str, str], dict[str, Any]] = {}
+        # Gateway speedtest state, v2 polling, and watcher orchestration (ADR-018).
+        self._speedtest = DeviceSpeedtestHelper()
+        self._speedtest_in_progress = self._speedtest.in_progress
+        self._speedtest_tasks = self._speedtest.tasks
+        self._wan_interfaces = self._speedtest.wan_interfaces
+        self._latched_speedtest_by_wan = self._speedtest.latched_by_wan
+        self._latched_gateway_speedtest = self._speedtest.latched_gateway
         # When each access point's radio settings were last requested, and the
         # radios those requests last returned, keyed by (site_id, device_id)
         # (#454). A failed attempt is recorded too, so retries follow the
@@ -971,32 +956,27 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
     @property
     def v2_speedtest_supported(self) -> bool | None:
         """Return whether v2 per-WAN speedtest history is supported, or None."""
-        return self._v2_speedtest_supported
+        return self._speedtest.v2_supported
 
     @property
     def targeted_speedtest_supported(self) -> bool | None:
         """Return whether targeted per-WAN speedtest triggers are supported, or None."""
-        return self._targeted_speedtest_supported
+        return self._speedtest.targeted_supported
 
     @property
     def speedtest_in_progress(self) -> frozenset[tuple[str, str]]:
         """Return ``(site_id, device_id)`` pairs with a triggered speedtest running."""
-        return frozenset(self._speedtest_in_progress)
+        return frozenset(self._speedtest.in_progress)
 
     def is_speedtest_in_progress(self, site_id: str, device_id: str) -> bool:
         """Return True when a triggered speedtest is currently running on a gateway."""
-        return (site_id, device_id) in self._speedtest_in_progress
+        return (site_id, device_id) in self._speedtest.in_progress
 
     def _build_speedtest_in_progress_map(
         self, site_ids: Collection[str] | None = None
     ) -> dict[str, dict[str, bool]]:
         """Build a fresh copy-on-write map of active speedtests for the snapshot."""
-        result: dict[str, dict[str, bool]] = {}
-        for site_id, device_id in sorted(self._speedtest_in_progress):
-            if site_ids is not None and site_id not in site_ids:
-                continue
-            result.setdefault(site_id, {})[device_id] = True
-        return result
+        return self._speedtest.build_in_progress_map(site_ids)
 
     def _publish_speedtest_in_progress(self) -> None:
         """Publish updated speedtest-in-progress state copy-on-write and notify."""
@@ -1008,17 +988,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
     async def async_shutdown(self) -> None:
         """Cancel active speedtest watchers and clear state before shutdown."""
-        tasks = list(self._speedtest_tasks.values())
-        self._speedtest_tasks.clear()
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        if tasks:
-            with suppress(Exception):
-                await asyncio.gather(*tasks, return_exceptions=True)
-        if self._speedtest_in_progress:
-            self._speedtest_in_progress.clear()
-            self._publish_speedtest_in_progress()
+        await self._speedtest.async_shutdown(self._publish_speedtest_in_progress)
         await super().async_shutdown()
 
     @staticmethod
@@ -1566,74 +1536,6 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             if isinstance(speedtest_by_wan := previous.get("speedtest_by_wan"), dict):
                 device["speedtest_by_wan"] = speedtest_by_wan
 
-    @staticmethod
-    def _is_gateway_for_speedtest(
-        device: Mapping[str, Any],
-        legacy_device: Mapping[str, Any] | None,
-    ) -> bool:
-        """Return True when a device should receive gateway speedtest reconciliation."""
-        return (
-            bool(device.get("wans"))
-            or device.get("active_wan") is not None
-            or device_kind(device) == "gateway"
-            or (legacy_device is not None and device_kind(legacy_device) == "gateway")
-        )
-
-    async def _fetch_v2_speedtest_history(
-        self,
-        site_id: str,
-        legacy_site_name: str,
-    ) -> list[Any] | None:
-        """
-        Fetch v2 per-WAN speedtest history for one site.
-
-        Latches ``v2_speedtest_supported = False`` once on HTTP 404/405 without
-        log spam, and rides out transient errors without clearing latched state.
-        """
-        if self._v2_speedtest_supported is False:
-            return None
-        try:
-            records = await self.network_client.speedtest.get_history(legacy_site_name)
-        except (UniFiNotFoundError, UniFiUnsupportedError) as err:
-            self._v2_speedtest_supported = False
-            _LOGGER.info(
-                "Device coordinator: v2 speedtest history unsupported for site %s "
-                "(%s); disabling v2 speedtest polling for this session",
-                site_id,
-                err,
-            )
-            return None
-        except UniFiResponseError as err:
-            if err.status_code in (
-                HTTPStatus.NOT_FOUND,
-                HTTPStatus.METHOD_NOT_ALLOWED,
-            ):
-                self._v2_speedtest_supported = False
-                _LOGGER.info(
-                    "Device coordinator: v2 speedtest history unsupported for site %s "
-                    "(HTTP %s); disabling v2 speedtest polling for this session",
-                    site_id,
-                    err.status_code,
-                )
-                return None
-            _LOGGER.debug(
-                "Device coordinator: Transient v2 speedtest history failure "
-                "for site %s: %s",
-                site_id,
-                err,
-            )
-            return None
-        except Exception as err:
-            _LOGGER.debug(
-                "Device coordinator: Transient v2 speedtest history failure "
-                "for site %s: %s",
-                site_id,
-                err,
-            )
-            return None
-        self._v2_speedtest_supported = True
-        return records
-
     async def _fetch_vpn_connections(
         self, site_id: str, legacy_site_name: str | None
     ) -> dict[str, dict[str, Any]] | None:
@@ -2163,61 +2065,15 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             self._reuse_previous_wans(site_id, devices)
         else:
             self._legacy_wan_failures.pop(site_id, None)
-            gateway_devices = [
-                device
-                for device in devices
-                if self._is_gateway_for_speedtest(
-                    device, self._legacy_device_for(device, legacy_devices_by_mac)
-                )
-            ]
-            if gateway_devices:
-                v2_records = (
-                    await self._fetch_v2_speedtest_history(site_id, legacy_site_name)
-                    if legacy_site_name is not None
-                    else None
-                )
-                v2_available = (
-                    self._v2_speedtest_supported is not False
-                    and legacy_site_name is not None
-                )
-                for device in gateway_devices:
-                    dev_id = device.get("id")
-                    cache_key = (site_id, str(dev_id)) if dev_id else None
-                    legacy_device = self._legacy_device_for(
-                        device, legacy_devices_by_mac
-                    )
-                    active_wan = device.get("active_wan")
-                    active_wan_id = (
-                        active_wan.get("id") if isinstance(active_wan, dict) else None
-                    )
-                    gateway_st, by_wan = reconcile_gateway_speedtest(
-                        legacy_device,
-                        v2_records=v2_records,
-                        v2_available=v2_available,
-                        active_wan_id=active_wan_id,
-                        previous_by_wan=(
-                            self._latched_speedtest_by_wan.get(cache_key)
-                            if cache_key is not None
-                            else None
-                        ),
-                        previous_gateway=(
-                            self._latched_gateway_speedtest.get(cache_key)
-                            if cache_key is not None
-                            else None
-                        ),
-                    )
-                    if gateway_st is not None:
-                        device["speedtest"] = gateway_st
-                        if cache_key is not None:
-                            self._latched_gateway_speedtest[cache_key] = gateway_st
-                    else:
-                        device.pop("speedtest", None)
-                    if by_wan:
-                        device["speedtest_by_wan"] = by_wan
-                        if cache_key is not None:
-                            self._latched_speedtest_by_wan[cache_key] = by_wan
-                    else:
-                        device.pop("speedtest_by_wan", None)
+            await self._speedtest.async_reconcile_site_gateways(
+                network_client=self.network_client,
+                site_id=site_id,
+                legacy_site_name=legacy_site_name,
+                devices=devices,
+                legacy_device_for=lambda dev: self._legacy_device_for(
+                    dev, legacy_devices_by_mac
+                ),
+            )
 
         legacy_macs: LegacyMacs = None
         if legacy_site_name is not None:
@@ -2356,21 +2212,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 for site_id, count in self._legacy_wan_failures.items()
                 if site_id in site_ids
             }
-            self._latched_speedtest_by_wan = {
-                key: value
-                for key, value in self._latched_speedtest_by_wan.items()
-                if key[0] in site_ids
-            }
-            self._latched_gateway_speedtest = {
-                key: value
-                for key, value in self._latched_gateway_speedtest.items()
-                if key[0] in site_ids
-            }
-            self._wan_interfaces = {
-                key: value
-                for key, value in self._wan_interfaces.items()
-                if key[0] in site_ids
-            }
+            self._speedtest.prune_sites(site_ids)
 
             if not site_ids:
                 # Deliberately no stale-device cleanup here: an empty site
@@ -2581,21 +2423,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 for key, attempt in self._radio_details_last_attempt.items()
                 if key in polled_device_keys
             }
-            self._latched_speedtest_by_wan = {
-                key: value
-                for key, value in self._latched_speedtest_by_wan.items()
-                if key in polled_device_keys
-            }
-            self._latched_gateway_speedtest = {
-                key: value
-                for key, value in self._latched_gateway_speedtest.items()
-                if key in polled_device_keys
-            }
-            self._wan_interfaces = {
-                key: value
-                for key, value in self._wan_interfaces.items()
-                if key in polled_device_keys
-            }
+            self._speedtest.prune_devices(polled_device_keys)
 
             self._available = True
             self._pending_outlet_writes = pending_outlet_writes
@@ -3274,10 +3102,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
     @staticmethod
     def _gateway_log_label(device: Mapping[str, Any], device_id: str) -> str:
         """Return a safe gateway label for logs (name or ID, never IPs/MACs)."""
-        name = device.get("name")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-        return device_id
+        return gateway_log_label(device, device_id)
 
     def _resolve_wan_interface_name(
         self,
@@ -3287,22 +3112,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         canonical_wan: str,
     ) -> str | None:
         """Return the gateway's WAN interface name (e.g. ``eth8``) for one WAN."""
-        if (
-            cached := self._wan_interfaces.get((site_id, device_id), {}).get(
-                canonical_wan
-            )
-        ) is not None:
-            return cached
-        from_device = normalize_legacy_wan_interfaces(device).get(canonical_wan)
-        if from_device is not None:
-            return from_device
-        for wan in valid_wan_entries(device):
-            if canonical_wan_id(wan.get("name") or wan.get("key")) != canonical_wan:
-                continue
-            for field in ("ifname", "interface_name", "uplink_ifname"):
-                if (iface := clean_wan_interface_name(wan.get(field))) is not None:
-                    return iface
-        return None
+        return self._speedtest.resolve_wan_interface_name(
+            site_id, device_id, device, canonical_wan
+        )
 
     async def _async_poll_until_speedtest_advances(
         self,
@@ -3311,77 +3123,16 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         baseline_timestamps: Mapping[str, float],
     ) -> bool:
         """Poll every 15s up to 5 minutes until any speedtest timestamp advances."""
-        interval = SPEEDTEST_POLL_INTERVAL_SECONDS
-        timeout = SPEEDTEST_TIMEOUT_SECONDS
-        deadline = time.monotonic() + timeout
-        max_polls = max(1, math.ceil(timeout / interval)) if interval > 0 else 1
-        for _ in range(max_polls):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            await _async_sleep(min(interval, remaining))
-            await self.async_refresh()
-            current = speedtest_timestamp_snapshot(self.get_device(site_id, device_id))
-            if speedtest_timestamp_advanced(baseline_timestamps, current):
-                return True
-        return False
-
-    async def _async_watch_speedtest_completion(
-        self,
-        *,
-        site_id: str,
-        device_id: str,
-        site_name: str,
-        device_mac: str,
-        baseline_timestamps: Mapping[str, float],
-        targeted_wan: str | None,
-    ) -> None:
-        """Watch speedtest completion; fall back once on silent targeted timeout."""
-        run_key = (site_id, device_id)
-        try:
-            advanced = await self._async_poll_until_speedtest_advances(
-                site_id, device_id, baseline_timestamps
-            )
-            if advanced:
-                if targeted_wan is not None:
-                    self._targeted_speedtest_supported = True
-                return
-
-            if targeted_wan is not None:
-                self._targeted_speedtest_supported = False
-                device = self.get_device(site_id, device_id) or {}
-                gateway_label = self._gateway_log_label(device, device_id)
-                _LOGGER.warning(
-                    "Targeted speedtest for %s on gateway %s timed out without "
-                    "updating results; falling back to whole-gateway speedtest and "
-                    "disabling targeted speedtests for this session",
-                    targeted_wan,
-                    gateway_label,
-                )
-                try:
-                    await self.network_client.speedtest.trigger(site_name, device_mac)
-                except Exception as err:
-                    _LOGGER.warning(
-                        "Fallback whole-gateway speedtest trigger failed on gateway "
-                        "%s: %s",
-                        gateway_label,
-                        type(err).__name__,
-                    )
-                    return
-                await self._async_poll_until_speedtest_advances(
-                    site_id, device_id, baseline_timestamps
-                )
-            else:
-                _LOGGER.debug(
-                    "Speedtest completion watcher timed out for gateway %s in site %s",
-                    device_id,
-                    site_id,
-                )
-        finally:
-            self._speedtest_tasks.pop(run_key, None)
-            if run_key in self._speedtest_in_progress:
-                self._speedtest_in_progress.discard(run_key)
-                self._publish_speedtest_in_progress()
+        return await self._speedtest.async_poll_until_advanced(
+            site_id=site_id,
+            device_id=device_id,
+            baseline_timestamps=baseline_timestamps,
+            get_device=self.get_device,
+            async_refresh=self.async_refresh,
+            sleep_fn=_async_sleep,
+            poll_interval=SPEEDTEST_POLL_INTERVAL_SECONDS,
+            poll_timeout=SPEEDTEST_TIMEOUT_SECONDS,
+        )
 
     async def async_run_speedtest(
         self,
@@ -3403,175 +3154,23 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         speedtest, logs a warning naming the gateway and WAN, and latches
         ``targeted_speedtest_supported = False`` for the session.
         """
-        device = self.get_device(site_id, device_id)
-        if device is None:
-            msg = f"Device {device_id} was not found in site {site_id}"
-            raise ServiceValidationError(
-                msg,
-                translation_domain=DOMAIN,
-                translation_key="device_not_found",
-                translation_placeholders={
-                    "device_id": str(device_id),
-                    "site_id": str(site_id),
-                },
-            )
-
-        facts = device_facts(self.data, site_id, device_id)
-        valid_wans = valid_wan_entries(device)
-        is_gateway = (facts is not None and facts.kind == "gateway") or bool(valid_wans)
-        if not is_gateway:
-            msg = f"Device {device_id} is not a UniFi gateway"
-            raise ServiceValidationError(
-                msg,
-                translation_domain=DOMAIN,
-                translation_key="speedtest_device_not_gateway",
-                translation_placeholders={"device_id": str(device_id)},
-            )
-
-        canonical_wan: str | None = None
-        if wan_key is not None:
-            canonical_wan = canonical_wan_id(wan_key)
-            known_wan_ids = {
-                wan_id
-                for wan in valid_wans
-                if (wan_id := canonical_wan_id(wan.get("name") or wan.get("key")))
-                is not None
-            }
-            if canonical_wan is None or canonical_wan not in known_wan_ids:
-                msg = f"WAN {wan_key} was not found on gateway {device_id}"
-                raise ServiceValidationError(
-                    msg,
-                    translation_domain=DOMAIN,
-                    translation_key="speedtest_wan_not_found",
-                    translation_placeholders={
-                        "wan": str(wan_key),
-                        "device_id": str(device_id),
-                    },
+        await self._speedtest.async_run_speedtest(
+            hass=self.hass,
+            config_entry=self.config_entry,
+            network_client=self.network_client,
+            coordinator_data=self.data,
+            site_id=site_id,
+            device_id=device_id,
+            wan_key=wan_key,
+            get_device=self.get_device,
+            resolve_legacy_site_name=lambda sid: (
+                self.config_coordinator.async_resolve_legacy_site_name(
+                    sid, verified_only=False
                 )
-
-        run_key = (site_id, device_id)
-        if run_key in self._speedtest_in_progress:
-            msg = f"A speedtest is already in progress on gateway {device_id}"
-            raise HomeAssistantError(
-                msg,
-                translation_domain=DOMAIN,
-                translation_key="speedtest_in_progress",
-                translation_placeholders={"device_id": str(device_id)},
-            )
-
-        raw_mac = (
-            device.get("macAddress") or device.get("mac") or device.get("mac_address")
+            ),
+            async_refresh=self.async_refresh,
+            publish_in_progress=self._publish_speedtest_in_progress,
+            sleep_fn=_async_sleep,
+            poll_interval=SPEEDTEST_POLL_INTERVAL_SECONDS,
+            poll_timeout=SPEEDTEST_TIMEOUT_SECONDS,
         )
-        device_mac = raw_mac.strip() if isinstance(raw_mac, str) else ""
-        if not device_mac:
-            msg = f"Unable to determine MAC address for gateway {device_id}"
-            raise HomeAssistantError(
-                msg,
-                translation_domain=DOMAIN,
-                translation_key="speedtest_failed",
-                translation_placeholders={"device_id": str(device_id)},
-            )
-
-        site_name = await self.config_coordinator.async_resolve_legacy_site_name(
-            site_id, verified_only=False
-        )
-        if run_key in self._speedtest_in_progress:
-            msg = f"A speedtest is already in progress on gateway {device_id}"
-            raise HomeAssistantError(
-                msg,
-                translation_domain=DOMAIN,
-                translation_key="speedtest_in_progress",
-                translation_placeholders={"device_id": str(device_id)},
-            )
-
-        baseline_timestamps = speedtest_timestamp_snapshot(device)
-        interface_name = (
-            self._resolve_wan_interface_name(site_id, device_id, device, canonical_wan)
-            if canonical_wan is not None
-            else None
-        )
-        gateway_label = self._gateway_log_label(device, device_id)
-        failure = CommandFailure(
-            translation_key="speedtest_failed",
-            translation_placeholders={"device_id": str(device_id)},
-            message=f"Unable to run speedtest on gateway {device_id}",
-        )
-
-        async def _trigger_targeted_or_fallback(
-            target_wan: str,
-            target_interface: str,
-        ) -> bool:
-            try:
-                await self.network_client.speedtest.trigger(
-                    site_name, device_mac, interface_name=target_interface
-                )
-            except UniFiUnsupportedError:
-                self._targeted_speedtest_supported = False
-                _LOGGER.warning(
-                    "Targeted speedtest for %s on gateway %s is not supported; "
-                    "falling back to whole-gateway speedtest for this session",
-                    target_wan,
-                    gateway_label,
-                )
-                await self.network_client.speedtest.trigger(site_name, device_mac)
-                return False
-            return True
-
-        self._speedtest_in_progress.add(run_key)
-        self._publish_speedtest_in_progress()
-        ran_targeted = False
-        watcher: Coroutine[Any, Any, None] | None = None
-        try:
-            if (
-                canonical_wan is not None
-                and interface_name is not None
-                and self._targeted_speedtest_supported is not False
-            ):
-                ran_targeted = await async_execute_command(
-                    failure,
-                    _trigger_targeted_or_fallback,
-                    canonical_wan,
-                    interface_name,
-                )
-            else:
-                if (
-                    canonical_wan is not None
-                    and interface_name is None
-                    and self._targeted_speedtest_supported is not False
-                ):
-                    _LOGGER.warning(
-                        "Unable to determine interface name for %s on gateway %s; "
-                        "running whole-gateway speedtest instead",
-                        canonical_wan,
-                        gateway_label,
-                    )
-                await async_execute_command(
-                    failure,
-                    self.network_client.speedtest.trigger,
-                    site_name,
-                    device_mac,
-                )
-
-            watcher = self._async_watch_speedtest_completion(
-                site_id=site_id,
-                device_id=device_id,
-                site_name=site_name,
-                device_mac=device_mac,
-                baseline_timestamps=baseline_timestamps,
-                targeted_wan=canonical_wan if ran_targeted else None,
-            )
-            task_name = f"{DOMAIN}_speedtest_{site_id}_{device_id}"
-            task = self.config_entry.async_create_background_task(
-                self.hass,
-                watcher,
-                name=task_name,
-            )
-        except BaseException:
-            if watcher is not None:
-                watcher.close()
-            self._speedtest_in_progress.discard(run_key)
-            self._publish_speedtest_in_progress()
-            raise
-
-        if not task.done():
-            self._speedtest_tasks[run_key] = task

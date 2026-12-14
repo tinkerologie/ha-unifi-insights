@@ -112,9 +112,9 @@ def test_sensor_device_info(mock_coordinator):
         unique_id="console_default_" + desc.key,
     )
     assert sensor.device_info is not None
-    assert ("unifi_insights", "site_default") in (
-        sensor.device_info.identifiers or set()
-    )
+    identifiers = sensor.device_info.identifiers
+    assert isinstance(identifiers, set)
+    assert ("unifi_insights", "site_default") in identifiers
 
 
 def test_latest_voucher_code_sensor(mock_coordinator):

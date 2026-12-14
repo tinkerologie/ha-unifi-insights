@@ -1700,10 +1700,10 @@
       "message": "Device {device_id} is not a UniFi gateway."
     },
     "speedtest_invalid_wan": {
-      "message": "Invalid WAN '{wan}'. Expected one of wan1, wan2, wan3, or wan4."
+      "message": "Invalid WAN {wan}. Expected one of wan1, wan2, wan3, or wan4."
     },
     "speedtest_wan_not_found": {
-      "message": "WAN '{wan}' was not found on gateway {device_id}."
+      "message": "WAN {wan} was not found on gateway {device_id}."
     },
     "speedtest_in_progress": {
       "message": "A speedtest is already in progress on gateway {device_id}."

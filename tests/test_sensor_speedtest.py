@@ -2379,3 +2379,225 @@ async def test_v2_transient_error_does_not_latch_active_wan_fallback_before_reco
     assert poll2_state is not None
     assert poll2_state.state == "450.0"
     assert poll2_state.attributes["attributed_by"] == "v2_history"
+
+
+def test_reconcile_failover_does_not_copy_unchanged_wan1_test_onto_wan2() -> None:
+    """Active WAN failover with unchanged Classic status never copies WAN1 onto WAN2."""
+    dual_wan_base = {
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 500.0,
+            "xput_upload": 100.0,
+            "latency": 6.0,
+            "rundate": 1734140000,
+        },
+    }
+
+    # Poll 1: Active WAN is WAN1, v2 unavailable -> latches WAN1 via fallback.
+    gw1, by_wan1 = reconcile_gateway_speedtest(
+        dual_wan_base,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN1",
+    )
+    assert gw1 is not None
+    assert gw1["download_mbps"] == 500.0
+    assert "WAN1" in by_wan1
+    assert "WAN2" not in by_wan1
+
+    # Poll 2: Same WAN (WAN1) repeats unchanged status -> stays on WAN1 cleanly.
+    gw1_repeat, by_wan1_repeat = reconcile_gateway_speedtest(
+        dual_wan_base,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN1",
+        previous_by_wan=by_wan1,
+        previous_gateway=gw1,
+    )
+    assert gw1_repeat is not None
+    assert gw1_repeat["wan_id"] == "WAN1"
+    assert "WAN2" not in by_wan1_repeat
+
+    # Poll 3: Failover to WAN2 with UNCHANGED speedtest-status (same rundate,
+    # no source_interface) -> WAN1 preserves its test; WAN2 remains absent!
+    gw2, by_wan2 = reconcile_gateway_speedtest(
+        dual_wan_base,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN2",
+        previous_by_wan=by_wan1_repeat,
+        previous_gateway=gw1_repeat,
+    )
+    assert "WAN1" in by_wan2
+    assert by_wan2["WAN1"]["download_mbps"] == 500.0
+    assert by_wan2["WAN1"]["last_run"] == 1734140000.0
+    assert "WAN2" not in by_wan2
+    assert gw2 is None
+
+    # Poll 4: Genuine NEW test runs on WAN2 (newer timestamp) -> attributes to WAN2.
+    wan2_new = {
+        **dual_wan_base,
+        "speedtest-status": {
+            "xput_download": 220.0,
+            "xput_upload": 45.0,
+            "latency": 14.0,
+            "rundate": 1734145000,
+        },
+    }
+    gw3, by_wan3 = reconcile_gateway_speedtest(
+        wan2_new,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN2",
+        previous_by_wan=by_wan2,
+        previous_gateway=gw2,
+    )
+    assert gw3 is not None
+    assert gw3["wan_id"] == "WAN2"
+    assert by_wan3["WAN1"]["download_mbps"] == 500.0
+    assert by_wan3["WAN2"]["download_mbps"] == 220.0
+
+    # Poll 5: Failback to WAN1 with unchanged WAN2 status -> WAN1 is NOT overwritten.
+    gw4, by_wan4 = reconcile_gateway_speedtest(
+        wan2_new,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN1",
+        previous_by_wan=by_wan3,
+        previous_gateway=gw3,
+    )
+    assert gw4 is not None
+    assert gw4["wan_id"] == "WAN1"
+    assert by_wan4["WAN1"]["download_mbps"] == 500.0
+    assert by_wan4["WAN2"]["download_mbps"] == 220.0
+
+    # Timestamp-less status record on active_wan_fallback still attributes cleanly.
+    no_ts_payload = {
+        **dual_wan_base,
+        "speedtest-status": {"xput_download": 310.0, "xput_upload": 50.0},
+    }
+    _, by_wan_no_ts = reconcile_gateway_speedtest(
+        no_ts_payload,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN2",
+    )
+    assert by_wan_no_ts["WAN2"]["download_mbps"] == 310.0
+
+
+async def test_per_wan_speedtest_sensor_retains_newest_live_reading_after_outage(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Classic API outages never regress a newer live reading to restored state."""
+    t_restored = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_live = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    dual_legacy = {
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+    }
+    network = _network_client_with_legacy(dual_legacy)
+    network.speedtest.get_history.return_value = []
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    w1_dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_download_wan"
+    )
+    assert w1_dl_id is not None
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    # 1. Startup restore seeds WAN1 at 400 Mbps / T=100.
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(
+                    w1_dl_id,
+                    "400.0",
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "v2_history",
+                        "restored": False,
+                        "last_run": t_restored.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData(
+                    400.0, UnitOfDataRate.MEGABITS_PER_SECOND
+                ).as_dict(),
+            ),
+        ],
+    )
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=_protect_client()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    restored_state = hass.states.get(w1_dl_id)
+    assert restored_state is not None
+    assert restored_state.state == "400.0"
+    assert restored_state.attributes["last_run"] == t_restored.isoformat()
+    assert restored_state.attributes["restored"] is True
+
+    # 2. Live update advances WAN1 to 500 Mbps / T=200.
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=500.0,
+            upload_mbps=90.0,
+            latency_ms=4.0,
+            timestamp=t_live,
+        )
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    live_state = hass.states.get(w1_dl_id)
+    assert live_state is not None
+    assert live_state.state == "500.0"
+    assert live_state.attributes["last_run"] == t_live.isoformat()
+    assert live_state.attributes["restored"] is False
+
+    # 3. Repeated Classic API outages exhaust _reuse_previous_wans, clearing live
+    #    speedtest_by_wan on the gateway device. Sensor MUST retain 500 Mbps / T=200!
+    network.devices.get_legacy_site_devices.side_effect = UniFiConnectionError(
+        "Classic API outage"
+    )
+    for _ in range(MAX_STATS_REUSE_POLLS + 1):
+        await device_coord.async_refresh()
+        await hass.async_block_till_done()
+
+    gw_after_outage = device_coord.get_device("default", _GATEWAY_ID)
+    assert gw_after_outage is not None
+    assert "speedtest_by_wan" not in gw_after_outage
+
+    outage_state = hass.states.get(w1_dl_id)
+    assert outage_state is not None
+    assert outage_state.state == "500.0"
+    assert outage_state.attributes["last_run"] == t_live.isoformat()
+    assert outage_state.attributes["restored"] is True

@@ -446,6 +446,68 @@ async def test_drive_coordinator_logs_once_unavailable_and_once_recovered(
     assert len(recovered_logs) >= 1
 
 
+async def test_drive_coordinator_skips_duplicate_info_log_on_ha_2026_12_unreachable(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On HA 2026.12+, Drive delegates unreachable INFO logs to HA."""
+
+    class _FakeUpdateFailedUnreachable(UpdateFailed):
+        """Simulated HA 2026.12+ UpdateFailedUnreachable."""
+
+    monkeypatch.setattr(
+        "custom_components.unifi_insights.coordinators.drive.UNREACHABLE_UPDATE_ERROR",
+        _FakeUpdateFailedUnreachable,
+    )
+
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+
+    # Unreachable connection error: coordinator raises UpdateFailedUnreachable
+    # without emitting its own duplicate "UniFi Drive is unavailable" INFO log.
+    client.get_storage = AsyncMock(side_effect=UniFiConnectionError("Booting"))
+    with pytest.raises(_FakeUpdateFailedUnreachable):
+        await coordinator._async_update_data()
+    drive_unavail_logs = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.INFO
+        and "unifi drive is unavailable" in r.getMessage().lower()
+    ]
+    assert drive_unavail_logs == []
+
+    # Recovery clears the latched flag cleanly.
+    client.get_storage = AsyncMock(return_value=DriveStorageInfo())
+    await coordinator._async_update_data()
+
+    # Non-unreachable error (502 -> plain UpdateFailed): Drive still logs INFO once.
+    caplog.clear()
+    client.get_storage = AsyncMock(
+        side_effect=UniFiResponseError("Bad gateway", status_code=502)
+    )
+    with pytest.raises(UpdateFailed) as exc_info:
+        await coordinator._async_update_data()
+    assert not isinstance(exc_info.value, _FakeUpdateFailedUnreachable)
+    drive_unavail_logs = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.INFO
+        and "unifi drive is unavailable" in r.getMessage().lower()
+    ]
+    assert len(drive_unavail_logs) == 1
+
+
 async def test_drive_coordinator_html_redirect_through_real_client_does_not_reauth(
     hass: HomeAssistant,
 ) -> None:

@@ -1375,18 +1375,17 @@ MALFORMED_STATS: dict[str, Any] = {
 # --- Shared primitives ----------------------------------------------------
 
 
-# ADR-011: data_transforms may import Home Assistant's pure utilities and the
-# pure integration modules only, so coordinators and builders can use it
+# ADR-011 / ADR-018: data_transforms may import Home Assistant's pure utilities
+# and the pure integration modules only, so coordinators and builders can use it
 # without an import cycle.
-_TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset({"const", "innerspace_transforms"})
+_TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset(
+    {"const", "innerspace_transforms", "wan_transforms"}
+)
 
 
-def _transforms_imports() -> list[tuple[str, int]]:
-    """Return (module, level) for every import in data_transforms.py."""
-    path = (
-        Path(__file__).parents[1]
-        / "custom_components/unifi_insights/data_transforms.py"
-    )
+def _module_imports(filename: str) -> list[tuple[str, int]]:
+    """Return (module, level) for every import in one integration module."""
+    path = Path(__file__).parents[1] / "custom_components/unifi_insights" / filename
     found: list[tuple[str, int]] = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom):
@@ -1398,11 +1397,21 @@ def _transforms_imports() -> list[tuple[str, int]]:
 
 def test_data_transforms_imports_only_pure_modules() -> None:
     """Home Assistant imports are limited to homeassistant.util.*."""
-    for module, level in _transforms_imports():
+    for module, level in _module_imports("data_transforms.py"):
         if level:
             assert level == 1, module
             assert module in _TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS, module
         elif module.startswith("homeassistant"):
+            assert module.startswith("homeassistant.util"), module
+        else:
+            assert not module.startswith("custom_components"), module
+
+
+def test_wan_transforms_imports_only_pure_modules() -> None:
+    """wan_transforms imports only stdlib and homeassistant.util.*."""
+    for module, level in _module_imports("wan_transforms.py"):
+        assert level == 0, module
+        if module.startswith("homeassistant"):
             assert module.startswith("homeassistant.util"), module
         else:
             assert not module.startswith("custom_components"), module
