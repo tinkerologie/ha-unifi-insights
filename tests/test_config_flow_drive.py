@@ -588,11 +588,8 @@ async def test_drive_reconfigure_promotes_host_fallback_and_migrates_records_in_
             er.async_entries_for_config_entry(ent_reg, entry.entry_id)
         )
 
-        # Unload before reconfigure (update listener is removed on unload) so HA's
-        # reload-helper deprecation check stays clean, then reconfigure and re-setup.
-        assert await hass.config_entries.async_unload(entry.entry_id)
-        await hass.async_block_till_done()
-
+        # Reconfigure the loaded entry directly (its update listener is active)
+        # so HA's reload-helper deprecation check is exercised end-to-end.
         # Drive now reports hardware MAC -> reconfigure entry
         mock_drive_client.get_system_info.return_value = DriveSystemInfo(
             mac="AA:BB:CC:DD:EE:88",
@@ -674,13 +671,13 @@ async def test_drive_reconfigure_promotes_host_fallback_and_migrates_records_in_
         assert disk_state is not None
         assert float(disk_state.state) == pytest.approx(35.0)
 
-        # Verify rollback when async_update_reload_and_abort fails
+        # Verify rollback when updating and aborting fails
         flow = UnifiInsightsConfigFlow()
         flow.hass = hass
         with (
             patch.object(
                 UnifiInsightsConfigFlow,
-                "async_update_reload_and_abort",
+                "_async_update_entry_and_abort",
                 side_effect=RuntimeError("reload failed"),
             ),
             pytest.raises(RuntimeError, match="reload failed"),

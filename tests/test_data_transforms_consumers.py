@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.setup import async_setup_component
+from pytest_homeassistant.common import MockConfigEntry, MockEntityPlatform
 from unifi_official_api.network.models.client import ClientType
 
 from custom_components.unifi_insights import data_transforms
@@ -112,6 +112,7 @@ def _coordinator(
     """Return a mock facade coordinator holding one site's data."""
     coordinator = MagicMock()
     coordinator.hass = hass
+    coordinator.network_client.base_url = "https://192.168.1.1"
     coordinator.protect_client = None
     coordinator.get_site = MagicMock(return_value={"id": SITE})
     coordinator.async_get_wake_history = AsyncMock(return_value={})
@@ -772,9 +773,12 @@ async def test_transient_connectivity_is_unknown(
     sensor = UnifiInsightsBinarySensor(coordinator, description, SITE, "sw1")
     assert sensor.available is True
     assert sensor.is_on is None
-    assert await async_setup_component(hass, "binary_sensor", {})
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    platform = MockEntityPlatform(hass, domain="binary_sensor", platform_name=DOMAIN)
+    platform.config_entry = entry
     sensor.entity_id = f"binary_sensor.{key}"
-    await hass.data["binary_sensor"].async_add_entities([sensor])
+    await platform.async_add_entities([sensor])
     state = hass.states.get(sensor.entity_id)
     assert state is not None
     assert state.state == "unknown"

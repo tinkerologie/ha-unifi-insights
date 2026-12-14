@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from homeassistant.components.light import ATTR_BRIGHTNESS, DATA_COMPONENT, ColorMode
+from homeassistant.components.light import (
+    DATA_COMPONENT,
+    ColorMode,
+    LightServiceArgument,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
@@ -439,7 +443,7 @@ class TestUnifiProtectLight:
         )
         patch_attribute(monkeypatch, light, "async_write_ha_state", MagicMock())
 
-        await light.async_turn_on(**{ATTR_BRIGHTNESS: 128})
+        await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: 128})
 
         # Should set brightness first (128 -> ledLevel 3)
         protect_owner(
@@ -465,7 +469,7 @@ class TestUnifiProtectLight:
         )
         patch_attribute(monkeypatch, light, "async_write_ha_state", MagicMock())
 
-        await light.async_turn_on(**{ATTR_BRIGHTNESS: 255})
+        await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: 255})
 
         protect_owner(
             mock_coordinator
@@ -623,7 +627,7 @@ class TestProtectLightWrites:
         manager.attach_mock(protect.async_set_light_brightness, "brightness")
         manager.attach_mock(protect.async_set_light_mode, "mode")
         protect.async_set_light_mode.reset_mock()
-        await light.async_turn_on(**{ATTR_BRIGHTNESS: 255})
+        await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: 255})
         assert manager.mock_calls == [
             call.brightness("light1", 6),
             call.mode("light1", LIGHT_MODE_ALWAYS),
@@ -658,7 +662,7 @@ class TestProtectLightWrites:
     ) -> None:
         """The write path maps HA brightness to the Protect ledLevel."""
         _, protect, light = self._setup_light()
-        await light.async_turn_on(**{ATTR_BRIGHTNESS: brightness})
+        await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: brightness})
         protect.async_set_light_brightness.assert_awaited_once_with("light1", led_level)
 
     def test_light_read_brightness_mapping_6_maps_to_255(self) -> None:
@@ -696,7 +700,7 @@ class TestProtectLightWrites:
     async def test_light_brightness_round_trip(self) -> None:
         """Round trip: set 255, the owner overlays ledLevel 6, read 255."""
         coordinator, protect, light = self._setup_light(led_level=3)
-        await light.async_turn_on(**{ATTR_BRIGHTNESS: 255})
+        await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: 255})
         protect.async_set_light_brightness.assert_awaited_once_with("light1", 6)
         coordinator.data = _with_led_level(coordinator.data, 6)
         light._update_from_data()
@@ -973,7 +977,7 @@ async def test_network_led_turn_on_without_capability_writes_only_the_mode(
         hass, mock_config_entry, entity_registry, led_override="off"
     )
     light = require_not_none(hass.data[DATA_COMPONENT].get_entity(entity_id))
-    await light.async_turn_on(**{ATTR_BRIGHTNESS: 128})
+    await light.async_turn_on(**{LightServiceArgument.BRIGHTNESS: 128})
     network.devices.set_led_brightness.assert_not_awaited()
     network.devices.set_led_override.assert_awaited_once_with(
         "default", SAMPLE_PDU_LEGACY_DEVICE["_id"], "on"
