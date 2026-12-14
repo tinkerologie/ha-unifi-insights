@@ -162,6 +162,7 @@ def test_normalize_legacy_wans_uses_controller_status():
             "name": "WAN",
             "status": "online",
             "alive": True,
+            "up": True,
             "ip": "198.51.100.7",
             "connected": True,
         },
@@ -170,6 +171,7 @@ def test_normalize_legacy_wans_uses_controller_status():
             "name": "WAN2",
             "status": "offline",
             "alive": False,
+            "up": None,
             "ip": None,
             "connected": False,
         },
@@ -312,17 +314,14 @@ def test_normalize_legacy_active_wan_interface_explicit_and_ambiguous() -> None:
         }
     ) == {"id": "WAN1", "display_name": "WAN1", "match_source": "uplink_interface"}
 
-    # Missing uplink -> None (does not fall back to up/alive/order)
-    assert (
-        normalize_legacy_active_wan(
-            {
-                "wan1": {"ifname": "eth12", "up": True},
-                "last_wan_status": {"WAN": "online"},
-                "last_wan_interfaces": {"WAN": {"ip": "192.0.2.18", "alive": True}},
-            }
-        )
-        is None
-    )
+    # Missing uplink falls back to sole physical-up WAN (only_wan_up)
+    assert normalize_legacy_active_wan(
+        {
+            "wan1": {"ifname": "eth12", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "last_wan_interfaces": {"WAN": {"ip": "192.0.2.18", "alive": True}},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "only_wan_up"}
 
     # Ambiguous IP tie across WANs -> None (does not guess)
     assert (
@@ -365,27 +364,25 @@ def test_normalize_legacy_active_wan_interface_explicit_and_ambiguous() -> None:
         is None
     )
 
-    # Uplink with no IP and no interface, or non-matching interface -> None
+    # Uplink with no IP/interface and no up/alive WAN -> None;
+    # non-matching uplink with sole reachable WAN falls back to only_wan_alive
     assert (
         normalize_legacy_active_wan({"uplink": {}, "wan1": {"ifname": "eth8"}}) is None
     )
-    assert (
-        normalize_legacy_active_wan(
-            {
-                "uplink": {"name": "eth99", "ip": "192.0.2.99"},
-                "wan1": {"ifname": "eth8", "ip": "192.0.2.1"},
-                "wan0": {"ifname": "eth99"},
-                "last_wan_status": {
-                    "": "online",
-                    3: "online",
-                    "custom": "online",
-                    "WAN": "online",
-                },
-                "last_wan_interfaces": {"WAN": "not-a-dict"},
-            }
-        )
-        is None
-    )
+    assert normalize_legacy_active_wan(
+        {
+            "uplink": {"name": "eth99", "ip": "192.0.2.99"},
+            "wan1": {"ifname": "eth8", "ip": "192.0.2.1"},
+            "wan0": {"ifname": "eth99"},
+            "last_wan_status": {
+                "": "online",
+                3: "online",
+                "custom": "online",
+                "WAN": "online",
+            },
+            "last_wan_interfaces": {"WAN": "not-a-dict"},
+        }
+    ) == {"id": "WAN1", "display_name": "WAN", "match_source": "only_wan_alive"}
 
     # No WAN candidates -> None
     assert (

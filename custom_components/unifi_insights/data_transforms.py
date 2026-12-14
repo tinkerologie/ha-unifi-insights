@@ -1099,6 +1099,12 @@ def _is_unspecified_address(value: str) -> bool:
 
 
 _WAN_KEY_RE: Final = re.compile(r"wan(\d*)", re.IGNORECASE)
+_RAW_KERNEL_IFACE_RE: Final = re.compile(
+    r"^(?:eth|ppp|gre|wg|br|vlan|enp|ens|eno|wwan|usb|sfp|switch)\d+(?:\.\d+)?$|^lo$|^if!",
+    re.IGNORECASE,
+)
+_GENERIC_PORT_LABEL_RE: Final = re.compile(r"^port\s+\d+$", re.IGNORECASE)
+_WAN_FRIENDLY_NAME_KEYS: Final = ("comment", "description", "display_name", "name")
 _EXPLICIT_ACTIVE_WAN_KEYS: Final = (
     "active_wan",
     "active_wan_interface",
@@ -1116,6 +1122,20 @@ class _ActiveWanCandidate:
     ips: set[str] = field(default_factory=set)
     uplink_ifnames: set[str] = field(default_factory=set)
     ifnames: set[str] = field(default_factory=set)
+    friendly_name: str | None = None
+    physical_ports: list[int] = field(default_factory=list)
+    up: bool | None = None
+    status: str | None = None
+    alive: bool | None = None
+
+    @property
+    def is_reachable(self) -> bool:
+        """Return whether this candidate has cross-checked WAN internet reachability."""
+        if self.up is False:
+            return False
+        if self.status is not None:
+            return self.status.lower() == "online"
+        return self.alive is True
 
 
 def _canonical_wan_id(raw: object) -> str | None:
@@ -1133,10 +1153,62 @@ def _canonical_wan_id(raw: object) -> str | None:
     return f"WAN{number}" if number >= 1 else None
 
 
+def _positive_port_int(value: object) -> int | None:
+    """Return a positive integer chassis port number, rejecting booleans."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _is_friendly_wan_label(value: str) -> bool:
+    """Return True when a WAN label is a custom human-readable description."""
+    return (
+        _RAW_KERNEL_IFACE_RE.match(value) is None
+        and _GENERIC_PORT_LABEL_RE.match(value) is None
+        and _canonical_wan_id(value) is None
+    )
+
+
+def _extract_friendly_wan_name(block: Mapping[str, Any]) -> str | None:
+    """Extract a friendly WAN description from a WAN block, skipping raw names."""
+    for key in _WAN_FRIENDLY_NAME_KEYS:
+        text = _clean_text(block.get(key))
+        if text is not None and _is_friendly_wan_label(text):
+            return text
+    return None
+
+
+def _extract_physical_ports(block: Mapping[str, Any]) -> list[int]:
+    """Extract ordered, deduplicated chassis port numbers from a WAN block."""
+    ports: list[int] = []
+    raw_ports = block.get("physical_ports")
+    if isinstance(raw_ports, (list, tuple)):
+        for item in raw_ports:
+            port_num = (
+                _positive_port_int(
+                    first_not_none(item.get("port_idx"), item.get("idx"))
+                )
+                if isinstance(item, Mapping)
+                else _positive_port_int(item)
+            )
+            if port_num is not None and port_num not in ports:
+                ports.append(port_num)
+    elif (single := _positive_port_int(raw_ports)) is not None:
+        ports.append(single)
+
+    if not ports:
+        direct = _positive_port_int(
+            first_not_none(block.get("port_idx"), block.get("idx"))
+        )
+        if direct is not None:
+            ports.append(direct)
+    return ports
+
+
 def _add_candidate_details(
     candidate: _ActiveWanCandidate, block: Mapping[str, Any]
 ) -> None:
-    """Record usable IP and interface identifiers from one WAN mapping."""
+    """Record usable IP, interface, friendly name, and chassis port metadata."""
     ip = _clean_text(block.get("ip"))
     if ip is not None and not _is_unspecified_address(ip):
         candidate.ips.add(ip)
@@ -1147,6 +1219,10 @@ def _add_candidate_details(
         iface = _clean_text(block.get(key))
         if iface is not None:
             candidate.ifnames.add(iface.lower())
+    if candidate.friendly_name is None:
+        candidate.friendly_name = _extract_friendly_wan_name(block)
+    if not candidate.physical_ports:
+        candidate.physical_ports.extend(_extract_physical_ports(block))
 
 
 def _collect_wan_candidates(
@@ -1177,18 +1253,22 @@ def _collect_wan_candidates(
         if canonical_id is None:
             continue
         candidate = _get_or_create(canonical_id, raw_name.strip())
+        raw_status = statuses_map.get(raw_name)
+        if isinstance(raw_status, str):
+            candidate.status = raw_status
         iface_block = interfaces_map.get(raw_name)
         if isinstance(iface_block, Mapping):
             _add_candidate_details(candidate, iface_block)
+            raw_alive = iface_block.get("alive")
+            if isinstance(raw_alive, bool):
+                candidate.alive = raw_alive
 
-    for key, value in legacy_device.items():
-        if not isinstance(value, Mapping):
-            continue
-        canonical_id = _canonical_wan_id(key)
-        if canonical_id is None:
-            continue
+    for canonical_id, value in _legacy_wan_blocks(legacy_device).items():
         candidate = _get_or_create(canonical_id, canonical_id)
         _add_candidate_details(candidate, value)
+        raw_up = value.get("up")
+        if isinstance(raw_up, bool):
+            candidate.up = raw_up
 
     return candidates
 
@@ -1236,6 +1316,10 @@ def _match_explicit_active_wan(
                 cand
                 for cand in candidates.values()
                 if cand.display_name.lower() == lowered
+                or (
+                    cand.friendly_name is not None
+                    and cand.friendly_name.lower() == lowered
+                )
             ],
         ):
             if matched:
@@ -1243,13 +1327,84 @@ def _match_explicit_active_wan(
     return False, None
 
 
+def _match_port_table_entries(
+    legacy_device: Mapping[str, Any], candidate: _ActiveWanCandidate
+) -> list[tuple[int, str | None]]:
+    """Match controller ``port_table`` entries by the candidate's WAN interface name."""
+    port_table = legacy_device.get("port_table")
+    if not isinstance(port_table, list):
+        return []
+    for iface_set in (candidate.ifnames, candidate.uplink_ifnames):
+        if not iface_set:
+            continue
+        matched: list[tuple[int, str | None]] = []
+        seen: set[int] = set()
+        for entry in port_table:
+            if not isinstance(entry, Mapping):
+                continue
+            iface = _clean_text(entry.get("ifname"))
+            if iface is None or iface.lower() not in iface_set:
+                continue
+            port_idx = _positive_port_int(
+                first_not_none(entry.get("port_idx"), entry.get("idx"))
+            )
+            if port_idx is None or port_idx in seen:
+                continue
+            seen.add(port_idx)
+            port_name = _clean_text(entry.get("name"))
+            friendly = (
+                port_name
+                if port_name is not None and _is_friendly_wan_label(port_name)
+                else None
+            )
+            matched.append((port_idx, friendly))
+        if matched:
+            return matched
+    return []
+
+
+def _format_chassis_port(ports: list[int]) -> str | None:
+    """Format one or more 1-based chassis port numbers as ``Port N`` / ``Ports ...``."""
+    if not ports:
+        return None
+    if len(ports) == 1:
+        return f"Port {ports[0]}"
+    return f"Ports {', '.join(str(port) for port in ports)}"
+
+
+def _resolve_active_wan_display_name(
+    legacy_device: Mapping[str, Any], candidate: _ActiveWanCandidate
+) -> str:
+    """Format friendly Active WAN display name qualified by controller chassis port."""
+    port_table_matches = _match_port_table_entries(legacy_device, candidate)
+    ports = list(candidate.physical_ports)
+    if not ports and port_table_matches:
+        ports = [port_idx for port_idx, _ in port_table_matches]
+
+    base_name = candidate.friendly_name
+    if base_name is None:
+        for _, port_friendly in port_table_matches:
+            if port_friendly is not None:
+                base_name = port_friendly
+                break
+    if base_name is None:
+        base_name = candidate.display_name
+
+    chassis_label = _format_chassis_port(ports)
+    if chassis_label is not None and chassis_label.lower() not in base_name.lower():
+        return f"{base_name} ({chassis_label})"
+    return base_name
+
+
 def _active_wan_result(
-    candidate: _ActiveWanCandidate, match_source: str
+    legacy_device: Mapping[str, Any],
+    candidate: _ActiveWanCandidate,
+    match_source: str,
 ) -> dict[str, str]:
     """Build the normalized active_wan payload attached to a gateway record."""
     return {
         "id": candidate.canonical_id,
-        "display_name": candidate.display_name,
+        "display_name": _resolve_active_wan_display_name(legacy_device, candidate),
         "match_source": match_source,
     }
 
@@ -1266,10 +1421,12 @@ def normalize_legacy_active_wan(
        each WAN's reported IP.
     3. Unique match of ``uplink.name`` / ``uplink.ifname`` against each WAN's
        ``uplink_ifname`` first, then ``ifname`` / ``name``.
+    4. Sole WAN with physical link ``up`` (``only_wan_up``).
+    5. Sole WAN with cross-checked internet reachability (``only_wan_alive``).
 
-    Returns ``None`` whenever uplink evidence is missing or multiple WANs tie
-    (for example under load balancing or shared IPs); port link state and WAN
-    ordering are never used as fallbacks.
+    Returns ``None`` whenever multiple WANs tie at an explicit/uplink step or
+    remain tied under multi-WAN active-active operation, or when no WAN is up
+    or reachable.
     """
     candidates = _collect_wan_candidates(legacy_device)
     if not candidates:
@@ -1278,41 +1435,53 @@ def normalize_legacy_active_wan(
     explicit_matched, explicit = _match_explicit_active_wan(legacy_device, candidates)
     if explicit_matched:
         return (
-            _active_wan_result(explicit, "explicit") if explicit is not None else None
+            _active_wan_result(legacy_device, explicit, "explicit")
+            if explicit is not None
+            else None
         )
 
     uplink = legacy_device.get("uplink")
-    if not isinstance(uplink, Mapping):
-        return None
+    if isinstance(uplink, Mapping):
+        uplink_ip = _clean_text(uplink.get("ip"))
+        if uplink_ip is not None and not _is_unspecified_address(uplink_ip):
+            ip_matches = [cand for cand in candidates.values() if uplink_ip in cand.ips]
+            if ip_matches:
+                winner = _unique_candidate(ip_matches)
+                return (
+                    _active_wan_result(legacy_device, winner, "uplink_ip")
+                    if winner is not None
+                    else None
+                )
 
-    uplink_ip = _clean_text(uplink.get("ip"))
-    if uplink_ip is not None and not _is_unspecified_address(uplink_ip):
-        ip_matches = [cand for cand in candidates.values() if uplink_ip in cand.ips]
-        if ip_matches:
-            winner = _unique_candidate(ip_matches)
-            return (
-                _active_wan_result(winner, "uplink_ip") if winner is not None else None
-            )
+        uplink_ifaces = {
+            val.lower()
+            for key in ("name", "ifname")
+            if (val := _clean_text(uplink.get(key))) is not None
+        }
+        if uplink_ifaces:
+            for iface_matches in (
+                [
+                    cand
+                    for cand in candidates.values()
+                    if uplink_ifaces & cand.uplink_ifnames
+                ],
+                [cand for cand in candidates.values() if uplink_ifaces & cand.ifnames],
+            ):
+                if iface_matches:
+                    winner = _unique_candidate(iface_matches)
+                    return (
+                        _active_wan_result(legacy_device, winner, "uplink_interface")
+                        if winner is not None
+                        else None
+                    )
 
-    uplink_ifaces = {
-        val.lower()
-        for key in ("name", "ifname")
-        if (val := _clean_text(uplink.get(key))) is not None
-    }
-    if not uplink_ifaces:
-        return None
+    up_matches = [cand for cand in candidates.values() if cand.up is True]
+    if len(up_matches) == 1:
+        return _active_wan_result(legacy_device, up_matches[0], "only_wan_up")
 
-    for iface_matches in (
-        [cand for cand in candidates.values() if uplink_ifaces & cand.uplink_ifnames],
-        [cand for cand in candidates.values() if uplink_ifaces & cand.ifnames],
-    ):
-        if iface_matches:
-            winner = _unique_candidate(iface_matches)
-            return (
-                _active_wan_result(winner, "uplink_interface")
-                if winner is not None
-                else None
-            )
+    alive_matches = [cand for cand in candidates.values() if cand.is_reachable]
+    if len(alive_matches) == 1:
+        return _active_wan_result(legacy_device, alive_matches[0], "only_wan_alive")
 
     return None
 
@@ -1323,6 +1492,14 @@ def active_wan_value(device: Mapping[str, Any]) -> str | None:
     if not isinstance(active_wan, Mapping):
         return None
     return _clean_text(active_wan.get("id"))
+
+
+def active_wan_name_value(device: Mapping[str, Any]) -> str | None:
+    """Return the friendly Active WAN display name for a gateway device."""
+    active_wan = device.get("active_wan")
+    if not isinstance(active_wan, Mapping):
+        return None
+    return _clean_text(active_wan.get("display_name"))
 
 
 def active_wan_attributes(device: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1337,22 +1514,170 @@ def active_wan_attributes(device: Mapping[str, Any]) -> dict[str, Any] | None:
     return attrs or None
 
 
+def _legacy_wan_blocks(
+    legacy_device: Mapping[str, Any],
+) -> dict[str, Mapping[str, Any]]:
+    """Index Classic API ``wan1..wanN`` blocks by canonical WAN ID."""
+    blocks: dict[str, Mapping[str, Any]] = {}
+    for key, value in legacy_device.items():
+        if not isinstance(value, Mapping):
+            continue
+        canonical_id = _canonical_wan_id(key)
+        if canonical_id is None:
+            continue
+        # Prefer explicit numbered keys (e.g. wan1) over bare "wan".
+        if canonical_id not in blocks or any(ch.isdigit() for ch in key):
+            blocks[canonical_id] = value
+    return blocks
+
+
+def _valid_ipv4(value: object) -> str | None:
+    """Return a cleaned non-unspecified IPv4 string, or None."""
+    text = _clean_text(value)
+    if text is None:
+        return None
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if not isinstance(address, ipaddress.IPv4Address) or address.is_unspecified:
+        return None
+    return text
+
+
+def normalize_legacy_wan_ip(
+    legacy_device: Mapping[str, Any],
+    *,
+    active_wan: Mapping[str, Any] | None = None,
+) -> str | None:
+    """
+    Extract the active WAN IPv4 address from a Classic API gateway record.
+
+    Prefers ``uplink.ip`` when it is a valid non-unspecified IPv4 address;
+    otherwise falls back to the resolved active WAN's ``last_wan_interfaces``
+    or ``wan<n>`` IPv4 address when available.
+    """
+    uplink = legacy_device.get("uplink")
+    if isinstance(uplink, Mapping):
+        uplink_ip = _valid_ipv4(uplink.get("ip"))
+        if uplink_ip is not None:
+            return uplink_ip
+
+    active_id = (
+        _clean_text(active_wan.get("id")) if isinstance(active_wan, Mapping) else None
+    )
+    if active_id is None:
+        return None
+
+    interfaces = legacy_device.get("last_wan_interfaces")
+    if isinstance(interfaces, Mapping):
+        for raw_name, iface_block in interfaces.items():
+            if (
+                isinstance(raw_name, str)
+                and _canonical_wan_id(raw_name) == active_id
+                and isinstance(iface_block, Mapping)
+                and (iface_ip := _valid_ipv4(iface_block.get("ip"))) is not None
+            ):
+                return iface_ip
+
+    wan_block = _legacy_wan_blocks(legacy_device).get(active_id)
+    if wan_block is not None:
+        return _valid_ipv4(wan_block.get("ip"))
+    return None
+
+
+def wan_ip_value(device: Mapping[str, Any]) -> str | None:
+    """
+    Return the active WAN uplink IPv4 address, falling back to gateway IP.
+
+    Checks merged ``wan_ip``, then ``uplink.ip``, then the active WAN's IP in
+    ``wans``, and finally falls back to the gateway device's own IP field.
+    """
+    if (merged := _valid_ipv4(device.get("wan_ip"))) is not None:
+        return merged
+    uplink = device.get("uplink")
+    if (
+        isinstance(uplink, Mapping)
+        and (uplink_ip := _valid_ipv4(uplink.get("ip"))) is not None
+    ):
+        return uplink_ip
+    active_id = active_wan_value(device)
+    wans = device.get("wans")
+    if active_id is not None and isinstance(wans, list):
+        for wan in wans:
+            if not isinstance(wan, Mapping):
+                continue
+            wan_canonical = _canonical_wan_id(wan.get("name") or wan.get("key"))
+            if (
+                wan_canonical == active_id
+                and (wan_ip := _valid_ipv4(wan.get("ip"))) is not None
+            ):
+                return wan_ip
+    return _clean_text(get_field(device, "ipAddress", "ip_address", "ip"))
+
+
+def _wan_entry_reachable(wan: Mapping[str, Any]) -> bool:
+    """Return whether one normalized WAN dict has working internet reachability."""
+    if wan.get("up") is False:
+        return False
+    connected = wan.get("connected")
+    if isinstance(connected, bool):
+        return connected
+    status = wan.get("status")
+    if isinstance(status, str):
+        return status.lower() == "online"
+    return wan.get("alive") is True
+
+
+def wan_internet_reachable(device: Mapping[str, Any]) -> bool | None:
+    """
+    Return whether any WAN on the device has working internet reachability.
+
+    Returns ``None`` when the device has no merged WAN entries so callers can
+    distinguish absent WAN telemetry from a gateway whose WANs are all down.
+    """
+    wans = device.get("wans")
+    if not isinstance(wans, list):
+        return None
+    valid_wans = [wan for wan in wans if isinstance(wan, Mapping)]
+    if not valid_wans:
+        return None
+    return any(_wan_entry_reachable(wan) for wan in valid_wans)
+
+
+def wan_status_value(device: Mapping[str, Any]) -> bool | None:
+    """
+    Return gateway WAN internet reachability, falling back to gateway online state.
+
+    Uses cross-checked WAN reachability when merged WAN data is present; only
+    falls back to the gateway's own online state when WAN data is absent.
+    """
+    reachable = wan_internet_reachable(device)
+    if reachable is not None:
+        return reachable
+    online_state = device_online_state(device)
+    return None if online_state == "unknown" else online_state == "online"
+
+
 def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Return per-WAN connection state from a legacy gateway record.
 
-    The gateway's ``wan1..wanN`` blocks describe the physical ports (type
-    "ethernet", name "eth8"), not the internet connection, so they cannot
-    tell a dropped PPPoE session from a connected one. The controller's own
-    per-WAN verdict lives in ``last_wan_status`` ({"WAN": "online"}) and
-    ``last_wan_interfaces`` ({"WAN": {"ip": ..., "alive": true}}), keyed by
-    the same WAN names the UniFi UI shows. A WAN that is configured but not
-    in use does not appear in either.
+    The controller's per-WAN reachability lives in ``last_wan_status``
+    ({"WAN": "online"}) and ``last_wan_interfaces`` ({"WAN": {"ip": ...,
+    "alive": true}}), keyed by the same WAN names the UniFi UI shows. A WAN
+    that is configured but not in use does not appear in either.
+
+    The corresponding physical ``wan1..wanN`` block (when present) supplies the
+    physical link state ``up``; when ``up`` is explicitly ``False``, cached
+    reachability is overridden to disconnected so an unplugged cable reports
+    offline immediately.
     """
     statuses = legacy_device.get("last_wan_status")
     interfaces = legacy_device.get("last_wan_interfaces")
     statuses = statuses if isinstance(statuses, dict) else {}
     interfaces = interfaces if isinstance(interfaces, dict) else {}
+    wan_blocks = _legacy_wan_blocks(legacy_device)
 
     wans: list[dict[str, Any]] = []
     for name in dict.fromkeys((*statuses, *interfaces)):
@@ -1366,18 +1691,22 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
         alive = alive if isinstance(alive, bool) else None
         ip = interface.get("ip")
         has_ip = isinstance(ip, str) and bool(ip) and not _is_unspecified_address(ip)
+        canonical_id = _canonical_wan_id(name)
+        wan_block = wan_blocks.get(canonical_id) if canonical_id is not None else None
+        raw_up = wan_block.get("up") if wan_block is not None else None
+        up = raw_up if isinstance(raw_up, bool) else None
+        # The controller's status is authoritative; "alive" (its
+        # reachability probe) only decides when no status is given.
+        reachable = status.lower() == "online" if status is not None else alive is True
         wans.append(
             {
                 "key": name.lower(),
                 "name": name,
                 "status": status,
                 "alive": alive,
+                "up": up,
                 "ip": ip if has_ip else None,
-                # The controller's status is authoritative; "alive" (its
-                # reachability probe) only decides when no status is given.
-                "connected": (
-                    status.lower() == "online" if status is not None else alive is True
-                ),
+                "connected": False if up is False else reachable,
             }
         )
     return wans
@@ -1702,6 +2031,7 @@ __all__ = [
     "SiteNetworkFacts",
     "_normalize_innerspace_mac",
     "active_wan_attributes",
+    "active_wan_name_value",
     "active_wan_value",
     "as_bits_per_second",
     "build_innerspace_view",
@@ -1755,6 +2085,7 @@ __all__ = [
     "normalize_innerspace_snapshot",
     "normalize_legacy_active_wan",
     "normalize_legacy_storage",
+    "normalize_legacy_wan_ip",
     "normalize_legacy_wans",
     "normalize_mac",
     "outlet_index",
@@ -1784,6 +2115,9 @@ __all__ = [
     "transform_innerspace_project",
     "tx_power_mode_slug",
     "uplink_rate_bps",
+    "wan_internet_reachable",
+    "wan_ip_value",
+    "wan_status_value",
     "wlan_standard_slug",
 ]
 

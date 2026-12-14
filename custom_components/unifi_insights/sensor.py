@@ -94,6 +94,7 @@ from .data_transforms import (
     NetworkDeviceFacts,
     _field,
     active_wan_attributes,
+    active_wan_name_value,
     active_wan_value,
     always_true,
     count_active_vouchers,
@@ -144,6 +145,7 @@ from .data_transforms import (
     storage_used_percent,
     thread_network,
     voucher_site_ids,
+    wan_ip_value,
 )
 from .data_transforms import get_port_label as _get_port_label
 from .entity import (
@@ -790,6 +792,13 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         value_fn=active_wan_value,
         attributes_fn=active_wan_attributes,
     ),
+    # Active WAN friendly display name qualified by controller chassis port
+    UnifiInsightsSensorEntityDescription(
+        key="active_wan_name",
+        translation_key="active_wan_name",
+        device_class=None,
+        value_fn=active_wan_name_value,
+    ),
     # WAN IP Address
     UnifiInsightsSensorEntityDescription(
         key="wan_ip",
@@ -798,7 +807,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         # Gold: Disable diagnostic entities by default
         entity_registry_enabled_default=False,
-        value_fn=lambda device: get_field(device, "ipAddress", "ip_address", "ip"),
+        value_fn=wan_ip_value,
     ),
     # WAN Uptime
     UnifiInsightsSensorEntityDescription(
@@ -1804,6 +1813,7 @@ class UnifiInsightsSensor(UnifiInsightsEntity, SensorEntity):
         if self.entity_description.key in [
             "firmware_version",
             "active_wan",
+            "active_wan_name",
             "wan_ip",
             "general_temperature",
             "ac_power_consumption",

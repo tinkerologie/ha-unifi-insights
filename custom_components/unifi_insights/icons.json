@@ -64,6 +64,9 @@
       "active_wan": {
         "default": "mdi:wan"
       },
+      "active_wan_name": {
+        "default": "mdi:wan"
+      },
       "wan_ip": {
         "default": "mdi:ip-network"
       },
@@ -416,6 +419,12 @@
         "default": "mdi:wan",
         "state": {
           "off": "mdi:wan"
+        }
+      },
+      "wan_physical_link": {
+        "default": "mdi:ethernet-cable",
+        "state": {
+          "off": "mdi:ethernet-cable-off"
         }
       },
       "camera_motion": {
