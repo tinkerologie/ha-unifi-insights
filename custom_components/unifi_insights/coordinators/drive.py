@@ -17,7 +17,11 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from unifi_official_api import UniFiAuthenticationError
+from unifi_official_api import (
+    UniFiAuthenticationError,
+    UniFiConnectionError,
+    UniFiTimeoutError,
+)
 from unifi_official_api.drive import (
     DriveDeviceInfo,
     DriveFanControl,
@@ -41,7 +45,7 @@ from custom_components.unifi_insights.data_transforms import (
     drive_status_is_problem,
 )
 
-from .base import async_create_entry_issue
+from .base import UNREACHABLE_UPDATE_ERROR, async_create_entry_issue
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -463,6 +467,8 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "UniFi Drive is unavailable (%s)", type(result).__name__
                     )
                 msg = f"Error fetching UniFi Drive data ({type(result).__name__})"
+                if isinstance(result, (UniFiConnectionError, UniFiTimeoutError)):
+                    raise UNREACHABLE_UPDATE_ERROR(msg) from result
                 raise UpdateFailed(msg) from result
 
         if isinstance(system_info_result, DriveSystemInfo):

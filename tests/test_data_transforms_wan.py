@@ -337,8 +337,10 @@ async def test_multi_wan_exposes_diagnostic_physical_link_sensors(
     state2 = hass.states.get(phys_wan2_id)
     assert state1 is not None
     assert state1.state == STATE_OFF
+    assert state1.name.endswith("WAN1 physical link")
     assert state2 is not None
     assert state2.state == STATE_ON
+    assert state2.name.endswith("WAN2 physical link")
 
     # When physical up is omitted for a WAN, the sensor reports unknown.
     network.devices.get_legacy_site_devices.return_value = [

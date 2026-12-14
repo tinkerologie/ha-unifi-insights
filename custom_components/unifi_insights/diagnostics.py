@@ -33,6 +33,7 @@ from .coordinators.carrier_fabric import (
 )
 from .data_transforms import (
     NETWORK_FACTS_KEY,
+    canonical_wan_id,
     device_kind,
     get_field,
     speedtest_download_value,
@@ -48,7 +49,8 @@ from .data_transforms import (
     wan_country_value,
     wan_entry_ipv4_value,
     wan_entry_ipv6_value,
-    wan_geo_field_for_wan,
+    wan_entry_reachable,
+    wan_geo_entry_field,
     wan_internet_reachable,
     wan_ipv6_value,
     wan_isp_organization_value,
@@ -414,6 +416,21 @@ def _redact_coordinator_data(data: Any) -> Any:
                 profile_id: async_redact_data(profile, EXTERNAL_PROFILE_TO_REDACT)
                 for profile_id, profile in profiles.items()
             }
+
+    # Per-device active_wan.display_name may carry user-authored comments or ISP
+    # labels; redact it while keeping device names readable.
+    devices = redacted.get("devices")
+    if isinstance(devices, dict):
+        for site_devices in devices.values():
+            if not isinstance(site_devices, dict):
+                continue
+            for device in site_devices.values():
+                if isinstance(device, dict) and isinstance(
+                    device.get("active_wan"), dict
+                ):
+                    device["active_wan"] = async_redact_data(
+                        device["active_wan"], TO_REDACT | {"display_name"}
+                    )
 
     # Per-device statistics carry a copy of that device's client records.
     stats = redacted.get("stats")
@@ -1074,7 +1091,7 @@ _WAN_GEO_PRESENCE_FIELDS: Final[tuple[str, ...]] = (
     "country_name",
 )
 _SAFE_WAN_KEY_PATTERN: Final = re.compile(r"^wan(?:[1-9][0-9]?)?$")
-_SAFE_WAN_NUMBER_PATTERN: Final = re.compile(r"^wan([1-9][0-9]?)$")
+_SAFE_CANONICAL_WAN_PATTERN: Final = re.compile(r"^WAN[1-9][0-9]?$")
 _MAX_WAN_DERIVED_GATEWAYS: Final = 32
 _MAX_WAN_DERIVED_WANS: Final = 16
 
@@ -1090,16 +1107,11 @@ def _safe_wan_key(raw: object) -> str:
 
 def _safe_canonical_wan_id(raw: object) -> str | None:
     """Return canonical WAN ID ('WAN1'..'WAN99'), 'other', or None."""
-    if raw is None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
         return None
-    if isinstance(raw, str):
-        lowered = raw.strip().lower()
-        if not lowered:
-            return None
-        if lowered == "wan":
-            return "WAN1"
-        if (match := _SAFE_WAN_NUMBER_PATTERN.fullmatch(lowered)) is not None:
-            return f"WAN{match.group(1)}"
+    canonical = canonical_wan_id(raw)
+    if canonical is not None and _SAFE_CANONICAL_WAN_PATTERN.fullmatch(canonical):
+        return canonical
     return "other"
 
 
@@ -1132,13 +1144,9 @@ def _build_local_geo_derived(
             canonical_id = _safe_canonical_wan_id(raw_key)
             if canonical_id is None or canonical_id == "other":
                 continue
-            normalized_probe = {"wan_geo": {canonical_id: raw_entry}}
             wan_has_field = False
             for field_name in _WAN_GEO_PRESENCE_FIELDS:
-                if (
-                    wan_geo_field_for_wan(normalized_probe, canonical_id, field_name)
-                    is not None
-                ):
+                if wan_geo_entry_field(raw_entry, field_name) is not None:
                     fields_present[field_name] = True
                     wan_has_field = True
             if wan_has_field:
@@ -1257,7 +1265,7 @@ def _build_gateway_wan_derived(
                     "canonical_id": canonical_id,
                     "up": raw_up if isinstance(raw_up, bool) else None,
                     "alive": raw_alive if isinstance(raw_alive, bool) else None,
-                    "connected": bool(wan_internet_reachable({"wans": [wan]})),
+                    "connected": wan_entry_reachable(wan),
                     "has_ipv4": wan_entry_ipv4_value(wan) is not None,
                     "has_ipv6": wan_entry_ipv6_value(wan) is not None,
                     "has_geo": canonical_id in geo_wan_ids,

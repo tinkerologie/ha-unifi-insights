@@ -528,6 +528,61 @@ def test_normalize_legacy_speedtest_unrun_zero_stubs_vs_legitimate_zero_values()
         is None
     )
 
+    # Real UDM-Pro cleared/reset speedtest-status payload (floats 0.0 + rundate=0)
+    assert (
+        normalize_legacy_speedtest(
+            {
+                "speedtest-status": {
+                    "xput_download": 0.0,
+                    "xput_upload": 0.0,
+                    "latency": 0,
+                    "rundate": 0,
+                    "status_download": 0,
+                    "status_upload": 0,
+                    "status_ping": 0,
+                    "status_summary": 0,
+                }
+            }
+        )
+        is None
+    )
+
+    # Cleared/reset block with rundate=0 and 0.0 download/upload drops ping too
+    assert (
+        normalize_legacy_speedtest(
+            {
+                "speedtest-status": {
+                    "xput_download": 0.0,
+                    "xput_upload": 0.0,
+                    "latency": 12,
+                    "rundate": 0,
+                    "status_summary": 0,
+                }
+            }
+        )
+        is None
+    )
+
+    # Valid run with real rundate > 0 preserves legitimate 0.0 throughput and 0 ms ping
+    real_zero_run = normalize_legacy_speedtest(
+        {
+            "speedtest-status": {
+                "xput_download": 0.0,
+                "xput_upload": 0.0,
+                "latency": 0,
+                "rundate": 1734140400,
+                "status_summary": 2,
+            }
+        }
+    )
+    assert real_zero_run == {
+        "source": "speedtest_status",
+        "download_mbps": 0.0,
+        "upload_mbps": 0.0,
+        "ping_ms": 0.0,
+        "last_run": 1734140400.0,
+    }
+
     # Valid run (positive rundate) preserves legitimate 0 upload and 0 ms ping!
     valid_zero = normalize_legacy_speedtest(
         {
@@ -630,7 +685,9 @@ def test_normalize_legacy_speedtest_server_strict_sub_object_only() -> None:
 
 def test_normalize_legacy_speedtest_defensive_hardening_and_edge_cases() -> None:
     """Malformed types, NaN/Inf, bools, ms/ISO/huge epochs, and long text are safe."""
-    long_provider = "P" * 300
+    long_provider = "P" * 256
+    long_url = "https://example.test/" + "a" * 250
+    max_city = "C" * 255
     result = normalize_legacy_speedtest(
         {
             "speedtest-status": {
@@ -640,6 +697,8 @@ def test_normalize_legacy_speedtest_defensive_hardening_and_edge_cases() -> None
                 "rundate": 1734140400000,  # millisecond epoch -> seconds
                 "server": {
                     "provider": long_provider,
+                    "provider_url": long_url,
+                    "city": max_city,
                 },
             }
         }
@@ -649,7 +708,8 @@ def test_normalize_legacy_speedtest_defensive_hardening_and_edge_cases() -> None
     assert "upload_mbps" not in result
     assert result["ping_ms"] == 14.5
     assert result["last_run"] == 1734140400.0
-    assert len(result["server"]["provider"]) == 255
+    # Overlong (> 255 chars) strings are rejected (None), not silently truncated.
+    assert result["server"] == {"city": max_city}
 
     # ISO-8601 timestamp string and stringified numeric epoch both work.
     iso_result = normalize_legacy_speedtest(

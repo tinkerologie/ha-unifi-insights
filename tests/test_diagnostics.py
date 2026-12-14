@@ -2355,12 +2355,15 @@ async def test_diagnostics_wan_derived_end_to_end_summary_and_redaction(
         assert sensitive not in full_dump
     assert SAMPLE_UDM_PRO_OVERVIEW_API["id"] not in wan_derived_dump
     assert "Primary Fiber Secret Comment" not in wan_derived_dump
+    assert "Primary Fiber Secret Comment" not in full_dump
     assert "default" not in wan_derived_dump
 
     device_diag = diagnostics["data"]["devices"]["default"][
         SAMPLE_UDM_PRO_OVERVIEW_API["id"]
     ]
     assert device_diag["id"] == REDACTED
+    assert device_diag["active_wan"]["display_name"] == REDACTED
+    assert device_diag["active_wan"]["match_source"] == "uplink_ip"
     assert device_diag["wan_ip"] == REDACTED
     assert device_diag["wan_ipv6"] == REDACTED
     assert device_diag["wan_geo"] == REDACTED
@@ -2443,7 +2446,11 @@ async def test_diagnostics_redacts_raw_legacy_wan_geo_and_speedtest_fields(
         },
     }
     coordinator.data = with_sections(
-        coordinator.data, devices={"site-secret-1": {"gw-legacy-1": raw_gateway}}
+        coordinator.data,
+        devices={
+            "site-secret-1": {"gw-legacy-1": raw_gateway},
+            "site-z-bad": "not-a-dict",
+        },
     )
 
     diagnostics = await async_get_config_entry_diagnostics(hass, init_integration)

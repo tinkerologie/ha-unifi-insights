@@ -1138,7 +1138,7 @@ class _ActiveWanCandidate:
         return self.alive is True
 
 
-def _canonical_wan_id(raw: object) -> str | None:
+def canonical_wan_id(raw: object) -> str | None:
     """Map a WAN label ('WAN', 'wan1', 'WAN3') to a canonical ID ('WAN1', 'WAN3')."""
     text = _clean_text(raw)
     if text is None:
@@ -1165,7 +1165,7 @@ def _is_friendly_wan_label(value: str) -> bool:
     return (
         _RAW_KERNEL_IFACE_RE.match(value) is None
         and _GENERIC_PORT_LABEL_RE.match(value) is None
-        and _canonical_wan_id(value) is None
+        and canonical_wan_id(value) is None
     )
 
 
@@ -1249,7 +1249,7 @@ def _collect_wan_candidates(
     for raw_name in dict.fromkeys((*statuses_map, *interfaces_map)):
         if not isinstance(raw_name, str):
             continue
-        canonical_id = _canonical_wan_id(raw_name)
+        canonical_id = canonical_wan_id(raw_name)
         if canonical_id is None:
             continue
         candidate = _get_or_create(canonical_id, raw_name.strip())
@@ -1305,7 +1305,7 @@ def _match_explicit_active_wan(
         )
 
     for raw_value in raw_values:
-        canonical_id = _canonical_wan_id(raw_value)
+        canonical_id = canonical_wan_id(raw_value)
         if canonical_id is not None and canonical_id in candidates:
             return True, candidates[canonical_id]
         lowered = raw_value.lower()
@@ -1522,7 +1522,7 @@ def _legacy_wan_blocks(
     for key, value in legacy_device.items():
         if not isinstance(value, Mapping):
             continue
-        canonical_id = _canonical_wan_id(key)
+        canonical_id = canonical_wan_id(key)
         if canonical_id is None:
             continue
         # Prefer explicit numbered keys (e.g. wan1) over bare "wan".
@@ -1665,7 +1665,7 @@ def normalize_legacy_wan_ip(
         for raw_name, iface_block in interfaces.items():
             if (
                 isinstance(raw_name, str)
-                and _canonical_wan_id(raw_name) == active_id
+                and canonical_wan_id(raw_name) == active_id
                 and isinstance(iface_block, Mapping)
                 and (iface_ip := _valid_ipv4(iface_block.get("ip"))) is not None
             ):
@@ -1698,7 +1698,7 @@ def wan_ip_value(device: Mapping[str, Any]) -> str | None:
         for wan in wans:
             if not isinstance(wan, Mapping):
                 continue
-            wan_canonical = _canonical_wan_id(wan.get("name") or wan.get("key"))
+            wan_canonical = canonical_wan_id(wan.get("name") or wan.get("key"))
             if (
                 wan_canonical == active_id
                 and (wan_ip := _valid_ipv4(wan.get("ip"))) is not None
@@ -1718,7 +1718,7 @@ def _wan_ipv6_for_canonical_id(
         for raw_name, iface_block in interfaces.items():
             if (
                 isinstance(raw_name, str)
-                and _canonical_wan_id(raw_name) == canonical_id
+                and canonical_wan_id(raw_name) == canonical_id
                 and isinstance(iface_block, Mapping)
                 and (iface_ip6 := extract_routable_ipv6(iface_block)) is not None
             ):
@@ -1742,7 +1742,7 @@ def _unique_wan_id_for_ipv4(
             if (
                 isinstance(raw_name, str)
                 and isinstance(iface_block, Mapping)
-                and (canonical_id := _canonical_wan_id(raw_name)) is not None
+                and (canonical_id := canonical_wan_id(raw_name)) is not None
                 and _valid_ipv4(iface_block.get("ip")) == ipv4
             ):
                 matched.add(canonical_id)
@@ -1815,16 +1815,28 @@ def wan_ipv6_value(device: Mapping[str, Any]) -> str | None:
         for wan in wans:
             if not isinstance(wan, Mapping):
                 continue
-            wan_canonical = _canonical_wan_id(wan.get("name") or wan.get("key"))
+            wan_canonical = canonical_wan_id(wan.get("name") or wan.get("key"))
             if (
                 wan_canonical == active_id
-                and (wan_ip6 := _routable_ipv6(wan.get("ip6"))) is not None
+                and (wan_ip6 := extract_routable_ipv6(wan)) is not None
             ):
                 return wan_ip6
     return extract_routable_ipv6(device)
 
 
-def _wan_entry_reachable(wan: Mapping[str, Any]) -> bool:
+def valid_wan_entries(device: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return normalized WAN entries with a non-empty string key."""
+    wans = device.get("wans")
+    if not isinstance(wans, list):
+        return []
+    return [
+        wan
+        for wan in wans
+        if isinstance(wan, Mapping) and _clean_text(wan.get("key")) is not None
+    ]
+
+
+def wan_entry_reachable(wan: Mapping[str, Any]) -> bool:
     """Return whether one normalized WAN dict has working internet reachability."""
     if wan.get("up") is False:
         return False
@@ -1850,7 +1862,7 @@ def wan_internet_reachable(device: Mapping[str, Any]) -> bool | None:
     valid_wans = [wan for wan in wans if isinstance(wan, Mapping)]
     if not valid_wans:
         return None
-    return any(_wan_entry_reachable(wan) for wan in valid_wans)
+    return any(wan_entry_reachable(wan) for wan in valid_wans)
 
 
 def wan_status_value(device: Mapping[str, Any]) -> bool | None:
@@ -1907,19 +1919,11 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
         interface = interface if isinstance(interface, dict) else {}
         alive = interface.get("alive")
         alive = alive if isinstance(alive, bool) else None
-        canonical_id = _canonical_wan_id(name)
+        canonical_id = canonical_wan_id(name)
         wan_block = wan_blocks.get(canonical_id) if canonical_id is not None else None
-        raw_ip = interface.get("ip")
-        has_ip = (
-            isinstance(raw_ip, str)
-            and bool(raw_ip)
-            and not _is_unspecified_address(raw_ip)
-        )
-        ip: str | None = (
-            raw_ip
-            if has_ip
-            else (_valid_ipv4(wan_block.get("ip")) if wan_block is not None else None)
-        )
+        ip = _valid_ipv4(interface.get("ip"))
+        if ip is None and wan_block is not None:
+            ip = _valid_ipv4(wan_block.get("ip"))
         ip6 = extract_routable_ipv6(interface)
         if ip6 is None and wan_block is not None:
             ip6 = extract_routable_ipv6(wan_block)
@@ -1983,7 +1987,7 @@ def wan_display_label(wan: Mapping[str, Any]) -> str:
     """Return a canonical per-WAN label (e.g. ``WAN1``, ``WAN2``) for UI display."""
     raw_name = _clean_text(wan.get("name"))
     raw_key = _clean_text(wan.get("key"))
-    canonical = _canonical_wan_id(raw_name or raw_key)
+    canonical = canonical_wan_id(raw_name or raw_key)
     if canonical is not None:
         return canonical
     if raw_name is not None:
@@ -2008,7 +2012,7 @@ def normalize_legacy_wan_geo(
         if not isinstance(block, Mapping):
             continue
         for raw_wan_key, raw_entry in block.items():
-            canonical_id = _canonical_wan_id(raw_wan_key)
+            canonical_id = canonical_wan_id(raw_wan_key)
             if canonical_id is None or not isinstance(raw_entry, Mapping):
                 continue
             target = merged.setdefault(canonical_id, {})
@@ -2034,20 +2038,11 @@ def _active_wan_geo_entry(device: Mapping[str, Any]) -> Mapping[str, Any] | None
         entry = wan_geo.get(active_id)
         return entry if isinstance(entry, Mapping) else None
 
-    wans = device.get("wans")
-    valid_wans = (
-        [
-            wan
-            for wan in wans
-            if isinstance(wan, Mapping) and _clean_text(wan.get("key")) is not None
-        ]
-        if isinstance(wans, list)
-        else []
-    )
+    valid_wans = valid_wan_entries(device)
     if len(valid_wans) > 1:
         return None
     if len(valid_wans) == 1:
-        sole_id = _canonical_wan_id(
+        sole_id = canonical_wan_id(
             valid_wans[0].get("name") or valid_wans[0].get("key")
         )
         if sole_id is None:
@@ -2060,7 +2055,7 @@ def _active_wan_geo_entry(device: Mapping[str, Any]) -> Mapping[str, Any] | None
     return None
 
 
-def _wan_geo_field(entry: Mapping[str, Any] | None, field_name: str) -> str | None:
+def wan_geo_entry_field(entry: Mapping[str, Any] | None, field_name: str) -> str | None:
     """Read one normalized geolocation field from a WAN geolocation record."""
     if entry is None:
         return None
@@ -2070,27 +2065,27 @@ def _wan_geo_field(entry: Mapping[str, Any] | None, field_name: str) -> str | No
 
 def wan_isp_value(device: Mapping[str, Any]) -> str | None:
     """Return the local ISP name for the gateway's Active WAN."""
-    return _wan_geo_field(_active_wan_geo_entry(device), "isp_name")
+    return wan_geo_entry_field(_active_wan_geo_entry(device), "isp_name")
 
 
 def wan_isp_organization_value(device: Mapping[str, Any]) -> str | None:
     """Return the local ISP organization for the gateway's Active WAN."""
-    return _wan_geo_field(_active_wan_geo_entry(device), "isp_organization")
+    return wan_geo_entry_field(_active_wan_geo_entry(device), "isp_organization")
 
 
 def wan_asn_value(device: Mapping[str, Any]) -> str | None:
     """Return the local ASN for the gateway's Active WAN."""
-    return _wan_geo_field(_active_wan_geo_entry(device), "asn")
+    return wan_geo_entry_field(_active_wan_geo_entry(device), "asn")
 
 
 def wan_city_value(device: Mapping[str, Any]) -> str | None:
     """Return the local geolocation city for the gateway's Active WAN."""
-    return _wan_geo_field(_active_wan_geo_entry(device), "city")
+    return wan_geo_entry_field(_active_wan_geo_entry(device), "city")
 
 
 def wan_country_value(device: Mapping[str, Any]) -> str | None:
     """Return the local geolocation country for the gateway's Active WAN."""
-    return _wan_geo_field(_active_wan_geo_entry(device), "country_name")
+    return wan_geo_entry_field(_active_wan_geo_entry(device), "country_name")
 
 
 def wan_geo_field_for_wan(
@@ -2100,13 +2095,13 @@ def wan_geo_field_for_wan(
     wan_geo = device.get("wan_geo")
     if not isinstance(wan_geo, Mapping):
         return None
-    canonical_id = _canonical_wan_id(wan_key)
+    canonical_id = canonical_wan_id(wan_key)
     if canonical_id is None:
         return None
     entry = wan_geo.get(canonical_id)
     if not isinstance(entry, Mapping):
         return None
-    return _wan_geo_field(entry, field_name)
+    return wan_geo_entry_field(entry, field_name)
 
 
 # Filesystems that live in RAM or are recreated at boot. They fill and empty
@@ -2434,6 +2429,7 @@ __all__ = [
     "build_innerspace_view",
     "build_site_network_facts",
     "bytes_to_bits_per_second",
+    "canonical_wan_id",
     "client_connection_type",
     "client_is_connected",
     "correlate_innerspace_devices",
@@ -2482,7 +2478,9 @@ __all__ = [
     "network_radio_stats",
     "normalize_innerspace_snapshot",
     "normalize_legacy_active_wan",
+    "normalize_legacy_speedtest",
     "normalize_legacy_storage",
+    "normalize_legacy_wan_geo",
     "normalize_legacy_wan_ip",
     "normalize_legacy_wan_ipv6",
     "normalize_legacy_wans",
@@ -2508,17 +2506,35 @@ __all__ = [
     "site_record",
     "site_section",
     "site_section_available",
+    "speedtest_download_value",
+    "speedtest_last_run_value",
+    "speedtest_ping_value",
+    "speedtest_server_city_value",
+    "speedtest_server_country_value",
+    "speedtest_server_provider_url_value",
+    "speedtest_server_provider_value",
+    "speedtest_upload_value",
     "storage_used_percent",
     "transform_innerspace_device",
     "transform_innerspace_floor_plan",
     "transform_innerspace_project",
     "tx_power_mode_slug",
     "uplink_rate_bps",
+    "valid_wan_entries",
+    "wan_asn_value",
+    "wan_city_value",
+    "wan_country_value",
+    "wan_display_label",
     "wan_entry_ipv4_value",
     "wan_entry_ipv6_value",
+    "wan_entry_reachable",
+    "wan_geo_entry_field",
+    "wan_geo_field_for_wan",
     "wan_internet_reachable",
     "wan_ip_value",
     "wan_ipv6_value",
+    "wan_isp_organization_value",
+    "wan_isp_value",
     "wan_status_value",
     "wlan_standard_slug",
 ]
@@ -3645,11 +3661,11 @@ def _speedtest_timestamp(value: object) -> float | None:
 
 
 def _speedtest_text(value: object) -> str | None:
-    """Return a stripped, HA-state-bounded string, or None."""
+    """Return a stripped, bounded string (<= 255 chars), or None."""
     text = _clean_text(value)
-    if text is None:
+    if text is None or len(text) > _SPEEDTEST_MAX_TEXT_LENGTH:
         return None
-    return text[:_SPEEDTEST_MAX_TEXT_LENGTH]
+    return text
 
 
 def _parse_speedtest_server(raw_status: Mapping[str, Any]) -> dict[str, str]:
@@ -3686,7 +3702,9 @@ def _build_speedtest_record(
     has_positive_metric = any(
         val is not None and val > 0 for val in (download_mbps, upload_mbps, ping_ms)
     )
-    if last_run is None and not has_positive_metric:
+    if last_run is None and (
+        not has_positive_metric or (download_mbps == 0.0 and upload_mbps == 0.0)
+    ):
         download_mbps = None
         upload_mbps = None
         ping_ms = None

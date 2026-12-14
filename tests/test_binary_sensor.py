@@ -1099,7 +1099,13 @@ class TestWanLinkBinarySensor:
         """Malformed WAN entries or a non-list WAN field create no sensors."""
         gw = {
             **mock_coordinator.data["devices"]["site1"]["gw"],
-            "wans": ["wan", {"name": "No key"}, {"key": "wan", "name": "WAN"}],
+            "wans": [
+                "wan",
+                {"name": "No key"},
+                {"key": 123, "name": "Int key"},
+                {"key": "   ", "name": "Blank key"},
+                {"key": "wan", "name": "WAN"},
+            ],
         }
         mock_coordinator.data = with_network_device(
             mock_coordinator.data, "site1", "gw", gw
@@ -1120,6 +1126,32 @@ class TestWanLinkBinarySensor:
             e for e in added_entities if isinstance(e, UnifiInsightsWanLinkBinarySensor)
         ]
         assert [(e._device_id, e._wan_key) for e in wan_sensors] == [("gw", "wan")]
+
+    async def test_wan_link_is_off_when_physical_up_is_false(
+        self, hass: HomeAssistant, mock_coordinator: MagicMock
+    ) -> None:
+        """UnifiInsightsWanLinkBinarySensor.is_on returns False when up is False."""
+        sensor = UnifiInsightsWanLinkBinarySensor(
+            coordinator=mock_coordinator,
+            site_id="site1",
+            device_id="gw",
+            wan_key="wan",
+            wan_name="WAN",
+        )
+        mock_coordinator.data = with_device_fields(
+            mock_coordinator.data,
+            "site1",
+            "gw",
+            wans=[
+                {
+                    "key": "wan",
+                    "name": "WAN",
+                    "connected": True,
+                    "up": False,
+                }
+            ],
+        )
+        assert sensor.is_on is False
 
 
 class TestSiteToSiteVpnBinarySensor:

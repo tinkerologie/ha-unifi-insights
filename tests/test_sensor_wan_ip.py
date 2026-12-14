@@ -351,6 +351,22 @@ def test_wan_ipv6_value_reads_merged_and_fallbacks() -> None:
         )
         == "2001:db8::2"
     )
+    # Falls back to extract_routable_ipv6(wan) when direct ip6 is absent
+    assert (
+        wan_ipv6_value(
+            {
+                "active_wan": {"id": "WAN1"},
+                "wans": [
+                    {
+                        "key": "wan",
+                        "name": "WAN",
+                        "ipv6": ["fe80::1", "2001:db8::99/64"],
+                    }
+                ],
+            }
+        )
+        == "2001:db8::99"
+    )
     assert wan_ipv6_value({"ipv6_address": "2001:db8::3"}) == "2001:db8::3"
     assert wan_ipv6_value({"ip6": "fe80::1"}) is None
 
@@ -619,10 +635,13 @@ async def test_multi_wan_exposes_per_wan_ipv4_and_ipv6_diagnostic_sensors(
     wan2_v6 = hass.states.get(entity_ids[f"default_{_GATEWAY_ID}_wan_ipv6_wan2"])
     assert wan1_v4 is not None
     assert wan1_v4.state == "198.51.100.7"
+    assert wan1_v4.name.endswith("WAN1 IPv4")
     assert wan1_v6 is not None
     assert wan1_v6.state == "2606:4700:4700::1111"
+    assert wan1_v6.name.endswith("WAN1 IPv6")
     assert wan2_v4 is not None
     assert wan2_v4.state == "203.0.113.2"
+    assert wan2_v4.name.endswith("WAN2 IPv4")
     # WAN2 only had fe80::2 -> filtered out -> unknown
     assert wan2_v6 is not None
     assert wan2_v6.state == STATE_UNKNOWN

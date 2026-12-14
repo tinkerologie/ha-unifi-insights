@@ -720,11 +720,35 @@ def test_is_volatile_storage_mount(
 
 
 def test_normalize_legacy_wans_non_ip_string() -> None:
-    """Non-IP string in WAN address triggers ValueError in IP parsing and is kept."""
+    """Malformed or IPv6 last_wan_interfaces.ip falls back to wan_block.ip."""
     (wan,) = normalize_legacy_wans(
         {"last_wan_interfaces": {"WAN": {"ip": "not-an-ip", "alive": True}}}
     )
-    assert wan["ip"] == "not-an-ip"
+    assert wan["ip"] is None
+
+    (wan_fallback, wan2_v6) = normalize_legacy_wans(
+        {
+            "wan1": {"ip": "198.51.100.7", "up": True},
+            "wan2": {"ip": "203.0.113.2", "up": True},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "not-an-ip", "alive": True},
+                "WAN2": {"ip": "2001:db8::1", "alive": True},
+            },
+        }
+    )
+    assert wan_fallback["ip"] == "198.51.100.7"
+    assert wan2_v6["ip"] == "203.0.113.2"
+
+    # Non-IP string in active-WAN uplink matching is also tolerated safely.
+    assert (
+        normalize_legacy_active_wan(
+            {
+                "uplink": {"ip": "not-an-ip"},
+                "wan1": {"ip": "not-an-ip", "up": True},
+            }
+        )
+        is not None
+    )
 
 
 def test_transform_innerspace_device_site_id_preserved_from_raw() -> None:

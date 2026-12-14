@@ -47,6 +47,7 @@ from custom_components.unifi_insights.const import (
 from custom_components.unifi_insights.coordinators import (
     UnifiInsightsDriveCoordinator,
 )
+from custom_components.unifi_insights.coordinators.base import UNREACHABLE_UPDATE_ERROR
 from custom_components.unifi_insights.data_transforms import drive_storage_counts
 from tests.fixtures.http_fakes import FakeResponse, fake_session
 
@@ -233,6 +234,41 @@ async def test_drive_coordinator_transient_failures_raise_update_failed(
     client.get_device_info = AsyncMock(side_effect=error)
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize(
+    ("error", "expect_unreachable"),
+    [
+        (UniFiConnectionError("Host unreachable"), True),
+        (UniFiTimeoutError("Timed out"), True),
+        (UniFiRateLimitError("Rate limited", status_code=429), False),
+        (UniFiResponseError("Bad gateway", status_code=502), False),
+    ],
+    ids=["connection", "timeout", "rate-limit", "502"],
+)
+async def test_drive_coordinator_raises_unreachable_update_error(
+    hass: HomeAssistant,
+    error: Exception,
+    *,
+    expect_unreachable: bool,
+) -> None:
+    """Raise UNREACHABLE_UPDATE_ERROR on connection/timeout, UpdateFailed otherwise."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=DriveSystemInfo(mac="AA:BB:CC:DD:EE:FF"),
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    client.get_storage = AsyncMock(side_effect=error)
+    expected_exc = UNREACHABLE_UPDATE_ERROR if expect_unreachable else UpdateFailed
+    with pytest.raises(expected_exc) as exc_info:
+        await coordinator._async_update_data()
+    if not expect_unreachable and UNREACHABLE_UPDATE_ERROR is not UpdateFailed:
+        assert not isinstance(exc_info.value, UNREACHABLE_UPDATE_ERROR)
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ import copy
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -810,11 +811,33 @@ def test_wan_geo_edge_cases_and_translations_parity() -> None:
         wan_geo_field_for_wan({"wan_geo": {"WAN1": "bad"}}, "wan", "isp_name") is None
     )
 
-    # UnifiInsightsWanGeoSensor handles missing device gracefully.
+    # UnifiInsightsWanGeoSensor handles read-only MappingProxyType and missing device.
     coordinator = MagicMock()
-    coordinator.data = {
-        "devices": {"default": {"gw1": {"id": "gw1", "name": "GW"}}},
-    }
+    coordinator.data = MappingProxyType(
+        {
+            "devices": MappingProxyType(
+                {
+                    "default": MappingProxyType(
+                        {
+                            "gw1": MappingProxyType(
+                                {
+                                    "id": "gw1",
+                                    "name": "GW",
+                                    "wan_geo": MappingProxyType(
+                                        {
+                                            "WAN1": MappingProxyType(
+                                                {"isp_name": "ROISP"}
+                                            )
+                                        }
+                                    ),
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }
+    )
     coordinator.network_client.base_url = "https://192.168.1.1"
     sensor = UnifiInsightsWanGeoSensor(
         coordinator=coordinator,
@@ -824,6 +847,7 @@ def test_wan_geo_edge_cases_and_translations_parity() -> None:
         wan_key="wan",
         wan_label="WAN1",
     )
+    assert sensor.native_value == "ROISP"
     coordinator.data = {"devices": {"default": {}}}
     assert sensor.native_value is None
 

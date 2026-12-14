@@ -152,6 +152,7 @@ from .data_transforms import (
     storage_mount_labels,
     storage_used_percent,
     thread_network,
+    valid_wan_entries,
     voucher_site_ids,
     wan_asn_value,
     wan_city_value,
@@ -809,6 +810,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         key="active_wan",
         translation_key="active_wan",
         device_class=None,
+        uses_device_data=True,
         value_fn=active_wan_value,
         attributes_fn=active_wan_attributes,
     ),
@@ -817,6 +819,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         key="active_wan_name",
         translation_key="active_wan_name",
         device_class=None,
+        uses_device_data=True,
         value_fn=active_wan_name_value,
     ),
     # WAN IP Address
@@ -827,6 +830,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         # Gold: Disable diagnostic entities by default
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_ip_value,
     ),
     # WAN IPv6 Address (routable only; filters link-local/unspecified/loopback)
@@ -837,6 +841,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         # Gold: Disable diagnostic entities by default
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_ipv6_value,
     ),
     # WAN Uptime
@@ -856,6 +861,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         key="wan_isp",
         translation_key="wan_isp",
         device_class=None,
+        uses_device_data=True,
         value_fn=wan_isp_value,
     ),
     UnifiInsightsSensorEntityDescription(
@@ -864,6 +870,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         device_class=None,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_isp_organization_value,
     ),
     UnifiInsightsSensorEntityDescription(
@@ -872,6 +879,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         device_class=None,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_asn_value,
     ),
     UnifiInsightsSensorEntityDescription(
@@ -880,6 +888,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         device_class=None,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_city_value,
     ),
     UnifiInsightsSensorEntityDescription(
@@ -888,6 +897,7 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
         device_class=None,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
+        uses_device_data=True,
         value_fn=wan_country_value,
     ),
 )
@@ -1016,15 +1026,15 @@ GATEWAY_SPEEDTEST_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
-class UnifiWanIpSensorEntityDescription(SensorEntityDescription):
+class UnifiInsightsWanIpSensorEntityDescription(SensorEntityDescription):
     """Describes one per-WAN IPv4 or routable IPv6 diagnostic sensor."""
 
     value_fn: Callable[[Mapping[str, Any]], StateType]
 
 
 # Per-WAN IPv4/IPv6 diagnostic sensor descriptions for multi-WAN gateways
-PER_WAN_IP_SENSOR_TYPES: tuple[UnifiWanIpSensorEntityDescription, ...] = (
-    UnifiWanIpSensorEntityDescription(
+PER_WAN_IP_SENSOR_TYPES: tuple[UnifiInsightsWanIpSensorEntityDescription, ...] = (
+    UnifiInsightsWanIpSensorEntityDescription(
         key="wan_ipv4",
         translation_key="wan_interface_ipv4",
         device_class=None,
@@ -1033,7 +1043,7 @@ PER_WAN_IP_SENSOR_TYPES: tuple[UnifiWanIpSensorEntityDescription, ...] = (
         entity_registry_enabled_default=False,
         value_fn=wan_entry_ipv4_value,
     ),
-    UnifiWanIpSensorEntityDescription(
+    UnifiInsightsWanIpSensorEntityDescription(
         key="wan_ipv6",
         translation_key="wan_interface_ipv6",
         device_class=None,
@@ -1261,14 +1271,7 @@ def _discover_wan_geo_sensors(
     entities: list[SensorEntity],
 ) -> None:
     """Discover per-WAN local Gateway ISP geolocation sensors on multi-WAN gateways."""
-    wans = device_data.get("wans")
-    if not isinstance(wans, list):
-        return
-    valid_wans = [
-        wan
-        for wan in wans
-        if isinstance(wan, dict) and isinstance(wan.get("key"), str) and wan["key"]
-    ]
+    valid_wans = valid_wan_entries(device_data)
     if len(valid_wans) <= 1:
         return
     for wan in valid_wans:
@@ -1300,22 +1303,12 @@ def _discover_per_wan_ip_sensors(
     entities: list[SensorEntity],
 ) -> None:
     """Discover per-WAN IPv4 and routable IPv6 sensors on multi-WAN gateways."""
-    wans = device_data.get("wans")
-    if not isinstance(wans, list):
-        return
-    valid_wans = [
-        wan
-        for wan in wans
-        if isinstance(wan, dict) and isinstance(wan.get("key"), str) and wan["key"]
-    ]
+    valid_wans = valid_wan_entries(device_data)
     if len(valid_wans) <= 1:
         return
     for wan in valid_wans:
-        wan_id = wan["key"]
-        raw_name = wan.get("name")
-        wan_name = (
-            raw_name if isinstance(raw_name, str) and raw_name else wan_id.upper()
-        )
+        wan_id: str = wan["key"]
+        wan_name = wan_display_label(wan)
         for desc in PER_WAN_IP_SENSOR_TYPES:
             key = (site_id, device_id, wan_id, desc.key)
             if key in known_sensor_keys:
@@ -2132,15 +2125,6 @@ class UnifiInsightsSensor(UnifiInsightsEntity, SensorEntity):
         # Special handling for sensors that come from device data (not stats)
         if self.entity_description.uses_device_data or self.entity_description.key in [
             "firmware_version",
-            "active_wan",
-            "active_wan_name",
-            "wan_ip",
-            "wan_ipv6",
-            "wan_isp",
-            "wan_isp_organization",
-            "wan_asn",
-            "wan_city",
-            "wan_country",
             "general_temperature",
             "ac_power_consumption",
             "ac_power_budget",
@@ -2198,12 +2182,12 @@ class UnifiInsightsSensor(UnifiInsightsEntity, SensorEntity):
 class UnifiInsightsWanIpSensor(UnifiInsightsEntity, SensorEntity):
     """Per-WAN IPv4 or routable IPv6 diagnostic sensor on a multi-WAN gateway."""
 
-    entity_description: UnifiWanIpSensorEntityDescription
+    entity_description: UnifiInsightsWanIpSensorEntityDescription
 
     def __init__(
         self,
         coordinator: UnifiInsightsFacadeCoordinator,
-        description: UnifiWanIpSensorEntityDescription,
+        description: UnifiInsightsWanIpSensorEntityDescription,
         site_id: str,
         device_id: str,
         *,
@@ -2256,7 +2240,7 @@ class UnifiInsightsWanGeoSensor(UnifiInsightsEntity, SensorEntity):
     def native_value(self) -> StateType:
         """Return this WAN's local geolocation field from coordinator data."""
         device = network_device(self.coordinator.data, self._site_id, self._device_id)
-        if not isinstance(device, dict):
+        if device is None:
             return None
         return wan_geo_field_for_wan(
             device, self._wan_key, self.entity_description.geo_field
