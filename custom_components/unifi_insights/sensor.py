@@ -145,7 +145,14 @@ from .data_transforms import (
     storage_used_percent,
     thread_network,
     voucher_site_ids,
+    wan_asn_value,
+    wan_city_value,
+    wan_country_value,
+    wan_display_label,
+    wan_geo_field_for_wan,
     wan_ip_value,
+    wan_isp_organization_value,
+    wan_isp_value,
 )
 from .data_transforms import get_port_label as _get_port_label
 from .entity import (
@@ -821,6 +828,91 @@ WAN_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...] = (
             get_field(stats, "uptimeSec", "uptime_sec", "uptime_seconds", "uptime")
         ),
     ),
+    # Local Gateway ISP geolocation (active WAN)
+    UnifiInsightsSensorEntityDescription(
+        key="wan_isp",
+        translation_key="wan_isp",
+        device_class=None,
+        value_fn=wan_isp_value,
+    ),
+    UnifiInsightsSensorEntityDescription(
+        key="wan_isp_organization",
+        translation_key="wan_isp_organization",
+        device_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=wan_isp_organization_value,
+    ),
+    UnifiInsightsSensorEntityDescription(
+        key="wan_asn",
+        translation_key="wan_asn",
+        device_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=wan_asn_value,
+    ),
+    UnifiInsightsSensorEntityDescription(
+        key="wan_city",
+        translation_key="wan_city",
+        device_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=wan_city_value,
+    ),
+    UnifiInsightsSensorEntityDescription(
+        key="wan_country",
+        translation_key="wan_country",
+        device_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=wan_country_value,
+    ),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class UnifiInsightsWanGeoSensorEntityDescription(SensorEntityDescription):
+    """Describe a per-WAN local Gateway ISP geolocation sensor."""
+
+    geo_field: str
+
+
+# Per-WAN local Gateway ISP geolocation sensor descriptions (multi-WAN only)
+PER_WAN_GEO_SENSOR_TYPES: tuple[UnifiInsightsWanGeoSensorEntityDescription, ...] = (
+    UnifiInsightsWanGeoSensorEntityDescription(
+        key="wan_isp",
+        translation_key="per_wan_isp",
+        geo_field="isp_name",
+        entity_registry_enabled_default=True,
+    ),
+    UnifiInsightsWanGeoSensorEntityDescription(
+        key="wan_isp_organization",
+        translation_key="per_wan_isp_organization",
+        geo_field="isp_organization",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+    UnifiInsightsWanGeoSensorEntityDescription(
+        key="wan_asn",
+        translation_key="per_wan_asn",
+        geo_field="asn",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+    UnifiInsightsWanGeoSensorEntityDescription(
+        key="wan_city",
+        translation_key="per_wan_city",
+        geo_field="city",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+    UnifiInsightsWanGeoSensorEntityDescription(
+        key="wan_country",
+        translation_key="per_wan_country",
+        geo_field="country_name",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
 )
 
 
@@ -1017,6 +1109,54 @@ def _discover_device_sensors(
                         description=wan_desc,
                         site_id=site_id,
                         device_id=device_id,
+                    )
+                )
+
+    _discover_wan_geo_sensors(
+        coordinator,
+        site_id,
+        device_id,
+        device_data,
+        known_sensor_keys,
+        entities=entities,
+    )
+
+
+def _discover_wan_geo_sensors(
+    coordinator: UnifiInsightsFacadeCoordinator,
+    site_id: str,
+    device_id: str,
+    device_data: dict[str, Any],
+    known_sensor_keys: set[tuple[Any, ...]],
+    *,
+    entities: list[SensorEntity],
+) -> None:
+    """Discover per-WAN local Gateway ISP geolocation sensors on multi-WAN gateways."""
+    wans = device_data.get("wans")
+    if not isinstance(wans, list):
+        return
+    valid_wans = [
+        wan
+        for wan in wans
+        if isinstance(wan, dict) and isinstance(wan.get("key"), str) and wan["key"]
+    ]
+    if len(valid_wans) <= 1:
+        return
+    for wan in valid_wans:
+        wan_id: str = wan["key"]
+        wan_label = wan_display_label(wan)
+        for geo_desc in PER_WAN_GEO_SENSOR_TYPES:
+            key = (site_id, device_id, wan_id, geo_desc.key)
+            if key not in known_sensor_keys:
+                known_sensor_keys.add(key)
+                entities.append(
+                    UnifiInsightsWanGeoSensor(
+                        coordinator=coordinator,
+                        description=geo_desc,
+                        site_id=site_id,
+                        device_id=device_id,
+                        wan_key=wan_id,
+                        wan_label=wan_label,
                     )
                 )
 
@@ -1815,6 +1955,11 @@ class UnifiInsightsSensor(UnifiInsightsEntity, SensorEntity):
             "active_wan",
             "active_wan_name",
             "wan_ip",
+            "wan_isp",
+            "wan_isp_organization",
+            "wan_asn",
+            "wan_city",
+            "wan_country",
             "general_temperature",
             "ac_power_consumption",
             "ac_power_budget",
@@ -1867,6 +2012,38 @@ class UnifiInsightsSensor(UnifiInsightsEntity, SensorEntity):
         if not device or not isinstance(device, dict):
             return None
         return self.entity_description.attributes_fn(device)
+
+
+class UnifiInsightsWanGeoSensor(UnifiInsightsEntity, SensorEntity):
+    """Per-WAN local Gateway ISP geolocation sensor on a multi-WAN gateway."""
+
+    entity_description: UnifiInsightsWanGeoSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsFacadeCoordinator,
+        description: UnifiInsightsWanGeoSensorEntityDescription,
+        site_id: str,
+        device_id: str,
+        *,
+        wan_key: str,
+        wan_label: str,
+    ) -> None:
+        """Initialize the per-WAN geolocation sensor."""
+        super().__init__(coordinator, description, site_id, device_id)
+        self._wan_key = wan_key
+        self._attr_translation_placeholders = {"wan_name": wan_label}
+        self._attr_unique_id = f"{site_id}_{device_id}_{description.key}_{wan_key}"
+
+    @property
+    def native_value(self) -> StateType:
+        """Return this WAN's local geolocation field from coordinator data."""
+        device = network_device(self.coordinator.data, self._site_id, self._device_id)
+        if not isinstance(device, dict):
+            return None
+        return wan_geo_field_for_wan(
+            device, self._wan_key, self.entity_description.geo_field
+        )
 
 
 class UnifiPortSensor(UnifiInsightsEntity, SensorEntity):
