@@ -73,6 +73,30 @@
       "wan_uptime": {
         "default": "mdi:clock-start"
       },
+      "speedtest_download": {
+        "default": "mdi:download-network"
+      },
+      "speedtest_upload": {
+        "default": "mdi:upload-network"
+      },
+      "speedtest_ping": {
+        "default": "mdi:timer-outline"
+      },
+      "speedtest_last_run": {
+        "default": "mdi:clock-outline"
+      },
+      "speedtest_server_provider": {
+        "default": "mdi:server-network"
+      },
+      "speedtest_server_provider_url": {
+        "default": "mdi:web"
+      },
+      "speedtest_server_city": {
+        "default": "mdi:city"
+      },
+      "speedtest_server_country": {
+        "default": "mdi:earth"
+      },
       "temperature": {
         "default": "mdi:thermometer"
       },

@@ -571,6 +571,30 @@
       "wan_uptime": {
         "name": "WAN Uptime"
       },
+      "speedtest_download": {
+        "name": "Speedtest download"
+      },
+      "speedtest_upload": {
+        "name": "Speedtest upload"
+      },
+      "speedtest_ping": {
+        "name": "Speedtest ping"
+      },
+      "speedtest_last_run": {
+        "name": "Speedtest last run"
+      },
+      "speedtest_server_provider": {
+        "name": "Speedtest server provider"
+      },
+      "speedtest_server_provider_url": {
+        "name": "Speedtest server provider URL"
+      },
+      "speedtest_server_city": {
+        "name": "Speedtest server city"
+      },
+      "speedtest_server_country": {
+        "name": "Speedtest server country"
+      },
       "site_total_clients": {
         "name": "Total clients"
       },

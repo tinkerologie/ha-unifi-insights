@@ -3183,3 +3183,230 @@ def drive_disk_problem_attributes(disk: Mapping[str, Any]) -> dict[str, Any]:
         status=disk.get("status"),
         smart_status=disk.get("smart_status"),
     )
+
+
+# --- Gateway speedtest (Classic API) -----------------------------------------
+
+_SPEEDTEST_MAX_TEXT_LENGTH: Final = 255
+_SPEEDTEST_MAX_EPOCH: Final = 253_402_300_799.0  # 9999-12-31T23:59:59+00:00
+_SPEEDTEST_MS_THRESHOLD: Final = 1_000_000_000_000.0
+_SPEEDTEST_SERVER_FIELDS: Final = ("provider", "provider_url", "city", "country")
+
+
+def _speedtest_number(value: object) -> float | None:
+    """Return a non-negative finite float for a speedtest metric, or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return parsed
+
+
+def _speedtest_timestamp(value: object) -> float | None:
+    """Return a validated positive UTC epoch timestamp in seconds, or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            ts = float(text)
+        except ValueError:
+            parsed_dt = parse_timestamp(text)
+            if parsed_dt is None:
+                return None
+            ts = parsed_dt.timestamp()
+    else:
+        return None
+    if not math.isfinite(ts) or ts <= 0:
+        return None
+    if ts >= _SPEEDTEST_MS_THRESHOLD:
+        ts /= 1000.0
+    if ts > _SPEEDTEST_MAX_EPOCH:
+        return None
+    return ts
+
+
+def _speedtest_text(value: object) -> str | None:
+    """Return a stripped, HA-state-bounded string, or None."""
+    text = _clean_text(value)
+    if text is None:
+        return None
+    return text[:_SPEEDTEST_MAX_TEXT_LENGTH]
+
+
+def _parse_speedtest_server(raw_status: Mapping[str, Any]) -> dict[str, str]:
+    """Read test-server metadata strictly from the ``server`` sub-object."""
+    raw_server = raw_status.get("server")
+    if not isinstance(raw_server, Mapping):
+        return {}
+    server: dict[str, str] = {}
+    for field_name in _SPEEDTEST_SERVER_FIELDS:
+        cleaned = _speedtest_text(raw_server.get(field_name))
+        if cleaned is not None:
+            server[field_name] = cleaned
+    return server
+
+
+def _build_speedtest_record(
+    *,
+    source: Literal["speedtest_status", "uplink"],
+    download_mbps: float | None,
+    upload_mbps: float | None,
+    ping_ms: float | None,
+    last_run: float | None,
+    source_interface: str | None = None,
+    server: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """
+    Assemble one atomic gateway speedtest record, dropping unrun zero stubs.
+
+    Controllers report all-zero metrics with ``rundate=0`` before any speedtest
+    has ever run. Those map to ``None`` (``unknown`` in Home Assistant), while
+    a legitimate ``0`` metric from a run with a positive timestamp or another
+    positive measurement is preserved.
+    """
+    has_positive_metric = any(
+        val is not None and val > 0 for val in (download_mbps, upload_mbps, ping_ms)
+    )
+    if last_run is None and not has_positive_metric:
+        download_mbps = None
+        upload_mbps = None
+        ping_ms = None
+
+    record: dict[str, Any] = {"source": source}
+    if download_mbps is not None:
+        record["download_mbps"] = download_mbps
+    if upload_mbps is not None:
+        record["upload_mbps"] = upload_mbps
+    if ping_ms is not None:
+        record["ping_ms"] = ping_ms
+    if last_run is not None:
+        record["last_run"] = last_run
+    if source_interface is not None:
+        record["source_interface"] = source_interface
+    if server:
+        record["server"] = server
+
+    return record if len(record) > 1 else None
+
+
+def normalize_legacy_speedtest(
+    legacy_device: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """
+    Parse passive gateway speedtest telemetry atomically from Classic API data.
+
+    Reads ``speedtest-status`` as a single atomic record when present as a
+    non-empty mapping. Falls back to legacy ``uplink`` speedtest fields as a
+    single atomic record ONLY when ``speedtest-status`` is absent, so fields
+    from two different runs are never mixed. Server metadata is read strictly
+    from ``speedtest-status["server"]``.
+    """
+    raw_status = legacy_device.get("speedtest-status")
+    if isinstance(raw_status, Mapping) and raw_status:
+        return _build_speedtest_record(
+            source="speedtest_status",
+            download_mbps=_speedtest_number(raw_status.get("xput_download")),
+            upload_mbps=_speedtest_number(raw_status.get("xput_upload")),
+            ping_ms=_speedtest_number(raw_status.get("latency")),
+            last_run=_speedtest_timestamp(raw_status.get("rundate")),
+            source_interface=_speedtest_text(raw_status.get("source_interface")),
+            server=_parse_speedtest_server(raw_status),
+        )
+
+    raw_uplink = legacy_device.get("uplink")
+    if isinstance(raw_uplink, Mapping):
+        return _build_speedtest_record(
+            source="uplink",
+            download_mbps=_speedtest_number(raw_uplink.get("xput_down")),
+            upload_mbps=_speedtest_number(raw_uplink.get("xput_up")),
+            ping_ms=_speedtest_number(raw_uplink.get("speedtest_ping")),
+            last_run=_speedtest_timestamp(raw_uplink.get("speedtest_lastrun")),
+        )
+
+    return None
+
+
+def _speedtest_record(device: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the normalized speedtest mapping on a device record, if any."""
+    record = device.get("speedtest")
+    return record if isinstance(record, Mapping) else None
+
+
+def _speedtest_server_field(device: Mapping[str, Any], key: str) -> str | None:
+    """Return one string field from a gateway device's speedtest server sub-object."""
+    record = _speedtest_record(device)
+    if record is None:
+        return None
+    server = record.get("server")
+    if not isinstance(server, Mapping):
+        return None
+    return _speedtest_text(server.get(key))
+
+
+def speedtest_download_value(device: Mapping[str, Any]) -> float | None:
+    """Return gateway speedtest download rate in Mbit/s, or None."""
+    record = _speedtest_record(device)
+    return _speedtest_number(record.get("download_mbps")) if record else None
+
+
+def speedtest_upload_value(device: Mapping[str, Any]) -> float | None:
+    """Return gateway speedtest upload rate in Mbit/s, or None."""
+    record = _speedtest_record(device)
+    return _speedtest_number(record.get("upload_mbps")) if record else None
+
+
+def speedtest_ping_value(device: Mapping[str, Any]) -> float | None:
+    """Return gateway speedtest ping latency in milliseconds, or None."""
+    record = _speedtest_record(device)
+    return _speedtest_number(record.get("ping_ms")) if record else None
+
+
+def speedtest_last_run_value(device: Mapping[str, Any]) -> datetime | None:
+    """Return gateway speedtest last-run timestamp as UTC datetime, or None."""
+    record = _speedtest_record(device)
+    if record is None:
+        return None
+    raw = record.get("last_run")
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt_util.UTC)
+    ts = _speedtest_timestamp(raw)
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, tz=dt_util.UTC)
+
+
+def speedtest_server_provider_value(device: Mapping[str, Any]) -> str | None:
+    """Return the speedtest test server provider name, or None."""
+    return _speedtest_server_field(device, "provider")
+
+
+def speedtest_server_provider_url_value(device: Mapping[str, Any]) -> str | None:
+    """Return the speedtest test server provider URL, or None."""
+    return _speedtest_server_field(device, "provider_url")
+
+
+def speedtest_server_city_value(device: Mapping[str, Any]) -> str | None:
+    """Return the speedtest test server city, or None."""
+    return _speedtest_server_field(device, "city")
+
+
+def speedtest_server_country_value(device: Mapping[str, Any]) -> str | None:
+    """Return the speedtest test server country, or None."""
+    return _speedtest_server_field(device, "country")
