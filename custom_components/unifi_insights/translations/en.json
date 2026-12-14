@@ -559,6 +559,9 @@
       "active_wan": {
         "name": "Active WAN"
       },
+      "active_wan_name": {
+        "name": "Active WAN name"
+      },
       "wan_ip": {
         "name": "WAN IP Address"
       },
@@ -898,6 +901,9 @@
       },
       "wan_link": {
         "name": "{wan_name} Connection"
+      },
+      "wan_physical_link": {
+        "name": "{wan_name} physical link"
       },
       "site_to_site_vpn": {
         "name": "{tunnel_name} Site-to-Site VPN"

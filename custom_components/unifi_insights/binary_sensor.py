@@ -86,6 +86,7 @@ from .data_transforms import (
     site_record,
     site_section,
     thread_network,
+    wan_status_value,
 )
 from .entity import (
     UnifiDriveDiskEntity,
@@ -332,9 +333,7 @@ BINARY_SENSOR_TYPES: tuple[UnifiInsightsBinarySensorEntityDescription, ...] = (
         translation_key="wan_status",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
         entity_category=EntityCategory.DIAGNOSTIC,
-        facts_fn=lambda facts: (
-            None if facts.online_state == "unknown" else facts.online_state == "online"
-        ),
+        value_fn=wan_status_value,
         entity_type="device",
     ),
     # Camera motion detection - uses isMotionDetected from API
@@ -596,25 +595,47 @@ async def async_setup_entry(
                         )
                     )
 
-                # Per-WAN link connectivity (merged legacy WAN data)
+                # Per-WAN connectivity (merged legacy WAN data) and multi-WAN
+                # physical link diagnostic sensors.
                 wans = device_data.get("wans", [])
                 if isinstance(wans, list):
-                    for wan in wans:
-                        if not isinstance(wan, dict) or not wan.get("key"):
-                            continue
-                        wan_key = (site_id, device_id, wan["key"], "wan_link")
-                        if wan_key in known_sensor_keys:
-                            continue
-                        known_sensor_keys.add(wan_key)
-                        entities.append(
-                            UnifiInsightsWanLinkBinarySensor(
-                                coordinator=coordinator,
-                                site_id=site_id,
-                                device_id=device_id,
-                                wan_key=wan["key"],
-                                wan_name=wan.get("name") or wan["key"].upper(),
+                    valid_wans = [
+                        wan for wan in wans if isinstance(wan, dict) and wan.get("key")
+                    ]
+                    is_multi_wan = len(valid_wans) > 1
+                    for wan in valid_wans:
+                        wan_id = wan["key"]
+                        wan_name = wan.get("name") or wan_id.upper()
+                        wan_key = (site_id, device_id, wan_id, "wan_link")
+                        if wan_key not in known_sensor_keys:
+                            known_sensor_keys.add(wan_key)
+                            entities.append(
+                                UnifiInsightsWanLinkBinarySensor(
+                                    coordinator=coordinator,
+                                    site_id=site_id,
+                                    device_id=device_id,
+                                    wan_key=wan_id,
+                                    wan_name=wan_name,
+                                )
                             )
-                        )
+                        if is_multi_wan:
+                            phys_key = (
+                                site_id,
+                                device_id,
+                                wan_id,
+                                "wan_physical_link",
+                            )
+                            if phys_key not in known_sensor_keys:
+                                known_sensor_keys.add(phys_key)
+                                entities.append(
+                                    UnifiInsightsWanPhysicalLinkBinarySensor(
+                                        coordinator=coordinator,
+                                        site_id=site_id,
+                                        device_id=device_id,
+                                        wan_key=wan_id,
+                                        wan_name=wan_name,
+                                    )
+                                )
 
                 entities.extend(
                     discover_storage_binary_sensors(
@@ -1007,6 +1028,23 @@ class UnifiPortBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
         return attrs or None
 
 
+def _find_device_wan(
+    coordinator_data: Mapping[str, Any],
+    site_id: str,
+    device_id: str,
+    wan_key: str,
+) -> dict[str, Any] | None:
+    """Return one merged WAN record for a gateway device, or None."""
+    device_data = network_device(coordinator_data, site_id, device_id) or {}
+    wans = device_data.get("wans")
+    if not isinstance(wans, list):
+        return None
+    for wan in wans:
+        if isinstance(wan, dict) and wan.get("key") == wan_key:
+            return wan
+    return None
+
+
 class UnifiInsightsWanLinkBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
     """Connectivity of one gateway WAN connection (DHCP, static or PPPoE)."""
 
@@ -1031,16 +1069,9 @@ class UnifiInsightsWanLinkBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
 
     def _find_wan(self) -> dict[str, Any] | None:
         """Return this sensor's WAN link from coordinator data."""
-        device_data = (
-            network_device(self.coordinator.data, self._site_id, self._device_id) or {}
+        return _find_device_wan(
+            self.coordinator.data, self._site_id, self._device_id, self._wan_key
         )
-        wans = device_data.get("wans")
-        if not isinstance(wans, list):
-            return None
-        for wan in wans:
-            if isinstance(wan, dict) and wan.get("key") == self._wan_key:
-                return wan
-        return None
 
     @property
     def is_on(self) -> bool | None:
@@ -1055,6 +1086,42 @@ class UnifiInsightsWanLinkBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
         if wan is None:
             return None
         return {key: wan.get(key) for key in ("status", "alive", "ip")}
+
+
+class UnifiInsightsWanPhysicalLinkBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
+    """Physical link state (cable/SFP link) of one WAN on a multi-WAN gateway."""
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsFacadeCoordinator,
+        site_id: str,
+        device_id: str,
+        wan_key: str,
+        wan_name: str,
+    ) -> None:
+        """Initialize the WAN physical link binary sensor."""
+        desc = UnifiInsightsBinarySensorEntityDescription(
+            key=f"wan_physical_link_{wan_key}",
+            translation_key="wan_physical_link",
+            device_class=BinarySensorDeviceClass.CONNECTIVITY,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            entity_registry_enabled_default=False,
+            entity_type="device",
+        )
+        super().__init__(coordinator, desc, site_id, device_id)
+        self._wan_key = wan_key
+        self._attr_translation_placeholders = {"wan_name": wan_name}
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True when the WAN interface has an active physical link."""
+        wan = _find_device_wan(
+            self.coordinator.data, self._site_id, self._device_id, self._wan_key
+        )
+        if wan is None:
+            return None
+        up = wan.get("up")
+        return up if isinstance(up, bool) else None
 
 
 class UnifiInsightsSiteToSiteVpnBinarySensor(UnifiInsightsEntity, BinarySensorEntity):

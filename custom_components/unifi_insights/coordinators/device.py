@@ -52,10 +52,12 @@ from custom_components.unifi_insights.data_transforms import (
     _has_feature,
     build_site_network_facts,
     device_facts,
+    device_kind,
     is_legacy_led_device_id,
     is_network_led_override,
     normalize_legacy_active_wan,
     normalize_legacy_storage,
+    normalize_legacy_wan_ip,
     normalize_legacy_wans,
     normalize_official_ports,
     radio_band_map,
@@ -1380,6 +1382,15 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         active_wan = normalize_legacy_active_wan(legacy_device)
         if active_wan is not None:
             device_dict["active_wan"] = active_wan
+        if (
+            wans
+            or active_wan is not None
+            or device_kind(device_dict) == "gateway"
+            or device_kind(legacy_device) == "gateway"
+        ):
+            wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
+            if wan_ip is not None:
+                device_dict["wan_ip"] = wan_ip
 
     @classmethod
     def _merge_legacy_storage_data(
@@ -1445,6 +1456,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                     device[field] = value
             if isinstance(active_wan := previous.get("active_wan"), dict):
                 device["active_wan"] = active_wan
+            if isinstance(wan_ip := previous.get("wan_ip"), str):
+                device["wan_ip"] = wan_ip
 
     async def _fetch_vpn_connections(
         self, site_id: str, legacy_site_name: str | None
