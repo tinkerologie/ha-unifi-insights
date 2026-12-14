@@ -1962,25 +1962,25 @@ def speedtest_timestamp_advanced(
     """
     Return True when a genuine speedtest timestamp advanced past baseline.
 
-    When concrete per-WAN keys exist in ``before`` or ``after``, only concrete
-    per-WAN timestamps are evaluated so a gateway failover between WANs with
-    different historical timestamps (which shifts ``__gateway__`` alone) never
-    falsely completes an active speedtest watcher. ``__gateway__`` is compared
-    only when neither snapshot has concrete per-WAN keys.
+    A concrete per-WAN key completes when it advances past its own baseline (or
+    appears newly with a timestamp strictly newer than every timestamp in
+    ``before``). ``__gateway__`` completes only when it is strictly newer than
+    every timestamp in ``before``, so a failover between WANs with different
+    historical timestamps never falsely finishes an active watcher while a
+    gateway-only result (e.g. unknown Active WAN without ``source_interface``)
+    still completes promptly.
     """
     baseline_max = max(before.values(), default=None)
     before_wans = {k: v for k, v in before.items() if k != "__gateway__"}
     after_wans = {k: v for k, v in after.items() if k != "__gateway__"}
 
-    if before_wans or after_wans:
-        for wan_key, after_ts in after_wans.items():
-            before_ts = before_wans.get(wan_key)
-            if before_ts is not None:
-                if after_ts > before_ts:
-                    return True
-            elif baseline_max is None or after_ts > baseline_max:
+    for wan_key, after_ts in after_wans.items():
+        before_ts = before_wans.get(wan_key)
+        if before_ts is not None:
+            if after_ts > before_ts:
                 return True
-        return False
+        elif baseline_max is None or after_ts > baseline_max:
+            return True
 
     after_gw = after.get("__gateway__")
     if after_gw is None:

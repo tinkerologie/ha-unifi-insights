@@ -1358,6 +1358,22 @@ def test_speedtest_timestamp_advanced_ignores_failover_gateway_shift() -> None:
     )
     # Newly appearing WAN from empty baseline completes.
     assert speedtest_timestamp_advanced({}, {"WAN1": 100.0}) is True
+    # Gateway-only advance when Active WAN is unknown and saved per-WAN keys stay
+    # unchanged completes only if __gateway__ is strictly newer than baseline_max.
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 100.0, "WAN1": 100.0, "WAN2": 200.0},
+            {"__gateway__": 300.0, "WAN1": 100.0, "WAN2": 200.0},
+        )
+        is True
+    )
+    assert (
+        speedtest_timestamp_advanced(
+            {"__gateway__": 100.0, "WAN1": 100.0, "WAN2": 200.0},
+            {"WAN1": 100.0, "WAN2": 200.0},
+        )
+        is False
+    )
     # Gateway-only snapshots (no concrete per-WAN keys in either snapshot).
     assert speedtest_timestamp_advanced({}, {}) is False
     assert speedtest_timestamp_advanced({"__gateway__": 100.0}, {}) is False
