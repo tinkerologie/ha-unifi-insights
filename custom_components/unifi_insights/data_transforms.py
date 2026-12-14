@@ -4288,7 +4288,11 @@ def reconcile_gateway_speedtest(
                 and previous_gateway.get("wan_id") == effective_active
                 else None
             )
-            if status_record is not None and status_explicit_wan is None:
+            if (
+                len(candidates) <= 1
+                and status_record is not None
+                and status_explicit_wan is None
+            ):
                 gateway_speedtest = _merge_speedtest_records(
                     prev_for_active, status_record, allow_server=True
                 )
@@ -4447,7 +4451,7 @@ def validate_restored_speedtest_state(
 _WAN_INTERFACE_NAME_RE: Final = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._:@-]{0,63}$")
 
 
-def _clean_wan_interface_name(raw: object) -> str | None:
+def clean_wan_interface_name(raw: object) -> str | None:
     """Return a bounded WAN interface name (e.g. ``eth8``, ``ppp0``), or None."""
     text = _clean_text(raw)
     if text is None:
@@ -4465,34 +4469,57 @@ def normalize_legacy_wan_interfaces(
     """
     Extract canonical WAN ID -> interface name (e.g. ``{"WAN1": "eth8"}``).
 
-    Reads ``wan1..wanN`` blocks first (preferring ``ifname`` over ``name``),
-    then fills any remaining WANs from ``last_wan_interfaces``
-    (``uplink_ifname``, ``ifname``, ``name``). Values are bounded and
+    Checks explicit interface fields (``ifname`` / ``uplink_ifname``) across
+    both ``wan1..wanN`` blocks and ``last_wan_interfaces`` before falling back
+    to ``name`` so a label such as ``wan1.name == "WAN1"`` never masks an
+    explicit interface name in ``last_wan_interfaces``. Values are bounded and
     validated to match the upstream speedtest trigger interface pattern.
     """
     if not isinstance(legacy_device, Mapping):
         return {}
-    result: dict[str, str] = {}
-    for canonical_id, block in _legacy_wan_blocks(legacy_device).items():
-        for key in ("ifname", "uplink_ifname", "name"):
-            if (iface := _clean_wan_interface_name(block.get(key))) is not None:
-                result[canonical_id] = iface
-                break
-
+    wan_blocks = _legacy_wan_blocks(legacy_device)
+    last_wan_blocks: dict[str, Mapping[str, Any]] = {}
     interfaces = legacy_device.get("last_wan_interfaces")
     if isinstance(interfaces, Mapping):
         for raw_name, iface_block in interfaces.items():
             if not isinstance(raw_name, str) or not isinstance(iface_block, Mapping):
                 continue
             fallback_id = canonical_wan_id(raw_name)
-            if fallback_id is None or fallback_id in result:
-                continue
-            for key in ("uplink_ifname", "ifname", "name"):
-                if (
-                    fallback_iface := _clean_wan_interface_name(iface_block.get(key))
-                ) is not None:
-                    result[fallback_id] = fallback_iface
-                    break
+            if fallback_id is not None:
+                last_wan_blocks.setdefault(fallback_id, iface_block)
+
+    result: dict[str, str] = {}
+    for canonical_id, block in wan_blocks.items():
+        for key in ("ifname", "uplink_ifname"):
+            if (iface := clean_wan_interface_name(block.get(key))) is not None:
+                result[canonical_id] = iface
+                break
+
+    for canonical_id, iface_block in last_wan_blocks.items():
+        if canonical_id in result:
+            continue
+        for key in ("uplink_ifname", "ifname"):
+            if (
+                fallback_iface := clean_wan_interface_name(iface_block.get(key))
+            ) is not None:
+                result[canonical_id] = fallback_iface
+                break
+
+    for canonical_id, block in wan_blocks.items():
+        if (
+            canonical_id not in result
+            and (iface := clean_wan_interface_name(block.get("name"))) is not None
+        ):
+            result[canonical_id] = iface
+
+    for canonical_id, iface_block in last_wan_blocks.items():
+        if (
+            canonical_id not in result
+            and (fallback_iface := clean_wan_interface_name(iface_block.get("name")))
+            is not None
+        ):
+            result[canonical_id] = fallback_iface
+
     return result
 
 

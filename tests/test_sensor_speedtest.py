@@ -1061,7 +1061,8 @@ def test_reconcile_gateway_speedtest_strict_attribution_and_monotonic_latching()
     }
 
     # 1. Multi-WAN with v2 available=True and NO source_interface:
-    #    speedtest-status MUST NOT attribute to WAN1 or WAN2 (throughput or server).
+    #    speedtest-status MUST NOT attribute to WAN1 or WAN2 (throughput or server),
+    #    nor leak unattributed status onto gateway-wide sensors.
     gw_v2_on, by_wan_v2_on = reconcile_gateway_speedtest(
         dual_legacy,
         v2_records=[],
@@ -1069,9 +1070,7 @@ def test_reconcile_gateway_speedtest_strict_attribution_and_monotonic_latching()
         active_wan_id="WAN1",
     )
     assert by_wan_v2_on == {}
-    # Gateway-wide still retains passive fallback when active WAN has no per-WAN record.
-    assert gw_v2_on is not None
-    assert gw_v2_on["download_mbps"] == 500.0
+    assert gw_v2_on is None
 
     # 2. Multi-WAN with v2 available=False and NO source_interface:
     #    Active WAN (WAN1) gets throughput via active_wan_fallback; NEVER server!
@@ -2088,7 +2087,8 @@ def test_reconcile_and_v2_edge_case_matrix() -> None:
     )
     assert by_eq_srv["WAN1"]["server"]["provider"] == "V2EqualTsServer"
 
-    # 3. Multi-WAN v2_available=False with server-only status -> no WAN fallback.
+    # 3. Multi-WAN v2_available=False with server-only status -> no WAN fallback
+    #    and no stale server leak onto gateway-wide sensors.
     dual_server_only = {
         "wan1": {"ifname": "eth8", "up": True},
         "wan2": {"ifname": "eth9", "up": True},
@@ -2099,12 +2099,70 @@ def test_reconcile_and_v2_edge_case_matrix() -> None:
             "server": {"provider": "ServerOnly"},
         },
     }
-    _, by_srv_only = reconcile_gateway_speedtest(
+    gw_srv_only, by_srv_only = reconcile_gateway_speedtest(
         dual_server_only,
         v2_available=False,
         active_wan_id="WAN1",
     )
     assert by_srv_only == {}
+    assert gw_srv_only is None
+
+    # 3b. Multi-WAN failover to untested WAN2 with v2_available=True must NOT
+    #     fall through to unattributed status_record (throughput or server).
+    dual_unattributed = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "wan2": {"ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "speedtest-status": {
+            "xput_download": 888.0,
+            "xput_upload": 120.0,
+            "latency": 6,
+            "rundate": 1734140500,
+            "server": {"provider": "LeakedServer"},
+        },
+    }
+    gw_wan1_v2, by_wan_wan1_v2 = reconcile_gateway_speedtest(
+        dual_unattributed,
+        v2_records=[
+            {
+                "wan_networkgroup": "WAN",
+                "download_mbps": 880.0,
+                "timestamp": 1734140500,
+            }
+        ],
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert gw_wan1_v2 is not None
+    assert gw_wan1_v2["wan_id"] == "WAN1"
+    gw_failover_untested, by_wan_failover_untested = reconcile_gateway_speedtest(
+        dual_unattributed,
+        v2_records=[],
+        v2_available=True,
+        active_wan_id="WAN2",
+        previous_by_wan=by_wan_wan1_v2,
+        previous_gateway=gw_wan1_v2,
+    )
+    assert gw_failover_untested is None
+    assert "WAN2" not in by_wan_failover_untested
+
+    # 3c. Single/no-candidate gateway with explicit active_wan_id still reads status.
+    gw_no_cand, by_no_cand = reconcile_gateway_speedtest(
+        {
+            "speedtest-status": {
+                "xput_download": 321.0,
+                "rundate": 1734140500,
+                "server": {"provider": "SoloServer"},
+            }
+        },
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert by_no_cand == {}
+    assert gw_no_cand is not None
+    assert gw_no_cand["download_mbps"] == 321.0
+    assert gw_no_cand["server"]["provider"] == "SoloServer"
+    assert gw_no_cand["wan_id"] == "WAN1"
 
     # 4. Previous gateway carry-over on active WAN without per-WAN record, and on
     #    no-WAN legacy gateway (with sole v2 WAN or previous_gateway).
@@ -2256,3 +2314,68 @@ async def test_v2_transient_5xx_and_per_wan_legacy_reuse_and_missing_device(
     sensor._device_id = "nonexistent-device-id"
     assert sensor.native_value is None
     assert sensor.extra_state_attributes is None
+
+
+async def test_v2_transient_error_does_not_latch_active_wan_fallback_before_recovery(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Transient v2 failure on poll 1 must not poison WAN1 via active_wan_fallback."""
+    dual_legacy = {
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        # Unattributed Classic status with a NEWER rundate than poll 2's v2 record.
+        "speedtest-status": {
+            "xput_download": 999.0,
+            "xput_upload": 150.0,
+            "latency": 5,
+            "rundate": 1734150000,
+        },
+    }
+    network = _network_client_with_legacy(dual_legacy)
+    network.speedtest.get_history.side_effect = UniFiResponseError(
+        "service unavailable", status_code=503
+    )
+    await _setup_network_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    assert device_coord.v2_speedtest_supported is None
+
+    w1_dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_download_wan"
+    )
+    assert w1_dl_id is not None
+    # Poll 1 MUST NOT latch active_wan_fallback on a transient v2 error.
+    poll1_state = hass.states.get(w1_dl_id)
+    assert poll1_state is not None
+    assert poll1_state.state == STATE_UNKNOWN
+    assert ("default", _GATEWAY_ID) not in device_coord._latched_speedtest_by_wan
+
+    # Poll 2 recovers v2 with an older timestamp; must win cleanly without poisoning.
+    network.speedtest.get_history.side_effect = None
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=450.0,
+            upload_mbps=80.0,
+            latency_ms=9.0,
+            timestamp=datetime.fromtimestamp(1734140400, tz=UTC),
+        ),
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    assert device_coord.v2_speedtest_supported is True
+    poll2_state = hass.states.get(w1_dl_id)
+    assert poll2_state is not None
+    assert poll2_state.state == "450.0"
+    assert poll2_state.attributes["attributed_by"] == "v2_history"

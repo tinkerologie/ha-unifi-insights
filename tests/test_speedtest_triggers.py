@@ -23,6 +23,7 @@ from homeassistant.setup import async_setup_component
 from unifi_official_api.exceptions import (
     UniFiAPIError,
     UniFiConnectionError,
+    UniFiResponseError,
     UniFiUnsupportedError,
 )
 from unifi_official_api.network import (
@@ -857,16 +858,18 @@ async def test_speedtest_edge_cases_and_helpers_coverage(
     assert normalize_legacy_wan_interfaces("not-a-mapping") == {}  # type: ignore[arg-type]
     assert normalize_legacy_wan_interfaces(
         {
-            "wan1": {"ifname": "if!   ", "name": "eth8"},
+            "wan1": {"ifname": "if!   ", "name": "WAN1"},
+            "wan2": {"name": "eth9"},
             "last_wan_interfaces": {
                 123: {"ifname": "eth1"},
-                "WAN1": {"ifname": "eth99"},
+                "WAN": {"uplink_ifname": "if!eth8"},
                 "BOGUS": {"ifname": "eth2"},
                 "WAN2": "not-a-dict",
                 "WAN3": {"ifname": "eth3"},
+                "WAN4": {"name": "eth4"},
             },
         }
-    ) == {"WAN1": "eth8", "WAN3": "eth3"}
+    ) == {"WAN1": "eth8", "WAN2": "eth9", "WAN3": "eth3", "WAN4": "eth4"}
     assert speedtest_in_progress_value("not-a-map", "default", "gw") is False  # type: ignore[arg-type]
     assert (
         speedtest_in_progress_value(
@@ -911,15 +914,25 @@ async def test_speedtest_edge_cases_and_helpers_coverage(
     # Gateway log label falls back to device_id when name is blank
     assert device_coord._gateway_log_label({"name": "   "}, _GATEWAY_ID) == _GATEWAY_ID
 
-    # Fallback interface lookup reads synthetic wan.ifname and legacy device dict
+    # Fallback interface lookup reads synthetic wan.ifname (stripping if! prefix)
+    # and rejects invalid interface names.
     assert (
         device_coord._resolve_wan_interface_name(
             "default",
             "synth-gw",
-            {"wans": [{"key": "wan2", "name": "WAN2", "ifname": "eth7"}]},
+            {"wans": [{"key": "wan2", "name": "WAN2", "ifname": "if!eth7"}]},
             "WAN2",
         )
         == "eth7"
+    )
+    assert (
+        device_coord._resolve_wan_interface_name(
+            "default",
+            "synth-gw",
+            {"wans": [{"key": "wan2", "name": "WAN2", "ifname": "bad iface"}]},
+            "WAN2",
+        )
+        is None
     )
     assert (
         device_coord._resolve_wan_interface_name(
@@ -1159,3 +1172,151 @@ async def test_speedtest_missing_mac_and_concurrent_race_and_service_site_errors
     device_coord._speedtest_in_progress.add(("default", _GATEWAY_ID))
     await device_coord.async_shutdown()
     assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+
+
+async def test_speedtest_watcher_task_creation_error_rolls_back_and_closes_coro(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Task-creation failure closes watcher coro cleanly and rolls back in-progress."""
+    import inspect  # noqa: PLC0415
+
+    network = _network_client(_legacy_dual_wan_gateway(rundate=1700000000))
+    await _setup_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.device_coordinator
+    facade = mock_config_entry.runtime_data.coordinator
+
+    captured: list[Any] = []
+
+    def fail_create_task(
+        _hass: HomeAssistant,
+        target: Any,
+        *,
+        name: str | None = None,
+        eager_start: bool = True,
+    ) -> asyncio.Task[Any]:
+        captured.append(target)
+        msg = "config entry shutting down"
+        raise RuntimeError(msg)
+
+    with (
+        patch.object(
+            mock_config_entry,
+            "async_create_background_task",
+            side_effect=fail_create_task,
+        ),
+        pytest.raises(RuntimeError, match="config entry shutting down"),
+    ):
+        await device_coord.async_run_speedtest("default", _GATEWAY_ID)
+
+    assert len(captured) == 1
+    assert inspect.getcoroutinestate(captured[0]) == inspect.CORO_CLOSED
+    assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+    assert ("default", _GATEWAY_ID) not in device_coord._speedtest_tasks
+    assert speedtest_in_progress_value(facade.data, "default", _GATEWAY_ID) is False
+
+
+async def test_speedtest_eager_task_factory_leaves_no_dangling_task(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """An eagerly completed watcher task must never be left in _speedtest_tasks."""
+    network = _network_client(_legacy_dual_wan_gateway(rundate=1700000000))
+    await _setup_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.device_coordinator
+
+    loop = asyncio.get_running_loop()
+    previous_factory = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+    try:
+        with patch(
+            "custom_components.unifi_insights.coordinators.device.SPEEDTEST_TIMEOUT_SECONDS",
+            0.0,
+        ):
+            await device_coord.async_run_speedtest("default", _GATEWAY_ID)
+    finally:
+        loop.set_task_factory(previous_factory)
+
+    assert ("default", _GATEWAY_ID) not in device_coord._speedtest_tasks
+    assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+
+
+async def test_speedtest_targeted_uses_adr010_malformed_response_boundary(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Targeted speedtest errors go through ADR-010 async_execute_command."""
+    network = _network_client(_legacy_dual_wan_gateway(rundate=1700000000))
+    await _setup_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.device_coordinator
+
+    # Direct malformed 200 response on targeted trigger -> invalid_api_response
+    network.speedtest.trigger.side_effect = UniFiResponseError(
+        "missing required field", status_code=200
+    )
+    with pytest.raises(HomeAssistantError) as direct_err:
+        await device_coord.async_run_speedtest("default", _GATEWAY_ID, wan_key="wan2")
+    assert direct_err.value.translation_domain == DOMAIN
+    assert direct_err.value.translation_key == "invalid_api_response"
+    assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+
+    # UniFiUnsupportedError -> fallback malformed 200 -> invalid_api_response
+    network.speedtest.trigger.side_effect = [
+        UniFiUnsupportedError("not supported"),
+        UniFiResponseError("bad fallback payload", status_code=200),
+    ]
+    with pytest.raises(HomeAssistantError) as fallback_err:
+        await device_coord.async_run_speedtest("default", _GATEWAY_ID, wan_key="wan2")
+    assert fallback_err.value.translation_domain == DOMAIN
+    assert fallback_err.value.translation_key == "invalid_api_response"
+    assert device_coord.targeted_speedtest_supported is False
+    assert device_coord.is_speedtest_in_progress("default", _GATEWAY_ID) is False
+
+
+async def test_device_coordinator_prunes_stale_gateway_caches_in_active_site(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Replacing a gateway in an active site prunes stale speedtest & WAN caches."""
+    network = _network_client(_legacy_dual_wan_gateway(rundate=1700000000))
+    await _setup_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.device_coordinator
+
+    old_key = ("default", _GATEWAY_ID)
+    assert old_key in device_coord._latched_speedtest_by_wan
+    assert old_key in device_coord._latched_gateway_speedtest
+    assert old_key in device_coord._wan_interfaces
+
+    replacement_id = "gw-replacement-001"
+    replacement_mac = "aa:bb:cc:dd:ee:99"
+    replacement_v1 = copy.deepcopy(SAMPLE_UDM_PRO_OVERVIEW_API)
+    replacement_v1["id"] = replacement_id
+    replacement_v1["macAddress"] = replacement_mac
+    replacement_legacy = _legacy_dual_wan_gateway(rundate=1700000500)
+    replacement_legacy["mac"] = replacement_mac
+
+    network.devices.get_all.return_value = [replacement_v1]
+    network.devices.get_legacy_site_devices.return_value = [replacement_legacy]
+
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    new_key = ("default", replacement_id)
+    assert old_key not in device_coord._latched_speedtest_by_wan
+    assert old_key not in device_coord._latched_gateway_speedtest
+    assert old_key not in device_coord._wan_interfaces
+    assert new_key in device_coord._latched_speedtest_by_wan
+    assert new_key in device_coord._latched_gateway_speedtest
+    assert new_key in device_coord._wan_interfaces
