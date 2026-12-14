@@ -1196,6 +1196,8 @@ def _build_speedtest_derived(
     device: Mapping[str, Any],
     *,
     v2_speedtest_supported: bool | None = None,
+    targeted_speedtest_supported: bool | None = None,
+    in_progress: bool = False,
 ) -> dict[str, Any]:
     """Build allowlisted speedtest source, capability, and per-WAN presence metadata."""
     record = device.get("speedtest")
@@ -1251,10 +1253,17 @@ def _build_speedtest_derived(
     v2_supported = (
         v2_speedtest_supported if isinstance(v2_speedtest_supported, bool) else None
     )
+    targeted_supported = (
+        targeted_speedtest_supported
+        if isinstance(targeted_speedtest_supported, bool)
+        else None
+    )
     return {
         "available": available,
         "source": source,
         "v2_speedtest_supported": v2_supported,
+        "targeted_speedtest_supported": targeted_supported,
+        "in_progress": bool(in_progress),
         "per_wan_keys": sorted(per_wan_keys),
         "has_download": has_download,
         "has_upload": has_upload,
@@ -1272,6 +1281,8 @@ def _build_gateway_wan_derived(
     device: Mapping[str, Any],
     *,
     v2_speedtest_supported: bool | None = None,
+    targeted_speedtest_supported: bool | None = None,
+    in_progress: bool = False,
 ) -> dict[str, Any]:
     """Build a strictly allowlisted derived WAN diagnostic summary for one gateway."""
     active_raw = device.get("active_wan")
@@ -1345,7 +1356,10 @@ def _build_gateway_wan_derived(
         "wans": wan_entries,
         "local_geo": local_geo,
         "speedtest": _build_speedtest_derived(
-            device, v2_speedtest_supported=v2_speedtest_supported
+            device,
+            v2_speedtest_supported=v2_speedtest_supported,
+            targeted_speedtest_supported=targeted_speedtest_supported,
+            in_progress=in_progress,
         ),
     }
 
@@ -1354,6 +1368,8 @@ def build_wan_derived_diagnostics(
     raw_devices: Any,
     *,
     v2_speedtest_supported: bool | None = None,
+    targeted_speedtest_supported: bool | None = None,
+    speedtest_in_progress: Any = None,
 ) -> list[dict[str, Any]]:
     """
     Build a bounded, privacy-safe derived WAN diagnostic summary per gateway.
@@ -1366,14 +1382,23 @@ def build_wan_derived_diagnostics(
     if not isinstance(raw_devices, Mapping):
         return []
 
+    in_progress_map = (
+        speedtest_in_progress if isinstance(speedtest_in_progress, Mapping) else {}
+    )
     summaries: list[dict[str, Any]] = []
-    for site_index, (_, site_devices) in enumerate(
+    for site_index, (site_id, site_devices) in enumerate(
         sorted(raw_devices.items(), key=lambda kv: str(kv[0]))
     ):
         if not isinstance(site_devices, Mapping):
             continue
+        site_in_progress = in_progress_map.get(site_id)
+        site_in_progress_map = (
+            site_in_progress if isinstance(site_in_progress, Mapping) else {}
+        )
         gateway_index = 0
-        for _, device in sorted(site_devices.items(), key=lambda kv: str(kv[0])):
+        for device_id, device in sorted(
+            site_devices.items(), key=lambda kv: str(kv[0])
+        ):
             if not isinstance(device, Mapping) or not _is_wan_gateway_record(device):
                 continue
             summaries.append(
@@ -1382,6 +1407,8 @@ def build_wan_derived_diagnostics(
                     gateway_index,
                     device,
                     v2_speedtest_supported=v2_speedtest_supported,
+                    targeted_speedtest_supported=targeted_speedtest_supported,
+                    in_progress=site_in_progress_map.get(device_id) is True,
                 )
             )
             gateway_index += 1
@@ -1550,6 +1577,7 @@ async def async_get_config_entry_diagnostics(
     # MAC pass cannot walk into; the raw sections already carry it all.
     facade_data.pop(NETWORK_FACTS_KEY, None)
     facade_data.pop("port_details", None)
+    raw_speedtest_in_progress = facade_data.pop("speedtest_in_progress", None)
     raw_status = facade_data.pop("internet_activity_status", None)
     innerspace_snapshot = facade_data.pop("innerspace", None)
     innerspace_coord = getattr(data, "innerspace_coordinator", None)
@@ -1576,6 +1604,16 @@ async def async_get_config_entry_diagnostics(
         if isinstance(raw_v2_speedtest_supported, bool)
         else None
     )
+    raw_targeted_speedtest_supported = (
+        getattr(device_coordinator, "targeted_speedtest_supported", None)
+        if device_coordinator is not None
+        else None
+    )
+    targeted_speedtest_supported = (
+        raw_targeted_speedtest_supported
+        if isinstance(raw_targeted_speedtest_supported, bool)
+        else None
+    )
     diagnostics_data: dict[str, Any] = {
         "library_version": library_version,
         "connection": connection_info,
@@ -1585,6 +1623,8 @@ async def async_get_config_entry_diagnostics(
         "wan_derived": build_wan_derived_diagnostics(
             facade_data.get("devices"),
             v2_speedtest_supported=v2_speedtest_supported,
+            targeted_speedtest_supported=targeted_speedtest_supported,
+            speedtest_in_progress=raw_speedtest_in_progress,
         ),
         "internet_activity_status": build_internet_activity_status_diagnostics(
             raw_status
