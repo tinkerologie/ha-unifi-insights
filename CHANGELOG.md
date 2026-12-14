@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Wire `./script/check` (Pyright, Ruff, codespell, and conditional Hassfest) as the primary local verification flow, add `pyright` and `hassfest` hooks to `.pre-commit-config.yaml`, add deterministic architecture guard tests (`wan_transforms.__all__` / `data_transforms.__all__` re-exports, ADR-011 non-platform module line-count caps, and `Unifi`-prefixed entity/description classes), slim `AGENTS.md` with front-loaded context pointers, and enforce `[Unreleased]`-only `CHANGELOG.md` edits on non-release PRs in PR Governance. [#595](https://github.com/tinkerologie/ha-unifi-insights/issues/595)
 - Bump `unifi-official-api[talkback]` from `3.6.0` to `3.7.0` for gateway speedtest history and trigger endpoint support. [#592](https://github.com/tinkerologie/ha-unifi-insights/issues/592)
 
 ### Fixed
