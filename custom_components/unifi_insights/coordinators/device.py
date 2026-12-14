@@ -58,6 +58,7 @@ from custom_components.unifi_insights.data_transforms import (
     normalize_legacy_active_wan,
     normalize_legacy_speedtest,
     normalize_legacy_storage,
+    normalize_legacy_wan_geo,
     normalize_legacy_wan_ip,
     normalize_legacy_wan_ipv6,
     normalize_legacy_wans,
@@ -1396,6 +1397,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             wan_ipv6 = normalize_legacy_wan_ipv6(legacy_device, active_wan=active_wan)
             if wan_ipv6 is not None:
                 device_dict["wan_ipv6"] = wan_ipv6
+            wan_geo = normalize_legacy_wan_geo(legacy_device)
+            if wan_geo:
+                device_dict["wan_geo"] = wan_geo
             speedtest = normalize_legacy_speedtest(legacy_device)
             if speedtest is not None:
                 device_dict["speedtest"] = speedtest
@@ -1468,6 +1472,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 device["wan_ip"] = wan_ip
             if isinstance(wan_ipv6 := previous.get("wan_ipv6"), str):
                 device["wan_ipv6"] = wan_ipv6
+            if isinstance(wan_geo := previous.get("wan_geo"), dict):
+                device["wan_geo"] = wan_geo
             if isinstance(speedtest := previous.get("speedtest"), dict):
                 device["speedtest"] = speedtest
 

@@ -1943,6 +1943,172 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
     return wans
 
 
+_WAN_GEO_INFO_BLOCKS: Final[tuple[str, ...]] = (
+    "geo_info",
+    "active_geo_info",
+    "last_geo_info",
+)
+_WAN_GEO_FIELD_ALIASES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    ("isp_name", ("isp_name", "isp")),
+    ("isp_organization", ("isp_organization", "isp_org", "organization")),
+    ("asn", ("asn", "isp_asn")),
+    ("city", ("city",)),
+    ("country_name", ("country_name", "country")),
+)
+_WAN_GEO_TEXT_MAX_LENGTH: Final = 255
+_WAN_GEO_MAX_ASN: Final = 4_294_967_295
+
+
+def _clean_geo_text(value: object) -> str | None:
+    """Return a bounded non-empty geolocation string (<= 255 chars), or None."""
+    text = _clean_text(value)
+    if text is None or len(text) > _WAN_GEO_TEXT_MAX_LENGTH:
+        return None
+    return text
+
+
+def _clean_geo_asn(value: object) -> str | None:
+    """Normalize a controller ASN (positive 32-bit int or bounded string), or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 0 < value <= _WAN_GEO_MAX_ASN else None
+    text = _clean_geo_text(value)
+    if text is None or text == "0":
+        return None
+    return text
+
+
+def wan_display_label(wan: Mapping[str, Any]) -> str:
+    """Return a canonical per-WAN label (e.g. ``WAN1``, ``WAN2``) for UI display."""
+    raw_name = _clean_text(wan.get("name"))
+    raw_key = _clean_text(wan.get("key"))
+    canonical = _canonical_wan_id(raw_name or raw_key)
+    if canonical is not None:
+        return canonical
+    if raw_name is not None:
+        return raw_name
+    return (raw_key or "WAN").upper()
+
+
+def normalize_legacy_wan_geo(
+    legacy_device: Mapping[str, Any],
+) -> dict[str, dict[str, str]]:
+    """
+    Extract per-WAN local ISP geolocation from Classic API gateway blocks.
+
+    Reads ``geo_info``, ``active_geo_info``, and ``last_geo_info`` in order.
+    Earlier blocks win per field; later blocks only fill fields left unset.
+    Only bounded, allowlisted ISP identity/location fields are retained so raw
+    coordinates and public IP addresses are never copied into the snapshot.
+    """
+    merged: dict[str, dict[str, str]] = {}
+    for block_name in _WAN_GEO_INFO_BLOCKS:
+        block = legacy_device.get(block_name)
+        if not isinstance(block, Mapping):
+            continue
+        for raw_wan_key, raw_entry in block.items():
+            canonical_id = _canonical_wan_id(raw_wan_key)
+            if canonical_id is None or not isinstance(raw_entry, Mapping):
+                continue
+            target = merged.setdefault(canonical_id, {})
+            for field_name, aliases in _WAN_GEO_FIELD_ALIASES:
+                if field_name in target:
+                    continue
+                cleaner = _clean_geo_asn if field_name == "asn" else _clean_geo_text
+                for alias in aliases:
+                    cleaned = cleaner(raw_entry.get(alias))
+                    if cleaned is not None:
+                        target[field_name] = cleaned
+                        break
+    return {wan_id: fields for wan_id, fields in merged.items() if fields}
+
+
+def _active_wan_geo_entry(device: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the geolocation record for the gateway's Active WAN, or None."""
+    wan_geo = device.get("wan_geo")
+    if not isinstance(wan_geo, Mapping) or not wan_geo:
+        return None
+    active_id = active_wan_value(device)
+    if active_id is not None:
+        entry = wan_geo.get(active_id)
+        return entry if isinstance(entry, Mapping) else None
+
+    wans = device.get("wans")
+    valid_wans = (
+        [
+            wan
+            for wan in wans
+            if isinstance(wan, Mapping) and _clean_text(wan.get("key")) is not None
+        ]
+        if isinstance(wans, list)
+        else []
+    )
+    if len(valid_wans) > 1:
+        return None
+    if len(valid_wans) == 1:
+        sole_id = _canonical_wan_id(
+            valid_wans[0].get("name") or valid_wans[0].get("key")
+        )
+        if sole_id is None:
+            return None
+        entry = wan_geo.get(sole_id)
+        return entry if isinstance(entry, Mapping) else None
+    if len(wan_geo) == 1:
+        sole_entry = next(iter(wan_geo.values()))
+        return sole_entry if isinstance(sole_entry, Mapping) else None
+    return None
+
+
+def _wan_geo_field(entry: Mapping[str, Any] | None, field_name: str) -> str | None:
+    """Read one normalized geolocation field from a WAN geolocation record."""
+    if entry is None:
+        return None
+    cleaner = _clean_geo_asn if field_name == "asn" else _clean_geo_text
+    return cleaner(entry.get(field_name))
+
+
+def wan_isp_value(device: Mapping[str, Any]) -> str | None:
+    """Return the local ISP name for the gateway's Active WAN."""
+    return _wan_geo_field(_active_wan_geo_entry(device), "isp_name")
+
+
+def wan_isp_organization_value(device: Mapping[str, Any]) -> str | None:
+    """Return the local ISP organization for the gateway's Active WAN."""
+    return _wan_geo_field(_active_wan_geo_entry(device), "isp_organization")
+
+
+def wan_asn_value(device: Mapping[str, Any]) -> str | None:
+    """Return the local ASN for the gateway's Active WAN."""
+    return _wan_geo_field(_active_wan_geo_entry(device), "asn")
+
+
+def wan_city_value(device: Mapping[str, Any]) -> str | None:
+    """Return the local geolocation city for the gateway's Active WAN."""
+    return _wan_geo_field(_active_wan_geo_entry(device), "city")
+
+
+def wan_country_value(device: Mapping[str, Any]) -> str | None:
+    """Return the local geolocation country for the gateway's Active WAN."""
+    return _wan_geo_field(_active_wan_geo_entry(device), "country_name")
+
+
+def wan_geo_field_for_wan(
+    device: Mapping[str, Any], wan_key: str, field_name: str
+) -> str | None:
+    """Return one local geolocation field strictly for the named WAN, or None."""
+    wan_geo = device.get("wan_geo")
+    if not isinstance(wan_geo, Mapping):
+        return None
+    canonical_id = _canonical_wan_id(wan_key)
+    if canonical_id is None:
+        return None
+    entry = wan_geo.get(canonical_id)
+    if not isinstance(entry, Mapping):
+        return None
+    return _wan_geo_field(entry, field_name)
+
+
 # Filesystems that live in RAM or are recreated at boot. They fill and empty
 # constantly, so their entities are disabled by default and they never count
 # towards "storage nearly full". Matched on the mount path (and the type when a

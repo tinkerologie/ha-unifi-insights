@@ -106,6 +106,36 @@
       "speedtest_server_country": {
         "default": "mdi:earth"
       },
+      "wan_isp": {
+        "default": "mdi:web"
+      },
+      "wan_isp_organization": {
+        "default": "mdi:domain"
+      },
+      "wan_asn": {
+        "default": "mdi:identifier"
+      },
+      "wan_city": {
+        "default": "mdi:city"
+      },
+      "wan_country": {
+        "default": "mdi:earth"
+      },
+      "per_wan_isp": {
+        "default": "mdi:web"
+      },
+      "per_wan_isp_organization": {
+        "default": "mdi:domain"
+      },
+      "per_wan_asn": {
+        "default": "mdi:identifier"
+      },
+      "per_wan_city": {
+        "default": "mdi:city"
+      },
+      "per_wan_country": {
+        "default": "mdi:earth"
+      },
       "temperature": {
         "default": "mdi:thermometer"
       },

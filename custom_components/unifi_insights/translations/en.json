@@ -601,6 +601,36 @@
       "speedtest_server_country": {
         "name": "Speedtest server country"
       },
+      "wan_isp": {
+        "name": "WAN ISP"
+      },
+      "wan_isp_organization": {
+        "name": "WAN ISP organization"
+      },
+      "wan_asn": {
+        "name": "WAN ASN"
+      },
+      "wan_city": {
+        "name": "WAN city"
+      },
+      "wan_country": {
+        "name": "WAN country"
+      },
+      "per_wan_isp": {
+        "name": "{wan_name} ISP"
+      },
+      "per_wan_isp_organization": {
+        "name": "{wan_name} ISP organization"
+      },
+      "per_wan_asn": {
+        "name": "{wan_name} ASN"
+      },
+      "per_wan_city": {
+        "name": "{wan_name} city"
+      },
+      "per_wan_country": {
+        "name": "{wan_name} country"
+      },
       "site_total_clients": {
         "name": "Total clients"
       },
