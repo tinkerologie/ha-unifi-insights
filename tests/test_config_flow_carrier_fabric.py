@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Ruaan Deysel
 """Tests for UniFi Carrier Fabric config flow."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER
@@ -561,3 +561,80 @@ async def test_carrier_fabric_reconfigure_unexpected_exception(hass):
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "reconfigure_carrier_fabric"
     assert result["errors"] == {"base": "unknown"}
+
+
+async def test_carrier_fabric_reconfigure_loaded_entry_uses_update_listener(hass):
+    """Reconfiguring a loaded entry uses its update listener without warning."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="carrier_org_loaded",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC,
+            CONF_API_KEY: "old_key",
+            CONF_CARRIER_ORG_ID: "org_loaded",
+        },
+    )
+    entry.add_to_hass(hass)
+    listener = AsyncMock()
+    entry.async_on_unload(entry.add_update_listener(listener))
+
+    with (
+        patch(
+            "custom_components.unifi_insights.config_flow.async_probe_carrier_fabric",
+            return_value=ProbeResult(
+                status=ProbeStatus.AVAILABLE,
+                org_id="org_loaded",
+            ),
+        ),
+        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+    ):
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={CONF_API_KEY: "new_key"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_API_KEY] == "new_key"
+    listener.assert_awaited_once()
+    schedule_reload.assert_not_called()
+
+
+async def test_carrier_fabric_reauth_loaded_entry_unchanged_key_schedules_reload(hass):
+    """Reauthing a loaded entry with unchanged data reloads once without warning."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="carrier_org_same_key",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC,
+            CONF_API_KEY: "same_key",
+            CONF_CARRIER_ORG_ID: "org_same_key",
+        },
+    )
+    entry.add_to_hass(hass)
+    listener = AsyncMock()
+    entry.async_on_unload(entry.add_update_listener(listener))
+
+    with (
+        patch(
+            "custom_components.unifi_insights.config_flow.async_probe_carrier_fabric",
+            return_value=ProbeResult(
+                status=ProbeStatus.AVAILABLE,
+                org_id="org_same_key",
+            ),
+        ),
+        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+    ):
+        result = await entry.start_reauth_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={CONF_API_KEY: "same_key"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    listener.assert_not_awaited()
+    schedule_reload.assert_called_once_with(entry.entry_id)

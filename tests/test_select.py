@@ -766,7 +766,7 @@ class TestUnifiProtectChimeRingtoneSelect:
         assert entity._attr_translation_key == "ringtone"
         assert entity.unique_id == "unifi_insights_chime_chime1_ringtone"
         assert entity.device_info is not None
-        assert entity.device_info["identifiers"] == {
+        assert entity.device_info.identifiers == {
             ("unifi_insights", "protect_chime_chime1")
         }
         assert entity._attr_current_option == "tone-2"

@@ -215,12 +215,14 @@ async def test_drive_repairs_lifecycle_disk_and_pool_faults(
     assert len(issues) == 2
 
     disk_issue = next(i for i in issues if i.translation_key == "drive_disk_failing")
+    assert disk_issue.config_entry_id == entry.entry_id
     assert disk_issue.is_fixable is False
     assert disk_issue.is_persistent is False
     assert disk_issue.severity is ir.IssueSeverity.ERROR
     assert disk_issue.translation_placeholders == {"bay": "Bay 2"}
 
     pool_issue = next(i for i in issues if i.translation_key == "drive_pool_degraded")
+    assert pool_issue.config_entry_id == entry.entry_id
     assert pool_issue.is_fixable is False
     assert pool_issue.is_persistent is False
     assert pool_issue.severity is ir.IssueSeverity.WARNING

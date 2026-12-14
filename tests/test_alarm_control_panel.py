@@ -382,7 +382,7 @@ def test_panel_joins_network_device_when_mac_matches() -> None:
     panel = UnifiProtectNvrAlarmControlPanel(coordinator, "nvr_1")
 
     assert panel.device_info is not None
-    assert panel.device_info["identifiers"] == {(DOMAIN, "site1_dev1")}
+    assert panel.device_info.identifiers == {(DOMAIN, "site1_dev1")}
 
 
 @pytest.mark.parametrize(
