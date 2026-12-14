@@ -31,7 +31,29 @@ from .coordinators.carrier_fabric import (
     SERVICE_PLAN_ALLOWLIST,
     SUBSCRIBER_ALLOWLIST,
 )
-from .data_transforms import NETWORK_FACTS_KEY, get_field
+from .data_transforms import (
+    NETWORK_FACTS_KEY,
+    device_kind,
+    get_field,
+    speedtest_download_value,
+    speedtest_last_run_value,
+    speedtest_ping_value,
+    speedtest_server_city_value,
+    speedtest_server_country_value,
+    speedtest_server_provider_url_value,
+    speedtest_server_provider_value,
+    speedtest_upload_value,
+    wan_asn_value,
+    wan_city_value,
+    wan_country_value,
+    wan_entry_ipv4_value,
+    wan_entry_ipv6_value,
+    wan_geo_field_for_wan,
+    wan_internet_reachable,
+    wan_ipv6_value,
+    wan_isp_organization_value,
+    wan_isp_value,
+)
 from .innerspace_transforms import build_innerspace_diagnostics_summary
 
 # CarrierFabricData is imported inside functions: __init__.py imports this
@@ -119,6 +141,45 @@ TO_REDACT = {
     # Location data
     "latitude",
     "longitude",
+    "lat",
+    "lon",
+    "city",
+    "country",
+    "country_name",
+    "countryName",
+    "country_code",
+    "countryCode",
+    "cc",
+    "zip",
+    "postal_code",
+    "postalCode",
+    # Local gateway ISP geolocation blocks and fields
+    "geo_info",
+    "active_geo_info",
+    "last_geo_info",
+    "wan_geo",
+    "isp_name",
+    "ispName",
+    "isp_organization",
+    "ispOrganization",
+    "isp_org",
+    "asn",
+    "isp_asn",
+    "ispAsn",
+    # Speedtest test-server URLs and identifying provider/location fields
+    "provider",
+    "provider_url",
+    "providerUrl",
+    "server_provider",
+    "serverProvider",
+    "server_provider_url",
+    "serverProviderUrl",
+    "server_city",
+    "serverCity",
+    "server_country",
+    "serverCountry",
+    # WAN DNS server lists in raw legacy device payloads
+    "dns",
     # Smart detections that name a person or their vehicle
     "licensePlate",
     "license_plate",
@@ -989,6 +1050,278 @@ KNOWN_INTERNET_ACTIVITY_REQUEST_LABELS: Final = frozenset(
     }
 )
 MAX_DIAGNOSTICS_COUNT: Final = 100000
+KNOWN_ACTIVE_WAN_MATCH_SOURCES: Final = frozenset(
+    {
+        "explicit",
+        "uplink_ip",
+        "uplink_interface",
+        "only_wan_up",
+        "only_wan_alive",
+    }
+)
+KNOWN_SPEEDTEST_SOURCES: Final = frozenset(
+    {
+        "speedtest_status",
+        "uplink",
+        "v2_history",
+    }
+)
+_WAN_GEO_PRESENCE_FIELDS: Final[tuple[str, ...]] = (
+    "isp_name",
+    "isp_organization",
+    "asn",
+    "city",
+    "country_name",
+)
+_SAFE_WAN_KEY_PATTERN: Final = re.compile(r"^wan(?:[1-9][0-9]?)?$")
+_SAFE_WAN_NUMBER_PATTERN: Final = re.compile(r"^wan([1-9][0-9]?)$")
+_MAX_WAN_DERIVED_GATEWAYS: Final = 32
+_MAX_WAN_DERIVED_WANS: Final = 16
+
+
+def _safe_wan_key(raw: object) -> str:
+    """Return an allowlisted lowercase WAN key ('wan', 'wan1', ...), else 'other'."""
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        if _SAFE_WAN_KEY_PATTERN.fullmatch(lowered):
+            return lowered
+    return "other"
+
+
+def _safe_canonical_wan_id(raw: object) -> str | None:
+    """Return canonical WAN ID ('WAN1'..'WAN99'), 'other', or None."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        if not lowered:
+            return None
+        if lowered == "wan":
+            return "WAN1"
+        if (match := _SAFE_WAN_NUMBER_PATTERN.fullmatch(lowered)) is not None:
+            return f"WAN{match.group(1)}"
+    return "other"
+
+
+def _is_wan_gateway_record(device: Mapping[str, Any]) -> bool:
+    """Return True when a device record is a gateway or carries WAN telemetry."""
+    if device_kind(device) == "gateway":
+        return True
+    wans = device.get("wans")
+    if isinstance(wans, list) and any(isinstance(item, Mapping) for item in wans):
+        return True
+    if isinstance(device.get("active_wan"), Mapping):
+        return True
+    wan_geo = device.get("wan_geo")
+    if isinstance(wan_geo, Mapping) and bool(wan_geo):
+        return True
+    return isinstance(device.get("speedtest"), Mapping)
+
+
+def _build_local_geo_derived(
+    device: Mapping[str, Any],
+) -> tuple[dict[str, Any], set[str]]:
+    """Build boolean-only local geolocation presence metadata for one gateway."""
+    fields_present: dict[str, bool] = dict.fromkeys(_WAN_GEO_PRESENCE_FIELDS, False)
+    geo_wan_ids: set[str] = set()
+    raw_geo = device.get("wan_geo")
+    if isinstance(raw_geo, Mapping):
+        for raw_key, raw_entry in sorted(raw_geo.items(), key=lambda kv: str(kv[0])):
+            if not isinstance(raw_key, str) or not isinstance(raw_entry, Mapping):
+                continue
+            canonical_id = _safe_canonical_wan_id(raw_key)
+            if canonical_id is None or canonical_id == "other":
+                continue
+            normalized_probe = {"wan_geo": {canonical_id: raw_entry}}
+            wan_has_field = False
+            for field_name in _WAN_GEO_PRESENCE_FIELDS:
+                if (
+                    wan_geo_field_for_wan(normalized_probe, canonical_id, field_name)
+                    is not None
+                ):
+                    fields_present[field_name] = True
+                    wan_has_field = True
+            if wan_has_field:
+                geo_wan_ids.add(canonical_id)
+
+    active_wan_available = any(
+        getter(device) is not None
+        for getter in (
+            wan_isp_value,
+            wan_isp_organization_value,
+            wan_asn_value,
+            wan_city_value,
+            wan_country_value,
+        )
+    )
+    summary = {
+        "available": bool(geo_wan_ids),
+        "wan_keys": sorted(geo_wan_ids),
+        "active_wan_available": active_wan_available,
+        "fields_present": fields_present,
+    }
+    return summary, geo_wan_ids
+
+
+def _build_speedtest_derived(device: Mapping[str, Any]) -> dict[str, Any]:
+    """Build allowlisted passive speedtest source and capability metadata."""
+    record = device.get("speedtest")
+    record_map = record if isinstance(record, Mapping) else None
+    has_download = speedtest_download_value(device) is not None
+    has_upload = speedtest_upload_value(device) is not None
+    has_ping = speedtest_ping_value(device) is not None
+    has_last_run = speedtest_last_run_value(device) is not None
+    raw_iface = record_map.get("source_interface") if record_map is not None else None
+    has_source_interface = isinstance(raw_iface, str) and bool(raw_iface.strip())
+    server_fields_present = {
+        "provider": speedtest_server_provider_value(device) is not None,
+        "provider_url": speedtest_server_provider_url_value(device) is not None,
+        "city": speedtest_server_city_value(device) is not None,
+        "country": speedtest_server_country_value(device) is not None,
+    }
+    has_server = any(server_fields_present.values())
+    available = any(
+        (
+            has_download,
+            has_upload,
+            has_ping,
+            has_last_run,
+            has_source_interface,
+            has_server,
+        )
+    )
+    raw_source = record_map.get("source") if record_map is not None else None
+    if isinstance(raw_source, str) and raw_source in KNOWN_SPEEDTEST_SOURCES:
+        source: str | None = raw_source
+    elif raw_source is not None:
+        source = "other"
+    else:
+        source = None
+    return {
+        "available": available,
+        "source": source,
+        "has_download": has_download,
+        "has_upload": has_upload,
+        "has_ping": has_ping,
+        "has_last_run": has_last_run,
+        "has_source_interface": has_source_interface,
+        "has_server": has_server,
+        "server_fields_present": server_fields_present,
+    }
+
+
+def _build_gateway_wan_derived(
+    site_index: int,
+    gateway_index: int,
+    device: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a strictly allowlisted derived WAN diagnostic summary for one gateway."""
+    active_raw = device.get("active_wan")
+    if isinstance(active_raw, Mapping):
+        active_key = _safe_canonical_wan_id(active_raw.get("id"))
+        raw_match_source = active_raw.get("match_source")
+        if (
+            isinstance(raw_match_source, str)
+            and raw_match_source in KNOWN_ACTIVE_WAN_MATCH_SOURCES
+        ):
+            match_source: str | None = raw_match_source
+        elif raw_match_source is not None:
+            match_source = "other"
+        else:
+            match_source = None
+    else:
+        active_key = None
+        match_source = None
+
+    local_geo, geo_wan_ids = _build_local_geo_derived(device)
+
+    raw_wans = device.get("wans")
+    wan_entries: list[dict[str, Any]] = []
+    if isinstance(raw_wans, list):
+        for wan in raw_wans:
+            if not isinstance(wan, Mapping):
+                continue
+            if len(wan_entries) >= _MAX_WAN_DERIVED_WANS:
+                break
+            wan_key = _safe_wan_key(
+                wan.get("key") if wan.get("key") is not None else wan.get("name")
+            )
+            canonical_id = (
+                _safe_canonical_wan_id(wan.get("name") or wan.get("key")) or "other"
+            )
+            raw_up = wan.get("up")
+            raw_alive = wan.get("alive")
+            wan_entries.append(
+                {
+                    "key": wan_key,
+                    "canonical_id": canonical_id,
+                    "up": raw_up if isinstance(raw_up, bool) else None,
+                    "alive": raw_alive if isinstance(raw_alive, bool) else None,
+                    "connected": bool(wan_internet_reachable({"wans": [wan]})),
+                    "has_ipv4": wan_entry_ipv4_value(wan) is not None,
+                    "has_ipv6": wan_entry_ipv6_value(wan) is not None,
+                    "has_geo": canonical_id in geo_wan_ids,
+                }
+            )
+
+    uplink = device.get("uplink")
+    has_wan_ipv4 = (
+        wan_entry_ipv4_value({"ip": device.get("wan_ip")}) is not None
+        or (isinstance(uplink, Mapping) and wan_entry_ipv4_value(uplink) is not None)
+        or any(entry["has_ipv4"] for entry in wan_entries)
+    )
+    has_wan_ipv6 = wan_ipv6_value(device) is not None
+
+    return {
+        "site_index": site_index,
+        "gateway_index": gateway_index,
+        "active_wan": {
+            "key": active_key,
+            "match_source": match_source,
+        },
+        "wan_count": len(wan_entries),
+        "multi_wan": len(wan_entries) > 1,
+        "wan_internet_reachable": wan_internet_reachable(device),
+        "has_wan_ipv4": has_wan_ipv4,
+        "has_wan_ipv6": has_wan_ipv6,
+        "wans": wan_entries,
+        "local_geo": local_geo,
+        "speedtest": _build_speedtest_derived(device),
+    }
+
+
+def build_wan_derived_diagnostics(
+    raw_devices: Any,
+) -> list[dict[str, Any]]:
+    """
+    Build a bounded, privacy-safe derived WAN diagnostic summary per gateway.
+
+    Extracts only allowlisted enum values, canonical WAN keys, and boolean
+    presence/state flags so IPv4/IPv6 addresses, MAC addresses, hostnames,
+    URLs, ISP/location strings, site IDs, device IDs, and unredacted controller
+    payloads can never leave the integration.
+    """
+    if not isinstance(raw_devices, Mapping):
+        return []
+
+    summaries: list[dict[str, Any]] = []
+    for site_index, (_, site_devices) in enumerate(
+        sorted(raw_devices.items(), key=lambda kv: str(kv[0]))
+    ):
+        if not isinstance(site_devices, Mapping):
+            continue
+        gateway_index = 0
+        for _, device in sorted(site_devices.items(), key=lambda kv: str(kv[0])):
+            if not isinstance(device, Mapping) or not _is_wan_gateway_record(device):
+                continue
+            summaries.append(
+                _build_gateway_wan_derived(site_index, gateway_index, device)
+            )
+            gateway_index += 1
+            if len(summaries) >= _MAX_WAN_DERIVED_GATEWAYS:
+                return summaries
+
+    return summaries
 
 
 def build_internet_activity_status_diagnostics(
@@ -1171,6 +1504,7 @@ async def async_get_config_entry_diagnostics(
         "websocket": websocket_info,
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
         "data": _redact_coordinator_data(facade_data),
+        "wan_derived": build_wan_derived_diagnostics(facade_data.get("devices")),
         "internet_activity_status": build_internet_activity_status_diagnostics(
             raw_status
         ),
