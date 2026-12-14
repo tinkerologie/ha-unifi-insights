@@ -72,6 +72,37 @@ power_cycle_port:
           min: 1
           mode: box
 
+run_speedtest:
+  name: Run Speedtest
+  description: >-
+    Trigger an on-demand speedtest on a UniFi gateway, optionally targeting a
+    specific WAN interface on multi-WAN gateways.
+  fields:
+    device_id:
+      name: Gateway
+      description: The UniFi gateway device to run the speedtest on.
+      required: true
+      selector:
+        device:
+          integration: unifi_insights
+    wan:
+      name: WAN
+      description: >-
+        Optional WAN interface to target on a multi-WAN gateway (wan1 through
+        wan4). Omit to run a whole-gateway speedtest.
+      required: false
+      selector:
+        select:
+          options:
+            - label: WAN1
+              value: "wan1"
+            - label: WAN2
+              value: "wan2"
+            - label: WAN3
+              value: "wan3"
+            - label: WAN4
+              value: "wan4"
+
 # UniFi Protect Camera services
 set_hdr_mode:
   name: Set HDR Mode

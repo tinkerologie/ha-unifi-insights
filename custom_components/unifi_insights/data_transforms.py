@@ -2484,6 +2484,7 @@ __all__ = [
     "normalize_legacy_speedtest",
     "normalize_legacy_storage",
     "normalize_legacy_wan_geo",
+    "normalize_legacy_wan_interfaces",
     "normalize_legacy_wan_ip",
     "normalize_legacy_wan_ipv6",
     "normalize_legacy_wans",
@@ -2513,12 +2514,15 @@ __all__ = [
     "site_section",
     "site_section_available",
     "speedtest_download_value",
+    "speedtest_in_progress_value",
     "speedtest_last_run_value",
     "speedtest_ping_value",
     "speedtest_server_city_value",
     "speedtest_server_country_value",
     "speedtest_server_provider_url_value",
     "speedtest_server_provider_value",
+    "speedtest_timestamp_advanced",
+    "speedtest_timestamp_snapshot",
     "speedtest_upload_value",
     "storage_used_percent",
     "transform_innerspace_device",
@@ -4438,3 +4442,121 @@ def validate_restored_speedtest_state(
     if numeric is None:
         return None
     return (numeric, attributed_by, restored_ts)
+
+
+_WAN_INTERFACE_NAME_RE: Final = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._:@-]{0,63}$")
+
+
+def _clean_wan_interface_name(raw: object) -> str | None:
+    """Return a bounded WAN interface name (e.g. ``eth8``, ``ppp0``), or None."""
+    text = _clean_text(raw)
+    if text is None:
+        return None
+    if text.lower().startswith("if!"):
+        text = text[3:].strip()
+    if not text or not _WAN_INTERFACE_NAME_RE.fullmatch(text):
+        return None
+    return text
+
+
+def normalize_legacy_wan_interfaces(
+    legacy_device: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """
+    Extract canonical WAN ID -> interface name (e.g. ``{"WAN1": "eth8"}``).
+
+    Reads ``wan1..wanN`` blocks first (preferring ``ifname`` over ``name``),
+    then fills any remaining WANs from ``last_wan_interfaces``
+    (``uplink_ifname``, ``ifname``, ``name``). Values are bounded and
+    validated to match the upstream speedtest trigger interface pattern.
+    """
+    if not isinstance(legacy_device, Mapping):
+        return {}
+    result: dict[str, str] = {}
+    for canonical_id, block in _legacy_wan_blocks(legacy_device).items():
+        for key in ("ifname", "uplink_ifname", "name"):
+            if (iface := _clean_wan_interface_name(block.get(key))) is not None:
+                result[canonical_id] = iface
+                break
+
+    interfaces = legacy_device.get("last_wan_interfaces")
+    if isinstance(interfaces, Mapping):
+        for raw_name, iface_block in interfaces.items():
+            if not isinstance(raw_name, str) or not isinstance(iface_block, Mapping):
+                continue
+            fallback_id = canonical_wan_id(raw_name)
+            if fallback_id is None or fallback_id in result:
+                continue
+            for key in ("uplink_ifname", "ifname", "name"):
+                if (
+                    fallback_iface := _clean_wan_interface_name(iface_block.get(key))
+                ) is not None:
+                    result[fallback_id] = fallback_iface
+                    break
+    return result
+
+
+def speedtest_in_progress_value(
+    data: Mapping[str, Any] | None,
+    site_id: str,
+    device_id: str,
+) -> bool:
+    """Return True when the facade snapshot marks a speedtest active on a gateway."""
+    if not isinstance(data, Mapping):
+        return False
+    in_progress = data.get("speedtest_in_progress")
+    if not isinstance(in_progress, Mapping):
+        return False
+    site_map = in_progress.get(site_id)
+    if not isinstance(site_map, Mapping):
+        return False
+    return site_map.get(device_id) is True
+
+
+def speedtest_timestamp_snapshot(
+    device: Mapping[str, Any] | None,
+) -> dict[str, float]:
+    """
+    Capture gateway-wide and per-WAN speedtest timestamps (epoch seconds).
+
+    Used by the completion watcher to detect when any speedtest timestamp
+    advances after a triggered run.
+    """
+    if not isinstance(device, Mapping):
+        return {}
+    timestamps: dict[str, float] = {}
+    if (gw_dt := speedtest_last_run_value(device)) is not None:
+        timestamps["__gateway__"] = gw_dt.timestamp()
+    by_wan = device.get("speedtest_by_wan")
+    if isinstance(by_wan, Mapping):
+        for wan_key, record in by_wan.items():
+            if not isinstance(wan_key, str) or not isinstance(record, Mapping):
+                continue
+            canonical = canonical_wan_id(wan_key)
+            if canonical is None:
+                continue
+            raw_ts = record.get("last_run")
+            if isinstance(raw_ts, datetime):
+                aware = (
+                    raw_ts
+                    if raw_ts.tzinfo is not None
+                    else raw_ts.replace(tzinfo=dt_util.UTC)
+                )
+                ts = _speedtest_timestamp(aware.timestamp())
+            else:
+                ts = _speedtest_timestamp(raw_ts)
+            if ts is not None:
+                timestamps[canonical] = ts
+    return timestamps
+
+
+def speedtest_timestamp_advanced(
+    before: Mapping[str, float],
+    after: Mapping[str, float],
+) -> bool:
+    """Return True when any gateway or per-WAN speedtest timestamp advanced."""
+    for key, after_ts in after.items():
+        before_ts = before.get(key)
+        if before_ts is None or after_ts > before_ts:
+            return True
+    return False

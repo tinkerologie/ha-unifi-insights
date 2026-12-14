@@ -508,6 +508,13 @@
           "off": "mdi:wan"
         }
       },
+      "speedtest_in_progress": {
+        "default": "mdi:speedometer",
+        "state": {
+          "on": "mdi:speedometer",
+          "off": "mdi:speedometer-slow"
+        }
+      },
       "wan_physical_link": {
         "default": "mdi:ethernet-cable",
         "state": {
@@ -653,6 +660,12 @@
       },
       "device_restart": {
         "default": "mdi:restart"
+      },
+      "run_speedtest": {
+        "default": "mdi:speedometer"
+      },
+      "wan_run_speedtest": {
+        "default": "mdi:speedometer"
       },
       "play": {
         "default": "mdi:bell-ring-outline"
@@ -870,6 +883,7 @@
     "set_liveview": "mdi:view-grid-plus",
     "carrier_suspend_subscriber": "mdi:account-cancel",
     "carrier_resume_subscriber": "mdi:account-check",
-    "power_cycle_port": "mdi:power-cycle"
+    "power_cycle_port": "mdi:power-cycle",
+    "run_speedtest": "mdi:speedometer"
   }
 }

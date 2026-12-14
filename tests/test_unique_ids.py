@@ -54,6 +54,10 @@ if TYPE_CHECKING:
 EXPECTED_UNIQUE_IDS: list[tuple[str, str]] = [
     ("alarm_control_panel", "unifi_insights_nvr_nvr_1_alarm"),
     ("binary_sensor", "default_00000000-0000-4000-8000-0000000000d1_device_status"),
+    (
+        "binary_sensor",
+        "default_00000000-0000-4000-8000-0000000000d1_speedtest_in_progress",
+    ),
     ("binary_sensor", "default_00000000-0000-4000-8000-0000000000d1_wan_status"),
     ("binary_sensor", "default_pdu_device_1_device_status"),
     ("binary_sensor", "unifi_insights_alarm_hub_alarm_hub_1_alarm_hub_device_tamper"),
@@ -82,6 +86,7 @@ EXPECTED_UNIQUE_IDS: list[tuple[str, str]] = [
     ("binary_sensor", "unifi_insights_sensor_test_sensor_usl_sensor_tamper"),
     ("button", "aabbcc0000aa_default_generate_voucher"),
     ("button", "default_00000000-0000-4000-8000-0000000000d1_device_restart"),
+    ("button", "default_00000000-0000-4000-8000-0000000000d1_run_speedtest"),
     ("button", "default_client_1_reconnect"),
     ("button", "default_pdu_device_1_device_restart"),
     ("button", "unifi_insights_11:22:33:44:55:66_wake"),

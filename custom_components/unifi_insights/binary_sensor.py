@@ -85,6 +85,7 @@ from .data_transforms import (
     section_by_site,
     site_record,
     site_section,
+    speedtest_in_progress_value,
     thread_network,
     valid_wan_entries,
     wan_display_label,
@@ -290,6 +291,8 @@ class UnifiInsightsBinarySensorEntityDescription(BinarySensorEntityDescription):
     value_fn: Callable[[dict[str, Any]], bool | None] | None = None
     # Reads the device's published read-model facts instead of a raw record.
     facts_fn: Callable[[NetworkDeviceFacts], bool | None] | None = None
+    # Reads the full facade snapshot along with (site_id, device_id).
+    snapshot_fn: Callable[[Mapping[str, Any], str, str], bool | None] | None = None
     device_type: str | None = None
     entity_type: str = "device"  # "device" or "protect"
     capability_fn: Callable[[dict[str, Any]], bool] | None = None
@@ -336,6 +339,16 @@ BINARY_SENSOR_TYPES: tuple[UnifiInsightsBinarySensorEntityDescription, ...] = (
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=wan_status_value,
+        entity_type="device",
+    ),
+    # Gateway speedtest in progress (gateway devices only)
+    UnifiInsightsBinarySensorEntityDescription(
+        key="speedtest_in_progress",
+        translation_key="speedtest_in_progress",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        snapshot_fn=speedtest_in_progress_value,
         entity_type="device",
     ),
     # Camera motion detection - uses isMotionDetected from API
@@ -551,11 +564,14 @@ async def async_setup_entry(
 
                 for description in BINARY_SENSOR_TYPES:
                     if description.entity_type == "device":
-                        # Skip WAN status sensor for non-gateway devices
-                        if description.key == "wan_status" and not is_gateway:
+                        # Skip gateway-only WAN / speedtest sensors on other devices
+                        if (
+                            description.key in ("wan_status", "speedtest_in_progress")
+                            and not is_gateway
+                        ):
                             _LOGGER.debug(
-                                "Skipping WAN status sensor for non-gateway device "
-                                "%s (%s)",
+                                "Skipping %s sensor for non-gateway device %s (%s)",
+                                description.key,
                                 device_id,
                                 device_name,
                             )
@@ -843,6 +859,10 @@ class UnifiInsightsBinarySensor(UnifiInsightsEntity, BinarySensorEntity):
             )
             return None
 
+        if self.entity_description.snapshot_fn is not None:
+            return self.entity_description.snapshot_fn(
+                self.coordinator.data, self._site_id, self._device_id
+            )
         if self.entity_description.facts_fn is not None:
             facts = self.device_facts
             return self.entity_description.facts_fn(facts) if facts else None

@@ -271,6 +271,20 @@
         }
       }
     },
+    "run_speedtest": {
+      "name": "Run Speedtest",
+      "description": "Trigger an on-demand speedtest on a UniFi gateway, optionally targeting a specific WAN interface on multi-WAN gateways.",
+      "fields": {
+        "device_id": {
+          "name": "Gateway",
+          "description": "The UniFi gateway device to run the speedtest on."
+        },
+        "wan": {
+          "name": "WAN",
+          "description": "Optional WAN interface to target on a multi-WAN gateway (wan1 through wan4). Omit to run a whole-gateway speedtest."
+        }
+      }
+    },
     "reconnect_client": {
       "name": "Reconnect Client",
       "description": "Reconnect a connected wireless client to Wi-Fi. Accepts only clients that are currently connected and wireless.",
@@ -1061,6 +1075,9 @@
       "wan_status": {
         "name": "WAN status"
       },
+      "speedtest_in_progress": {
+        "name": "Speedtest in progress"
+      },
       "drive_online": {
         "name": "Online"
       },
@@ -1077,6 +1094,12 @@
     "button": {
       "device_restart": {
         "name": "Device restart"
+      },
+      "run_speedtest": {
+        "name": "Run speedtest"
+      },
+      "wan_run_speedtest": {
+        "name": "Run speedtest {wan_name}"
       },
       "poe_power_cycle": {
         "name": "{port_label} PoE Power Cycle"
@@ -1669,6 +1692,24 @@
     },
     "power_cycle_site_required": {
       "message": "Site ID is required to power-cycle a port on device {device_id}."
+    },
+    "speedtest_site_required": {
+      "message": "Site ID is required to run a speedtest on gateway {device_id}."
+    },
+    "speedtest_device_not_gateway": {
+      "message": "Device {device_id} is not a UniFi gateway."
+    },
+    "speedtest_invalid_wan": {
+      "message": "Invalid WAN '{wan}'. Expected one of wan1, wan2, wan3, or wan4."
+    },
+    "speedtest_wan_not_found": {
+      "message": "WAN '{wan}' was not found on gateway {device_id}."
+    },
+    "speedtest_in_progress": {
+      "message": "A speedtest is already in progress on gateway {device_id}."
+    },
+    "speedtest_failed": {
+      "message": "Unable to run speedtest on gateway {device_id}."
     },
     "refresh_site_not_found": {
       "message": "No UniFi Insights console is configured for site {site_id}."
