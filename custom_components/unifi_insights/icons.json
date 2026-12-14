@@ -70,6 +70,15 @@
       "wan_ip": {
         "default": "mdi:ip-network"
       },
+      "wan_ipv6": {
+        "default": "mdi:ip-network"
+      },
+      "wan_interface_ipv4": {
+        "default": "mdi:ip-network"
+      },
+      "wan_interface_ipv6": {
+        "default": "mdi:ip-network"
+      },
       "wan_uptime": {
         "default": "mdi:clock-start"
       },

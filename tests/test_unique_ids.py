@@ -145,6 +145,7 @@ EXPECTED_UNIQUE_IDS: list[tuple[str, str]] = [
     ("sensor", "default_00000000-0000-4000-8000-0000000000d1_tx_rate"),
     ("sensor", "default_00000000-0000-4000-8000-0000000000d1_uptime"),
     ("sensor", "default_00000000-0000-4000-8000-0000000000d1_wan_ip"),
+    ("sensor", "default_00000000-0000-4000-8000-0000000000d1_wan_ipv6"),
     ("sensor", "default_00000000-0000-4000-8000-0000000000d1_wan_uptime"),
     ("sensor", "default_00000000-0000-4000-8000-0000000000d1_wired_clients"),
     ("sensor", "default_pdu_device_1_ac_power_budget"),
