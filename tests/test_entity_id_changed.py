@@ -24,6 +24,7 @@ from custom_components.unifi_insights.image import (
 )
 from custom_components.unifi_insights.media_player import UnifiProtectCameraSpeaker
 from custom_components.unifi_insights.number import UnifiVoucherInputNumber
+from custom_components.unifi_insights.sensor import UnifiInsightsWanSpeedtestSensor
 from custom_components.unifi_insights.siren import UnifiProtectSiren
 
 # Home Assistant's _entity_class_requires_readd: a class outside Home Assistant
@@ -42,6 +43,7 @@ OPTED_IN = (
     UnifiVoucherQrCodeImage,
     UnifiProtectCameraSpeaker,
     UnifiVoucherInputNumber,
+    UnifiInsightsWanSpeedtestSensor,
     UnifiProtectSiren,
 )
 

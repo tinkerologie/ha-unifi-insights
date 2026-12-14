@@ -30,7 +30,7 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -2411,6 +2411,9 @@ __all__ = [
     "RADIO_BAND_LABELS",
     "RADIO_TX_POWER_MODE_OPTIONS",
     "RADIO_WLAN_STANDARD_OPTIONS",
+    "SPEEDTEST_ATTRIBUTION_VERSION",
+    "SPEEDTEST_SERVER_ATTRIBUTIONS",
+    "SPEEDTEST_THROUGHPUT_ATTRIBUTIONS",
     "TRANSIENT_SERVICEABLE_STATES",
     "UPTIME_STAT_KEYS",
     "AvailabilityOwner",
@@ -2485,6 +2488,8 @@ __all__ = [
     "normalize_legacy_wan_ipv6",
     "normalize_legacy_wans",
     "normalize_mac",
+    "normalize_speedtest_interface",
+    "normalize_v2_speedtest_records",
     "outlet_index",
     "owner_available",
     "parse_floor_plan_asset_path",
@@ -2499,6 +2504,7 @@ __all__ = [
     "radio_tx_power_mode",
     "radio_tx_retries",
     "radio_wlan_standard",
+    "reconcile_gateway_speedtest",
     "rule_record",
     "section_by_site",
     "site_device_facts",
@@ -2521,6 +2527,7 @@ __all__ = [
     "tx_power_mode_slug",
     "uplink_rate_bps",
     "valid_wan_entries",
+    "validate_restored_speedtest_state",
     "wan_asn_value",
     "wan_city_value",
     "wan_country_value",
@@ -2535,6 +2542,9 @@ __all__ = [
     "wan_ipv6_value",
     "wan_isp_organization_value",
     "wan_isp_value",
+    "wan_speedtest_attribution",
+    "wan_speedtest_record",
+    "wan_speedtest_value",
     "wan_status_value",
     "wlan_standard_slug",
 ]
@@ -3609,6 +3619,42 @@ _SPEEDTEST_MAX_TEXT_LENGTH: Final = 255
 _SPEEDTEST_MAX_EPOCH: Final = 253_402_300_799.0  # 9999-12-31T23:59:59+00:00
 _SPEEDTEST_MS_THRESHOLD: Final = 1_000_000_000_000.0
 _SPEEDTEST_SERVER_FIELDS: Final = ("provider", "provider_url", "city", "country")
+_SPEEDTEST_MAX_V2_RECORDS: Final = 512
+_SPEEDTEST_THROUGHPUT_KEYS: Final = (
+    "download_mbps",
+    "upload_mbps",
+    "ping_ms",
+    "last_run",
+)
+_SPEEDTEST_RESTORE_UNAVAILABLE_STATES: Final[frozenset[str]] = frozenset(
+    {"unknown", "unavailable"}
+)
+
+SPEEDTEST_ATTRIBUTION_VERSION: Final = 2
+SPEEDTEST_THROUGHPUT_ATTRIBUTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "v2_history",
+        "v2_interface",
+        "source_interface",
+        "single_wan",
+        "active_wan_fallback",
+    }
+)
+SPEEDTEST_SERVER_ATTRIBUTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "v2_history",
+        "v2_interface",
+        "source_interface",
+        "single_wan",
+    }
+)
+_SPEEDTEST_ATTRIBUTION_RANK: Final[dict[str, int]] = {
+    "v2_history": 5,
+    "v2_interface": 4,
+    "source_interface": 3,
+    "single_wan": 2,
+    "active_wan_fallback": 1,
+}
 
 
 def _speedtest_number(value: object) -> float | None:
@@ -3683,7 +3729,7 @@ def _parse_speedtest_server(raw_status: Mapping[str, Any]) -> dict[str, str]:
 
 def _build_speedtest_record(
     *,
-    source: Literal["speedtest_status", "uplink"],
+    source: Literal["speedtest_status", "uplink", "v2_history"],
     download_mbps: float | None,
     upload_mbps: float | None,
     ping_ms: float | None,
@@ -3830,3 +3876,565 @@ def speedtest_server_city_value(device: Mapping[str, Any]) -> str | None:
 def speedtest_server_country_value(device: Mapping[str, Any]) -> str | None:
     """Return the speedtest test server country, or None."""
     return _speedtest_server_field(device, "country")
+
+
+def normalize_speedtest_interface(raw: object) -> str | None:
+    """Strip an optional ``if!`` prefix and lowercase a bounded WAN interface name."""
+    text = _speedtest_text(raw)
+    if text is None:
+        return None
+    if text.lower().startswith("if!"):
+        text = text[3:].strip()
+    return text.lower() or None
+
+
+def _match_wan_by_interface(
+    raw_interface: object,
+    candidates: Mapping[str, _ActiveWanCandidate],
+) -> str | None:
+    """Match a speedtest interface string to a unique canonical WAN ID, or None."""
+    iface = normalize_speedtest_interface(raw_interface)
+    if iface is None or not candidates:
+        return None
+
+    uplink_match = _unique_candidate(
+        [cand for cand in candidates.values() if iface in cand.uplink_ifnames]
+    )
+    if uplink_match is not None:
+        return uplink_match.canonical_id
+
+    ifname_match = _unique_candidate(
+        [cand for cand in candidates.values() if iface in cand.ifnames]
+    )
+    if ifname_match is not None:
+        return ifname_match.canonical_id
+
+    canonical = canonical_wan_id(iface)
+    if canonical is not None and canonical in candidates:
+        return canonical
+    return None
+
+
+def _speedtest_metric_count(record: Mapping[str, Any]) -> int:
+    """Count populated numeric/timestamp throughput fields on a speedtest record."""
+    return sum(1 for key in _SPEEDTEST_THROUGHPUT_KEYS if record.get(key) is not None)
+
+
+def _speedtest_has_throughput(record: Mapping[str, Any]) -> bool:
+    """Return True when a speedtest record has at least one throughput or time field."""
+    return _speedtest_metric_count(record) > 0
+
+
+def _speedtest_attr_rank(attributed_by: object) -> int:
+    """Return the precedence rank for a speedtest attribution source."""
+    if not isinstance(attributed_by, str):
+        return 0
+    return _SPEEDTEST_ATTRIBUTION_RANK.get(attributed_by, 0)
+
+
+def _is_newer_speedtest_throughput(
+    candidate: Mapping[str, Any],
+    current: Mapping[str, Any] | None,
+) -> bool:
+    """Return True when candidate throughput should supersede current monotonically."""
+    if current is None or not _speedtest_has_throughput(current):
+        return _speedtest_has_throughput(candidate)
+    if not _speedtest_has_throughput(candidate):
+        return False
+
+    cand_ts = _speedtest_timestamp(candidate.get("last_run"))
+    curr_ts = _speedtest_timestamp(current.get("last_run"))
+    if cand_ts is not None and curr_ts is not None:
+        if cand_ts != curr_ts:
+            return cand_ts > curr_ts
+    elif cand_ts is not None:
+        return True
+    elif curr_ts is not None:
+        return False
+
+    cand_rank = _speedtest_attr_rank(candidate.get("attributed_by"))
+    curr_rank = _speedtest_attr_rank(current.get("attributed_by"))
+    if cand_rank != curr_rank:
+        return cand_rank > curr_rank
+    return _speedtest_metric_count(candidate) > _speedtest_metric_count(current)
+
+
+def _is_newer_speedtest_server(
+    cand_ts: float | None,
+    cand_attr: str | None,
+    curr_ts: float | None,
+    curr_attr: str | None,
+) -> bool:
+    """Return True when candidate server metadata should supersede current."""
+    if cand_ts is not None and curr_ts is not None:
+        if cand_ts != curr_ts:
+            return cand_ts > curr_ts
+        return _speedtest_attr_rank(cand_attr) >= _speedtest_attr_rank(curr_attr)
+    if cand_ts is not None:
+        return True
+    return curr_ts is None
+
+
+def _extract_server_fields(raw_server: object) -> dict[str, str]:
+    """Copy validated test-server fields from a server mapping."""
+    if not isinstance(raw_server, Mapping):
+        return {}
+    return _parse_speedtest_server({"server": raw_server})
+
+
+def _merge_speedtest_records(
+    current: Mapping[str, Any] | None,
+    candidate: Mapping[str, Any],
+    *,
+    allow_server: bool,
+) -> dict[str, Any]:
+    """
+    Merge two speedtest records monotonically without mixing throughput fields.
+
+    Throughput fields (``download_mbps``, ``upload_mbps``, ``ping_ms``,
+    ``last_run``, ``source``, ``source_interface``, ``attributed_by``) update
+    atomically when ``candidate`` is newer or higher-authority. Server metadata
+    (``server``, ``server_last_run``, ``server_attributed_by``) updates
+    independently and monotonically ONLY when ``allow_server`` is True.
+    """
+    use_candidate = _is_newer_speedtest_throughput(candidate, current)
+    winner = candidate if use_candidate else (current or candidate)
+
+    merged: dict[str, Any] = {}
+    for key in (
+        "source",
+        "download_mbps",
+        "upload_mbps",
+        "ping_ms",
+        "last_run",
+        "source_interface",
+        "attributed_by",
+    ):
+        value = winner.get(key)
+        if value is not None:
+            merged[key] = value
+
+    curr_server = (
+        _extract_server_fields(current.get("server")) if current is not None else {}
+    )
+    curr_srv_ts = (
+        _speedtest_timestamp(
+            first_not_none(current.get("server_last_run"), current.get("last_run"))
+        )
+        if current is not None and curr_server
+        else None
+    )
+    curr_srv_attr = (
+        current.get("server_attributed_by")
+        if current is not None and isinstance(current.get("server_attributed_by"), str)
+        else None
+    )
+
+    chosen_server = curr_server
+    chosen_srv_ts = curr_srv_ts
+    chosen_srv_attr = curr_srv_attr
+
+    if allow_server:
+        cand_server = _extract_server_fields(candidate.get("server"))
+        if cand_server:
+            cand_srv_attr_raw = first_not_none(
+                candidate.get("server_attributed_by"), candidate.get("attributed_by")
+            )
+            cand_srv_attr = (
+                cand_srv_attr_raw if isinstance(cand_srv_attr_raw, str) else None
+            )
+            cand_srv_ts = _speedtest_timestamp(
+                first_not_none(
+                    candidate.get("server_last_run"), candidate.get("last_run")
+                )
+            )
+            if not curr_server or _is_newer_speedtest_server(
+                cand_srv_ts, cand_srv_attr, curr_srv_ts, curr_srv_attr
+            ):
+                chosen_server = cand_server
+                chosen_srv_ts = cand_srv_ts
+                chosen_srv_attr = cand_srv_attr
+
+    if chosen_server:
+        merged["server"] = chosen_server
+        if chosen_srv_ts is not None:
+            merged["server_last_run"] = chosen_srv_ts
+        if chosen_srv_attr is not None:
+            merged["server_attributed_by"] = chosen_srv_attr
+
+    return merged
+
+
+def _v2_record_field(item: object, *names: str) -> object:
+    """Read one field from a SpeedtestResult model or raw dict record."""
+    if isinstance(item, Mapping):
+        for name in names:
+            if name in item and item[name] is not None:
+                return item[name]
+        return None
+    for name in names:
+        val = getattr(item, name, None)
+        if val is not None:
+            return val
+    return None
+
+
+def _v2_timestamp(value: object) -> float | None:
+    """Normalize a v2 SpeedtestResult timestamp (datetime, epoch, or ISO) to seconds."""
+    if isinstance(value, datetime):
+        aware = value if value.tzinfo is not None else value.replace(tzinfo=dt_util.UTC)
+        return _speedtest_timestamp(aware.timestamp())
+    return _speedtest_timestamp(value)
+
+
+def normalize_v2_speedtest_records(
+    records: Iterable[Any],
+    *,
+    legacy_device: Mapping[str, Any] | None = None,
+    known_wan_ids: Collection[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """
+    Normalize v2 speedtest history records into the newest valid record per WAN.
+
+    Attributes records strictly from ``wan_networkgroup``, unique interface
+    matching against gateway WAN interfaces, or sole-WAN ownership on
+    single-WAN gateways. Never trusts ``requested_wan``.
+    """
+    candidates = (
+        _collect_wan_candidates(legacy_device)
+        if isinstance(legacy_device, Mapping)
+        else {}
+    )
+    all_known_wans: set[str] = set(candidates)
+    for raw_id in known_wan_ids:
+        if (canonical := canonical_wan_id(raw_id)) is not None:
+            all_known_wans.add(canonical)
+
+    by_wan: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(records):
+        if index >= _SPEEDTEST_MAX_V2_RECORDS:
+            break
+        if item is None or isinstance(
+            item, (str, bytes, int, float, bool, list, tuple)
+        ):
+            continue
+
+        raw_wan = _v2_record_field(item, "wan_networkgroup")
+        raw_iface = _v2_record_field(item, "interface_name", "source_interface")
+        raw_server = _v2_record_field(item, "server")
+        parsed_server = _extract_server_fields(raw_server)
+
+        record = _build_speedtest_record(
+            source="v2_history",
+            download_mbps=_speedtest_number(
+                _v2_record_field(item, "download_mbps", "xput_download")
+            ),
+            upload_mbps=_speedtest_number(
+                _v2_record_field(item, "upload_mbps", "xput_upload")
+            ),
+            ping_ms=_speedtest_number(_v2_record_field(item, "latency_ms", "latency")),
+            last_run=_v2_timestamp(_v2_record_field(item, "timestamp", "time")),
+            source_interface=_speedtest_text(raw_iface),
+            server=parsed_server or None,
+        )
+        if record is None:
+            continue
+
+        wan_id = canonical_wan_id(raw_wan)
+        if wan_id is not None:
+            attributed_by = "v2_history"
+        elif (iface_wan := _match_wan_by_interface(raw_iface, candidates)) is not None:
+            wan_id = iface_wan
+            attributed_by = "v2_interface"
+        elif len(all_known_wans) == 1:
+            wan_id = next(iter(all_known_wans))
+            attributed_by = "single_wan"
+        else:
+            continue
+
+        record["attributed_by"] = attributed_by
+        if parsed_server:
+            record["server_attributed_by"] = attributed_by
+            if "last_run" in record:
+                record["server_last_run"] = record["last_run"]
+
+        by_wan[wan_id] = _merge_speedtest_records(
+            by_wan.get(wan_id), record, allow_server=True
+        )
+
+    return by_wan
+
+
+def reconcile_gateway_speedtest(
+    legacy_device: Mapping[str, Any] | None,
+    *,
+    v2_records: Iterable[Any] | None = None,
+    v2_available: bool = False,
+    active_wan_id: str | None = None,
+    previous_by_wan: Mapping[str, Any] | None = None,
+    previous_gateway: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]]]:
+    """
+    Reconcile gateway-wide and per-WAN speedtest records with strict attribution.
+
+    Combines previously latched per-WAN records, fresh v2 per-WAN history, and
+    Classic API ``speedtest-status`` / ``uplink`` records:
+    - Never uses ``requested_wan``.
+    - Allows Active WAN fallback ONLY for throughput when ``v2_available`` is
+      False; NEVER attaches test-server metadata via Active WAN fallback.
+    - Enforces monotonic timestamps so recorded results never move backwards.
+    - Tracks the Active WAN's newest valid result for gateway-wide sensors
+      without dropping during mid-run gateway status rewrites.
+    """
+    candidates = (
+        _collect_wan_candidates(legacy_device)
+        if isinstance(legacy_device, Mapping)
+        else {}
+    )
+    resolved_active = canonical_wan_id(active_wan_id)
+
+    # Seed from previously latched per-WAN records (fresh copies, never mutate).
+    by_wan: dict[str, dict[str, Any]] = {}
+    if isinstance(previous_by_wan, Mapping):
+        for raw_wan_key, prev_record in previous_by_wan.items():
+            if not isinstance(prev_record, Mapping):
+                continue
+            canonical = canonical_wan_id(raw_wan_key)
+            if canonical is None:
+                continue
+            copied = dict(prev_record)
+            if isinstance(prev_server := prev_record.get("server"), Mapping):
+                copied["server"] = dict(prev_server)
+            by_wan[canonical] = copied
+
+    # Merge v2 per-WAN history records (highest authority).
+    if v2_records is not None:
+        v2_by_wan = normalize_v2_speedtest_records(
+            v2_records,
+            legacy_device=legacy_device,
+            known_wan_ids=candidates.keys(),
+        )
+        for wan_id, v2_rec in v2_by_wan.items():
+            by_wan[wan_id] = _merge_speedtest_records(
+                by_wan.get(wan_id), v2_rec, allow_server=True
+            )
+
+    # Parse Classic speedtest-status / legacy uplink record.
+    status_record = (
+        normalize_legacy_speedtest(legacy_device)
+        if isinstance(legacy_device, Mapping)
+        else None
+    )
+    status_explicit_wan: str | None = None
+    if status_record is not None:
+        matched_iface_wan = _match_wan_by_interface(
+            status_record.get("source_interface"), candidates
+        )
+        if matched_iface_wan is not None:
+            status_explicit_wan = matched_iface_wan
+            attributed = dict(status_record)
+            attributed["attributed_by"] = "source_interface"
+            if attributed.get("server"):
+                attributed["server_attributed_by"] = "source_interface"
+                if "last_run" in attributed:
+                    attributed["server_last_run"] = attributed["last_run"]
+            by_wan[matched_iface_wan] = _merge_speedtest_records(
+                by_wan.get(matched_iface_wan), attributed, allow_server=True
+            )
+        elif len(candidates) == 1:
+            sole_wan = next(iter(candidates))
+            status_explicit_wan = sole_wan
+            attributed = dict(status_record)
+            attributed["attributed_by"] = "single_wan"
+            if attributed.get("server"):
+                attributed["server_attributed_by"] = "single_wan"
+                if "last_run" in attributed:
+                    attributed["server_last_run"] = attributed["last_run"]
+            by_wan[sole_wan] = _merge_speedtest_records(
+                by_wan.get(sole_wan), attributed, allow_server=True
+            )
+        elif len(candidates) > 1 and not v2_available and resolved_active is not None:
+            # Active WAN fallback: throughput ONLY when v2 is unavailable, NEVER server.
+            throughput_only = {
+                key: value
+                for key, value in status_record.items()
+                if key not in ("server", "server_last_run", "server_attributed_by")
+            }
+            if _speedtest_has_throughput(throughput_only):
+                throughput_only["attributed_by"] = "active_wan_fallback"
+                by_wan[resolved_active] = _merge_speedtest_records(
+                    by_wan.get(resolved_active), throughput_only, allow_server=False
+                )
+
+    # Select the gateway-wide speedtest record tracking the Active WAN.
+    effective_active = resolved_active or (
+        next(iter(candidates)) if len(candidates) == 1 else None
+    )
+    gateway_speedtest: dict[str, Any] | None = None
+    if effective_active is not None:
+        if effective_active in by_wan:
+            gateway_speedtest = dict(by_wan[effective_active])
+            if isinstance(srv := gateway_speedtest.get("server"), Mapping):
+                gateway_speedtest["server"] = dict(srv)
+            gateway_speedtest["wan_id"] = effective_active
+        else:
+            prev_for_active = (
+                previous_gateway
+                if isinstance(previous_gateway, Mapping)
+                and previous_gateway.get("wan_id") == effective_active
+                else None
+            )
+            if status_record is not None and status_explicit_wan is None:
+                gateway_speedtest = _merge_speedtest_records(
+                    prev_for_active, status_record, allow_server=True
+                )
+                gateway_speedtest["wan_id"] = effective_active
+            elif prev_for_active is not None:
+                gateway_speedtest = dict(prev_for_active)
+                if isinstance(srv := gateway_speedtest.get("server"), Mapping):
+                    gateway_speedtest["server"] = dict(srv)
+    else:
+        prev_gw = previous_gateway if isinstance(previous_gateway, Mapping) else None
+        if len(candidates) <= 1 and len(by_wan) == 1:
+            sole_record = next(iter(by_wan.values()))
+            gateway_speedtest = _merge_speedtest_records(
+                prev_gw, sole_record, allow_server=True
+            )
+        elif status_record is not None and status_explicit_wan is None:
+            gateway_speedtest = _merge_speedtest_records(
+                prev_gw, status_record, allow_server=True
+            )
+        elif prev_gw is not None:
+            gateway_speedtest = dict(prev_gw)
+            if isinstance(srv := gateway_speedtest.get("server"), Mapping):
+                gateway_speedtest["server"] = dict(srv)
+
+    return gateway_speedtest, by_wan
+
+
+def wan_speedtest_record(
+    device: Mapping[str, Any],
+    wan_key: str,
+) -> Mapping[str, Any] | None:
+    """Return one WAN's reconciled speedtest record on a gateway device, or None."""
+    canonical = canonical_wan_id(wan_key)
+    if canonical is None:
+        return None
+    by_wan = device.get("speedtest_by_wan")
+    if not isinstance(by_wan, Mapping):
+        return None
+    record = by_wan.get(canonical)
+    return record if isinstance(record, Mapping) else None
+
+
+def wan_speedtest_value(
+    device: Mapping[str, Any],
+    wan_key: str,
+    field: str,
+    *,
+    is_server_field: bool = False,
+) -> float | datetime | str | None:
+    """Return one speedtest metric, timestamp, or server field for a specific WAN."""
+    record = wan_speedtest_record(device, wan_key)
+    if record is None:
+        return None
+    if is_server_field:
+        server = record.get("server")
+        if not isinstance(server, Mapping):
+            return None
+        return _speedtest_text(server.get(field))
+    if field == "last_run":
+        raw = record.get("last_run")
+        if isinstance(raw, datetime):
+            return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt_util.UTC)
+        ts = _speedtest_timestamp(raw)
+        return datetime.fromtimestamp(ts, tz=dt_util.UTC) if ts is not None else None
+    return _speedtest_number(record.get(field))
+
+
+def wan_speedtest_attribution(
+    device: Mapping[str, Any],
+    wan_key: str,
+    *,
+    is_server_field: bool = False,
+) -> tuple[str | None, float | None]:
+    """Return ``(attributed_by, last_run_epoch)`` for one WAN's speedtest or server."""
+    record = wan_speedtest_record(device, wan_key)
+    if record is None:
+        return (None, None)
+    if is_server_field:
+        raw_attr = record.get("server_attributed_by")
+        raw_ts = first_not_none(record.get("server_last_run"), record.get("last_run"))
+    else:
+        raw_attr = record.get("attributed_by")
+        raw_ts = record.get("last_run")
+    attributed_by = raw_attr if isinstance(raw_attr, str) else None
+    return (attributed_by, _speedtest_timestamp(raw_ts))
+
+
+def validate_restored_speedtest_state(
+    state_value: object,
+    extra_native_value: object,
+    attributes: Mapping[str, Any],
+    *,
+    field: str,
+    is_server_field: bool = False,
+) -> tuple[float | datetime | str, str, float | None] | None:
+    """
+    Validate restored Home Assistant state for a per-WAN speedtest sensor.
+
+    Requires ``attribution_version == SPEEDTEST_ATTRIBUTION_VERSION`` (exact
+    int, never bool) and an allowed ``attributed_by`` value for the sensor
+    category (server sensors reject ``active_wan_fallback``; all sensors reject
+    ``requested_wan`` and unknown attributions).
+    """
+    version = attributes.get("attribution_version")
+    if isinstance(version, bool) or version != SPEEDTEST_ATTRIBUTION_VERSION:
+        return None
+
+    attributed_by = attributes.get("attributed_by")
+    allowed = (
+        SPEEDTEST_SERVER_ATTRIBUTIONS
+        if is_server_field
+        else SPEEDTEST_THROUGHPUT_ATTRIBUTIONS
+    )
+    if not isinstance(attributed_by, str) or attributed_by not in allowed:
+        return None
+
+    candidate = extra_native_value
+    if candidate is None:
+        if (
+            not isinstance(state_value, str)
+            or state_value.strip().lower() in _SPEEDTEST_RESTORE_UNAVAILABLE_STATES
+        ):
+            return None
+        candidate = state_value
+
+    restored_ts = _speedtest_timestamp(attributes.get("last_run"))
+
+    if is_server_field:
+        text = _speedtest_text(candidate)
+        if text is None:
+            return None
+        return (text, attributed_by, restored_ts)
+
+    if field == "last_run":
+        if isinstance(candidate, datetime):
+            dt_val = (
+                candidate
+                if candidate.tzinfo is not None
+                else candidate.replace(tzinfo=dt_util.UTC)
+            )
+            ts_val = _speedtest_timestamp(dt_val.timestamp())
+            if ts_val is None:
+                return None
+            return (dt_val, attributed_by, ts_val)
+        ts_val = _speedtest_timestamp(candidate)
+        if ts_val is None:
+            return None
+        return (datetime.fromtimestamp(ts_val, tz=dt_util.UTC), attributed_by, ts_val)
+
+    numeric = _speedtest_number(candidate)
+    if numeric is None:
+        return None
+    return (numeric, attributed_by, restored_ts)

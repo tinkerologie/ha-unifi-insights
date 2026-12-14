@@ -20,8 +20,10 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from unifi_official_api import (
     UniFiAuthenticationError,
     UniFiConnectionError,
+    UniFiNotFoundError,
     UniFiResponseError,
     UniFiTimeoutError,
+    UniFiUnsupportedError,
 )
 from unifi_official_api.network.models import (
     device_id_is_mac,
@@ -64,6 +66,7 @@ from custom_components.unifi_insights.data_transforms import (
     normalize_legacy_wans,
     normalize_official_ports,
     radio_band_map,
+    reconcile_gateway_speedtest,
     valid_network_led_brightness,
 )
 from custom_components.unifi_insights.data_transforms import (
@@ -905,6 +908,14 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         self._vpn_connection_failures: dict[str, int] = {}
         # Consecutive polls each site's legacy device call has failed for.
         self._legacy_wan_failures: dict[str, int] = {}
+        # v2 per-WAN speedtest history capability (None=unprobed, True=supported,
+        # False=latched unsupported on 404/405 for the session) and latched
+        # per-WAN / gateway-wide speedtest records keyed by (site_id, device_id).
+        self._v2_speedtest_supported: bool | None = None
+        self._latched_speedtest_by_wan: dict[
+            tuple[str, str], dict[str, dict[str, Any]]
+        ] = {}
+        self._latched_gateway_speedtest: dict[tuple[str, str], dict[str, Any]] = {}
         # When each access point's radio settings were last requested, and the
         # radios those requests last returned, keyed by (site_id, device_id)
         # (#454). A failed attempt is recorded too, so retries follow the
@@ -933,6 +944,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             NETWORK_FACTS_KEY: {},
             "last_update": None,
         }
+
+    @property
+    def v2_speedtest_supported(self) -> bool | None:
+        """Return whether v2 per-WAN speedtest history is supported, or None."""
+        return self._v2_speedtest_supported
 
     @staticmethod
     def _normalize_mac(value: Any) -> str | None:
@@ -1476,6 +1492,76 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 device["wan_geo"] = wan_geo
             if isinstance(speedtest := previous.get("speedtest"), dict):
                 device["speedtest"] = speedtest
+            if isinstance(speedtest_by_wan := previous.get("speedtest_by_wan"), dict):
+                device["speedtest_by_wan"] = speedtest_by_wan
+
+    @staticmethod
+    def _is_gateway_for_speedtest(
+        device: Mapping[str, Any],
+        legacy_device: Mapping[str, Any] | None,
+    ) -> bool:
+        """Return True when a device should receive gateway speedtest reconciliation."""
+        return (
+            bool(device.get("wans"))
+            or device.get("active_wan") is not None
+            or device_kind(device) == "gateway"
+            or (legacy_device is not None and device_kind(legacy_device) == "gateway")
+        )
+
+    async def _fetch_v2_speedtest_history(
+        self,
+        site_id: str,
+        legacy_site_name: str,
+    ) -> list[Any] | None:
+        """
+        Fetch v2 per-WAN speedtest history for one site.
+
+        Latches ``v2_speedtest_supported = False`` once on HTTP 404/405 without
+        log spam, and rides out transient errors without clearing latched state.
+        """
+        if self._v2_speedtest_supported is False:
+            return None
+        try:
+            records = await self.network_client.speedtest.get_history(legacy_site_name)
+        except (UniFiNotFoundError, UniFiUnsupportedError) as err:
+            self._v2_speedtest_supported = False
+            _LOGGER.info(
+                "Device coordinator: v2 speedtest history unsupported for site %s "
+                "(%s); disabling v2 speedtest polling for this session",
+                site_id,
+                err,
+            )
+            return None
+        except UniFiResponseError as err:
+            if err.status_code in (
+                HTTPStatus.NOT_FOUND,
+                HTTPStatus.METHOD_NOT_ALLOWED,
+            ):
+                self._v2_speedtest_supported = False
+                _LOGGER.info(
+                    "Device coordinator: v2 speedtest history unsupported for site %s "
+                    "(HTTP %s); disabling v2 speedtest polling for this session",
+                    site_id,
+                    err.status_code,
+                )
+                return None
+            _LOGGER.debug(
+                "Device coordinator: Transient v2 speedtest history failure "
+                "for site %s: %s",
+                site_id,
+                err,
+            )
+            return None
+        except Exception as err:
+            _LOGGER.debug(
+                "Device coordinator: Transient v2 speedtest history failure "
+                "for site %s: %s",
+                site_id,
+                err,
+            )
+            return None
+        self._v2_speedtest_supported = True
+        return records
 
     async def _fetch_vpn_connections(
         self, site_id: str, legacy_site_name: str | None
@@ -1994,6 +2080,58 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             self._reuse_previous_wans(site_id, devices)
         else:
             self._legacy_wan_failures.pop(site_id, None)
+            gateway_devices = [
+                device
+                for device in devices
+                if self._is_gateway_for_speedtest(
+                    device, self._legacy_device_for(device, legacy_devices_by_mac)
+                )
+            ]
+            if gateway_devices:
+                v2_records = (
+                    await self._fetch_v2_speedtest_history(site_id, legacy_site_name)
+                    if legacy_site_name is not None
+                    else None
+                )
+                v2_available = self._v2_speedtest_supported is True
+                for device in gateway_devices:
+                    dev_id = device.get("id")
+                    cache_key = (site_id, str(dev_id)) if dev_id else None
+                    legacy_device = self._legacy_device_for(
+                        device, legacy_devices_by_mac
+                    )
+                    active_wan = device.get("active_wan")
+                    active_wan_id = (
+                        active_wan.get("id") if isinstance(active_wan, dict) else None
+                    )
+                    gateway_st, by_wan = reconcile_gateway_speedtest(
+                        legacy_device,
+                        v2_records=v2_records,
+                        v2_available=v2_available,
+                        active_wan_id=active_wan_id,
+                        previous_by_wan=(
+                            self._latched_speedtest_by_wan.get(cache_key)
+                            if cache_key is not None
+                            else None
+                        ),
+                        previous_gateway=(
+                            self._latched_gateway_speedtest.get(cache_key)
+                            if cache_key is not None
+                            else None
+                        ),
+                    )
+                    if gateway_st is not None:
+                        device["speedtest"] = gateway_st
+                        if cache_key is not None:
+                            self._latched_gateway_speedtest[cache_key] = gateway_st
+                    else:
+                        device.pop("speedtest", None)
+                    if by_wan:
+                        device["speedtest_by_wan"] = by_wan
+                        if cache_key is not None:
+                            self._latched_speedtest_by_wan[cache_key] = by_wan
+                    else:
+                        device.pop("speedtest_by_wan", None)
 
         legacy_macs: LegacyMacs = None
         if legacy_site_name is not None:
@@ -2130,6 +2268,16 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 site_id: count
                 for site_id, count in self._legacy_wan_failures.items()
                 if site_id in site_ids
+            }
+            self._latched_speedtest_by_wan = {
+                key: value
+                for key, value in self._latched_speedtest_by_wan.items()
+                if key[0] in site_ids
+            }
+            self._latched_gateway_speedtest = {
+                key: value
+                for key, value in self._latched_gateway_speedtest.items()
+                if key[0] in site_ids
             }
 
             if not site_ids:

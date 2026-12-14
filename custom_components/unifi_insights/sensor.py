@@ -7,11 +7,12 @@ import logging
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeIs, cast
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -90,6 +91,7 @@ from .data_transforms import (
     RADIO_BAND_LABELS,
     RADIO_TX_POWER_MODE_OPTIONS,
     RADIO_WLAN_STANDARD_OPTIONS,
+    SPEEDTEST_ATTRIBUTION_VERSION,
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
     _field,
@@ -153,6 +155,7 @@ from .data_transforms import (
     storage_used_percent,
     thread_network,
     valid_wan_entries,
+    validate_restored_speedtest_state,
     voucher_site_ids,
     wan_asn_value,
     wan_city_value,
@@ -165,6 +168,8 @@ from .data_transforms import (
     wan_ipv6_value,
     wan_isp_organization_value,
     wan_isp_value,
+    wan_speedtest_attribution,
+    wan_speedtest_value,
 )
 from .data_transforms import get_port_label as _get_port_label
 from .entity import (
@@ -180,6 +185,7 @@ from .entity import (
     UnifiSiteEntity,
     UnifiSiteManagerIspEntity,
     async_add_mobility_router_entities,
+    async_delegate_entity_id_changed,
     async_resolve_drive_hub_device_id,
     carrier_organisation_device_fields,
     device_has_feature,
@@ -196,7 +202,6 @@ from .entity import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -1026,6 +1031,88 @@ GATEWAY_SPEEDTEST_SENSOR_TYPES: tuple[UnifiInsightsSensorEntityDescription, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
+class UnifiInsightsWanSpeedtestSensorEntityDescription(SensorEntityDescription):
+    """Describes one per-WAN gateway speedtest or test-server sensor."""
+
+    speedtest_field: str
+    is_server_field: bool = False
+
+
+# Per-WAN speedtest & test-server descriptions for multi-WAN gateways (> 1 WAN)
+PER_WAN_SPEEDTEST_SENSOR_TYPES: tuple[
+    UnifiInsightsWanSpeedtestSensorEntityDescription, ...
+] = (
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_download",
+        translation_key="per_wan_speedtest_download",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        speedtest_field="download_mbps",
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_upload",
+        translation_key="per_wan_speedtest_upload",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        speedtest_field="upload_mbps",
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_ping",
+        translation_key="per_wan_speedtest_ping",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MILLISECONDS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        speedtest_field="ping_ms",
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_last_run",
+        translation_key="per_wan_speedtest_last_run",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        speedtest_field="last_run",
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_server_provider",
+        translation_key="per_wan_speedtest_server_provider",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        speedtest_field="provider",
+        is_server_field=True,
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_server_provider_url",
+        translation_key="per_wan_speedtest_server_provider_url",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        speedtest_field="provider_url",
+        is_server_field=True,
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_server_city",
+        translation_key="per_wan_speedtest_server_city",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        speedtest_field="city",
+        is_server_field=True,
+    ),
+    UnifiInsightsWanSpeedtestSensorEntityDescription(
+        key="wan_speedtest_server_country",
+        translation_key="per_wan_speedtest_server_country",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        speedtest_field="country",
+        is_server_field=True,
+    ),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
 class UnifiInsightsWanIpSensorEntityDescription(SensorEntityDescription):
     """Describes one per-WAN IPv4 or routable IPv6 diagnostic sensor."""
 
@@ -1259,6 +1346,46 @@ def _discover_device_sensors(
         known_sensor_keys,
         entities=entities,
     )
+    _discover_per_wan_speedtest_sensors(
+        coordinator,
+        site_id,
+        device_id,
+        device_data,
+        known_sensor_keys,
+        entities=entities,
+    )
+
+
+def _discover_per_wan_speedtest_sensors(
+    coordinator: UnifiInsightsFacadeCoordinator,
+    site_id: str,
+    device_id: str,
+    device_data: dict[str, Any],
+    known_sensor_keys: set[tuple[Any, ...]],
+    *,
+    entities: list[SensorEntity],
+) -> None:
+    """Discover per-WAN speedtest and server sensors on multi-WAN gateways."""
+    valid_wans = valid_wan_entries(device_data)
+    if len(valid_wans) <= 1:
+        return
+    for wan in valid_wans:
+        wan_id: str = wan["key"]
+        wan_label = wan_display_label(wan)
+        for st_desc in PER_WAN_SPEEDTEST_SENSOR_TYPES:
+            key = (site_id, device_id, wan_id, st_desc.key)
+            if key not in known_sensor_keys:
+                known_sensor_keys.add(key)
+                entities.append(
+                    UnifiInsightsWanSpeedtestSensor(
+                        coordinator=coordinator,
+                        description=st_desc,
+                        site_id=site_id,
+                        device_id=device_id,
+                        wan_key=wan_id,
+                        wan_label=wan_label,
+                    )
+                )
 
 
 def _discover_wan_geo_sensors(
@@ -2245,6 +2372,125 @@ class UnifiInsightsWanGeoSensor(UnifiInsightsEntity, SensorEntity):
         return wan_geo_field_for_wan(
             device, self._wan_key, self.entity_description.geo_field
         )
+
+
+class UnifiInsightsWanSpeedtestSensor(UnifiInsightsEntity, RestoreSensor):
+    """Per-WAN speedtest or test-server sensor with RestoreSensor persistence."""
+
+    entity_description: UnifiInsightsWanSpeedtestSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: UnifiInsightsFacadeCoordinator,
+        description: UnifiInsightsWanSpeedtestSensorEntityDescription,
+        site_id: str,
+        device_id: str,
+        *,
+        wan_key: str,
+        wan_label: str,
+    ) -> None:
+        """Initialize the per-WAN speedtest sensor."""
+        super().__init__(coordinator, description, site_id, device_id)
+        self._wan_key = wan_key
+        self._attr_translation_placeholders = {"wan_name": wan_label}
+        self._attr_unique_id = f"{site_id}_{device_id}_{description.key}_{wan_key}"
+        self._restored_value: float | datetime | str | None = None
+        self._restored_attributed_by: str | None = None
+        self._restored_last_run: float | None = None
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Delegate entity ID rename bookkeeping to Home Assistant."""
+        async_delegate_entity_id_changed(super(), old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Restore verified v2 per-WAN speedtest state across HA restarts."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is None:
+            return
+        last_sensor_data = await self.async_get_last_sensor_data()
+        extra_value = (
+            last_sensor_data.native_value if last_sensor_data is not None else None
+        )
+        validated = validate_restored_speedtest_state(
+            last_state.state,
+            extra_value,
+            last_state.attributes,
+            field=self.entity_description.speedtest_field,
+            is_server_field=self.entity_description.is_server_field,
+        )
+        if validated is not None:
+            (
+                self._restored_value,
+                self._restored_attributed_by,
+                self._restored_last_run,
+            ) = validated
+
+    def _resolved_reading(
+        self,
+    ) -> tuple[float | datetime | str | None, str | None, float | None, bool]:
+        """Return ``(value, attributed_by, last_run_epoch, is_restored)``."""
+        device = network_device(self.coordinator.data, self._site_id, self._device_id)
+        live_value: float | datetime | str | None = None
+        live_attr: str | None = None
+        live_ts: float | None = None
+        if device is not None:
+            live_value = wan_speedtest_value(
+                device,
+                self._wan_key,
+                self.entity_description.speedtest_field,
+                is_server_field=self.entity_description.is_server_field,
+            )
+            live_attr, live_ts = wan_speedtest_attribution(
+                device,
+                self._wan_key,
+                is_server_field=self.entity_description.is_server_field,
+            )
+
+        if live_value is not None:
+            if (
+                self._restored_value is not None
+                and self._restored_last_run is not None
+                and (live_ts is None or live_ts < self._restored_last_run)
+            ):
+                return (
+                    self._restored_value,
+                    self._restored_attributed_by,
+                    self._restored_last_run,
+                    True,
+                )
+            return (live_value, live_attr, live_ts, False)
+
+        if self._restored_value is not None:
+            return (
+                self._restored_value,
+                self._restored_attributed_by,
+                self._restored_last_run,
+                True,
+            )
+        return (None, None, None, False)
+
+    @property
+    def native_value(self) -> StateType | datetime:
+        """Return this WAN's speedtest metric, timestamp, or server detail."""
+        value, _, _, _ = self._resolved_reading()
+        return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return schema-versioned attribution metadata when a reading is present."""
+        value, attributed_by, last_run_ts, is_restored = self._resolved_reading()
+        if value is None or attributed_by is None:
+            return None
+        attrs: dict[str, Any] = {
+            "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+            "attributed_by": attributed_by,
+            "restored": is_restored,
+        }
+        if last_run_ts is not None:
+            attrs["last_run"] = datetime.fromtimestamp(last_run_ts, tz=UTC).isoformat()
+        return attrs
 
 
 class UnifiPortSensor(UnifiInsightsEntity, SensorEntity):

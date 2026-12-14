@@ -4,11 +4,17 @@
 from __future__ import annotations
 
 import copy
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+import pytest
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorExtraStoredData,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     STATE_UNKNOWN,
@@ -16,15 +22,26 @@ from homeassistant.const import (
     UnitOfDataRate,
     UnitOfTime,
 )
+from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
-from unifi_official_api.exceptions import UniFiConnectionError
-from unifi_official_api.network import UniFiNetworkClient
+from pytest_homeassistant.common import mock_restore_cache_with_extra_data
+from unifi_official_api.exceptions import (
+    UniFiConnectionError,
+    UniFiNotFoundError,
+    UniFiResponseError,
+    UniFiUnsupportedError,
+)
+from unifi_official_api.network import SpeedtestResult, UniFiNetworkClient
 from unifi_official_api.protect import UniFiProtectClient
 
 from custom_components.unifi_insights.const import DOMAIN
 from custom_components.unifi_insights.coordinators.device import MAX_STATS_REUSE_POLLS
 from custom_components.unifi_insights.data_transforms import (
+    SPEEDTEST_ATTRIBUTION_VERSION,
     normalize_legacy_speedtest,
+    normalize_speedtest_interface,
+    normalize_v2_speedtest_records,
+    reconcile_gateway_speedtest,
     speedtest_download_value,
     speedtest_last_run_value,
     speedtest_ping_value,
@@ -33,6 +50,14 @@ from custom_components.unifi_insights.data_transforms import (
     speedtest_server_provider_url_value,
     speedtest_server_provider_value,
     speedtest_upload_value,
+    validate_restored_speedtest_state,
+    wan_speedtest_attribution,
+    wan_speedtest_record,
+    wan_speedtest_value,
+)
+from custom_components.unifi_insights.sensor import (
+    PER_WAN_SPEEDTEST_SENSOR_TYPES,
+    UnifiInsightsWanSpeedtestSensor,
 )
 from tests.fixtures.command_owners import (
     autospec_client,
@@ -65,6 +90,22 @@ _SPEEDTEST_KEYS = (
     "speedtest_server_provider_url",
     "speedtest_server_city",
     "speedtest_server_country",
+)
+_PER_WAN_SPEEDTEST_PRIMARY_KEYS = (
+    "wan_speedtest_download",
+    "wan_speedtest_upload",
+    "wan_speedtest_ping",
+)
+_PER_WAN_SPEEDTEST_DIAGNOSTIC_KEYS = (
+    "wan_speedtest_last_run",
+    "wan_speedtest_server_provider",
+    "wan_speedtest_server_provider_url",
+    "wan_speedtest_server_city",
+    "wan_speedtest_server_country",
+)
+_PER_WAN_SPEEDTEST_KEYS = (
+    *_PER_WAN_SPEEDTEST_PRIMARY_KEYS,
+    *_PER_WAN_SPEEDTEST_DIAGNOSTIC_KEYS,
 )
 
 
@@ -874,3 +915,1344 @@ async def test_gateway_speedtest_absent_payload_and_transient_legacy_reuse(
     await device_coord.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(ids["speedtest_download"]).state == STATE_UNKNOWN  # type: ignore[union-attr]
+
+
+# --- Slice 2: v2 per-WAN normalization, strict attribution & restore validation ---
+
+
+def test_normalize_speedtest_interface_strips_prefix_and_bounds() -> None:
+    """Strip optional if! prefix, lowercase, and reject blank/malformed/overlong."""
+    assert normalize_speedtest_interface("if!eth8") == "eth8"
+    assert normalize_speedtest_interface("IF!ETH9 ") == "eth9"
+    assert normalize_speedtest_interface(" ppp0 ") == "ppp0"
+    assert normalize_speedtest_interface("if!") is None
+    assert normalize_speedtest_interface("   ") is None
+    assert normalize_speedtest_interface(None) is None
+    assert normalize_speedtest_interface(123) is None
+    assert normalize_speedtest_interface("a" * 256) is None
+
+
+def test_normalize_v2_speedtest_records_selects_newest_per_wan() -> None:
+    """Normalize SpeedtestResult models by wan_networkgroup, interface, or sole WAN."""
+    legacy_dual = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "wan2": {"ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+    }
+    records = [
+        # Older WAN1 record
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=400.0,
+            upload_mbps=40.0,
+            latency_ms=5.0,
+            timestamp=datetime(2026, 12, 14, 0, 0, tzinfo=UTC),
+        ),
+        # Newer WAN1 record (should win over older)
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="if!eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=datetime(2026, 12, 14, 1, 0, tzinfo=UTC),
+        ),
+        # WAN2 identified strictly via interface_name (no wan_networkgroup)
+        SpeedtestResult(
+            interface_name="eth9",
+            download_mbps=120.5,
+            upload_mbps=25.0,
+            latency_ms=11.0,
+            timestamp=datetime(2026, 12, 14, 1, 30, tzinfo=UTC),
+            server={"provider": "BackupHost", "city": "Dublin"},
+        ),
+        # Multi-WAN record without wan_networkgroup/interface -> ignored.
+        # Even if requested_wan is present in extra fields, NEVER trust it.
+        SpeedtestResult.model_validate(
+            {
+                "download_mbps": 999.0,
+                "upload_mbps": 999.0,
+                "latency_ms": 1.0,
+                "timestamp": 1797210000000,
+                "requested_wan": "WAN2",
+            }
+        ),
+        # Unrun zero stub -> ignored
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            download_mbps=0.0,
+            upload_mbps=0.0,
+            latency_ms=0.0,
+            timestamp=None,
+        ),
+    ]
+
+    normalized = normalize_v2_speedtest_records(records, legacy_device=legacy_dual)
+    assert set(normalized) == {"WAN1", "WAN2"}
+    assert normalized["WAN1"] == {
+        "source": "v2_history",
+        "download_mbps": 508.0,
+        "upload_mbps": 46.0,
+        "ping_ms": 2.0,
+        "last_run": datetime(2026, 12, 14, 1, 0, tzinfo=UTC).timestamp(),
+        "source_interface": "if!eth8",
+        "attributed_by": "v2_history",
+    }
+    assert normalized["WAN2"] == {
+        "source": "v2_history",
+        "download_mbps": 120.5,
+        "upload_mbps": 25.0,
+        "ping_ms": 11.0,
+        "last_run": datetime(2026, 12, 14, 1, 30, tzinfo=UTC).timestamp(),
+        "source_interface": "eth9",
+        "attributed_by": "v2_interface",
+        "server": {"provider": "BackupHost", "city": "Dublin"},
+        "server_last_run": datetime(2026, 12, 14, 1, 30, tzinfo=UTC).timestamp(),
+        "server_attributed_by": "v2_interface",
+    }
+
+    # Single-WAN gateway attributes an unlabeled v2 record to the sole WAN.
+    single_legacy = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "last_wan_status": {"WAN": "online"},
+    }
+    single_norm = normalize_v2_speedtest_records(
+        [
+            {
+                "download_mbps": 300.0,
+                "upload_mbps": 50.0,
+                "latency_ms": 9.0,
+                "timestamp": 1734140400000,
+            },
+            "not-a-record",
+        ],
+        legacy_device=single_legacy,
+    )
+    assert single_norm["WAN1"]["attributed_by"] == "single_wan"
+    assert single_norm["WAN1"]["download_mbps"] == 300.0
+
+
+def test_reconcile_gateway_speedtest_strict_attribution_and_monotonic_latching() -> (
+    None
+):
+    """Enforce evidence-based attribution, strict server isolation, and monotonicity."""
+    dual_legacy = {
+        "wan1": {"ifname": "eth8", "up": True, "ip": "198.51.100.1"},
+        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.2"},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.1", "alive": True},
+            "WAN2": {"ip": "203.0.113.2", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 500.0,
+            "xput_upload": 50.0,
+            "latency": 8,
+            "rundate": 1734140400,
+            "requested_wan": "WAN2",  # MUST NEVER be trusted!
+            "server": {
+                "provider": "AmbiguousServer",
+                "provider_url": "speed.ambiguous.test",
+                "city": "Paris",
+                "country": "France",
+            },
+        },
+    }
+
+    # 1. Multi-WAN with v2 available=True and NO source_interface:
+    #    speedtest-status MUST NOT attribute to WAN1 or WAN2 (throughput or server).
+    gw_v2_on, by_wan_v2_on = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[],
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert by_wan_v2_on == {}
+    # Gateway-wide still retains passive fallback when active WAN has no per-WAN record.
+    assert gw_v2_on is not None
+    assert gw_v2_on["download_mbps"] == 500.0
+
+    # 2. Multi-WAN with v2 available=False and NO source_interface:
+    #    Active WAN (WAN1) gets throughput via active_wan_fallback; NEVER server!
+    #    WAN2 gets nothing (requested_wan ignored!).
+    gw_v2_off, by_wan_v2_off = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=None,
+        v2_available=False,
+        active_wan_id="WAN1",
+    )
+    assert set(by_wan_v2_off) == {"WAN1"}
+    assert by_wan_v2_off["WAN1"]["attributed_by"] == "active_wan_fallback"
+    assert by_wan_v2_off["WAN1"]["download_mbps"] == 500.0
+    assert "server" not in by_wan_v2_off["WAN1"]
+    assert gw_v2_off is not None
+    assert gw_v2_off["download_mbps"] == 500.0
+    assert "server" not in gw_v2_off
+
+    # 3. Explicit source_interface='if!eth8' attributes throughput & server to WAN1;
+    #    combining with newer v2 keeps both v2 throughput and verified WAN1 server.
+    dual_with_iface = copy.deepcopy(dual_legacy)
+    dual_with_iface["speedtest-status"]["source_interface"] = "if!eth8"
+    v2_both = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=datetime.fromtimestamp(1734140400.4, tz=UTC),
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            interface_name="eth9",
+            download_mbps=110.0,
+            upload_mbps=20.0,
+            latency_ms=15.0,
+            timestamp=datetime.fromtimestamp(1734140500.0, tz=UTC),
+        ),
+    ]
+    gw_combined, by_wan_combined = reconcile_gateway_speedtest(
+        dual_with_iface,
+        v2_records=v2_both,
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert set(by_wan_combined) == {"WAN1", "WAN2"}
+    assert by_wan_combined["WAN1"]["download_mbps"] == 508.0
+    assert by_wan_combined["WAN1"]["attributed_by"] == "v2_history"
+    assert by_wan_combined["WAN1"]["server"]["provider"] == "AmbiguousServer"
+    assert by_wan_combined["WAN1"]["server_attributed_by"] == "source_interface"
+    assert by_wan_combined["WAN2"]["download_mbps"] == 110.0
+    assert "server" not in by_wan_combined["WAN2"]
+    assert gw_combined is not None
+    assert gw_combined["download_mbps"] == 508.0
+    assert gw_combined["server"]["provider"] == "AmbiguousServer"
+
+    # 4. Monotonic protection: older runs never overwrite newer throughput or server.
+    older_legacy = copy.deepcopy(dual_with_iface)
+    older_legacy["speedtest-status"]["xput_download"] = 100.0
+    older_legacy["speedtest-status"]["rundate"] = 1734100000
+    older_legacy["speedtest-status"]["server"]["provider"] = "StaleOlderServer"
+    older_v2 = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=200.0,
+            upload_mbps=20.0,
+            latency_ms=99.0,
+            timestamp=datetime.fromtimestamp(1734100000.0, tz=UTC),
+        )
+    ]
+    gw_mono, by_wan_mono = reconcile_gateway_speedtest(
+        older_legacy,
+        v2_records=older_v2,
+        v2_available=True,
+        active_wan_id="WAN1",
+        previous_by_wan=by_wan_combined,
+        previous_gateway=gw_combined,
+    )
+    assert by_wan_mono["WAN1"]["download_mbps"] == 508.0
+    assert by_wan_mono["WAN1"]["server"]["provider"] == "AmbiguousServer"
+    assert by_wan_mono["WAN2"]["download_mbps"] == 110.0
+    assert gw_mono is not None
+    assert gw_mono["download_mbps"] == 508.0
+
+    # 5. Failover to WAN2 switches gateway-wide sensors to WAN2 (no WAN1 server leak).
+    cleared_legacy = copy.deepcopy(dual_with_iface)
+    cleared_legacy["speedtest-status"] = {
+        "xput_download": 0.0,
+        "xput_upload": 0.0,
+        "latency": 0,
+        "rundate": 0,
+    }
+    gw_failover, by_wan_failover = reconcile_gateway_speedtest(
+        cleared_legacy,
+        v2_records=[],
+        v2_available=True,
+        active_wan_id="WAN2",
+        previous_by_wan=by_wan_mono,
+        previous_gateway=gw_mono,
+    )
+    assert gw_failover is not None
+    assert gw_failover["download_mbps"] == 110.0
+    assert "server" not in gw_failover
+    assert by_wan_failover["WAN1"]["download_mbps"] == 508.0
+
+    # 6. Per-WAN accessors read normalized records cleanly.
+    device = {"speedtest": gw_combined, "speedtest_by_wan": by_wan_combined}
+    assert wan_speedtest_record(device, "wan") == by_wan_combined["WAN1"]
+    assert wan_speedtest_record(device, "wan2") == by_wan_combined["WAN2"]
+    assert wan_speedtest_record(device, "invalid") is None
+    assert wan_speedtest_value(device, "wan", "download_mbps") == 508.0
+    assert (
+        wan_speedtest_value(device, "wan", "provider", is_server_field=True)
+        == "AmbiguousServer"
+    )
+    assert wan_speedtest_value(device, "wan2", "provider", is_server_field=True) is None
+    assert wan_speedtest_attribution(device, "wan") == ("v2_history", 1734140400.4)
+    assert wan_speedtest_attribution(device, "wan", is_server_field=True) == (
+        "source_interface",
+        1734140400.0,
+    )
+
+
+def test_validate_restored_speedtest_state_schema_and_attribution_guards() -> None:
+    """Accept valid v2 restored state; reject old schema and unsafe attributions."""
+    ts_iso = "2026-12-14T01:00:00+00:00"
+    ts_epoch = datetime(2026, 12, 14, 1, 0, tzinfo=UTC).timestamp()
+
+    # Valid v2 throughput restore from SensorExtraStoredData
+    valid_dl = validate_restored_speedtest_state(
+        "508.0",
+        508.0,
+        {
+            "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+            "attributed_by": "v2_history",
+            "last_run": ts_iso,
+        },
+        field="download_mbps",
+    )
+    assert valid_dl == (508.0, "v2_history", ts_epoch)
+
+    # Valid v2 timestamp restore from string state fallback
+    valid_ts = validate_restored_speedtest_state(
+        ts_iso,
+        None,
+        {
+            "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+            "attributed_by": "source_interface",
+        },
+        field="last_run",
+    )
+    assert valid_ts == (
+        datetime(2026, 12, 14, 1, 0, tzinfo=UTC),
+        "source_interface",
+        ts_epoch,
+    )
+
+    # Valid v2 server restore from source_interface
+    valid_srv = validate_restored_speedtest_state(
+        "Exascale",
+        "Exascale",
+        {
+            "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+            "attributed_by": "source_interface",
+            "last_run": ts_iso,
+        },
+        field="provider",
+        is_server_field=True,
+    )
+    assert valid_srv == ("Exascale", "source_interface", ts_epoch)
+
+    # Reject missing / old / bool / string schema versions
+    for bad_version in (None, 1, 3, True, "2"):
+        assert (
+            validate_restored_speedtest_state(
+                "508.0",
+                508.0,
+                {"attribution_version": bad_version, "attributed_by": "v2_history"},
+                field="download_mbps",
+            )
+            is None
+        )
+
+    # Reject requested_wan and unknown attributions
+    for bad_attr in (None, "", "requested_wan", "guessed"):
+        assert (
+            validate_restored_speedtest_state(
+                "508.0",
+                508.0,
+                {
+                    "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                    "attributed_by": bad_attr,
+                },
+                field="download_mbps",
+            )
+            is None
+        )
+
+    # Reject active_wan_fallback on server metadata sensors!
+    assert (
+        validate_restored_speedtest_state(
+            "Exascale",
+            "Exascale",
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "active_wan_fallback",
+            },
+            field="provider",
+            is_server_field=True,
+        )
+        is None
+    )
+
+    # Reject unknown/unavailable/malformed values
+    assert (
+        validate_restored_speedtest_state(
+            STATE_UNKNOWN,
+            None,
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "v2_history",
+            },
+            field="download_mbps",
+        )
+        is None
+    )
+    assert (
+        validate_restored_speedtest_state(
+            "-5.0",
+            -5.0,
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "v2_history",
+            },
+            field="download_mbps",
+        )
+        is None
+    )
+
+
+# --- Slice 3: DeviceCoordinator v2 polling, capability latching & failover ---
+
+
+async def test_udm_pro_cleared_status_uses_v2_history_and_rides_out_transient(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Cleared UDM-Pro status reads v2 history and rides out transient errors."""
+    t1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    network = _network_client_with_legacy(
+        {
+            "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+            "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "198.51.100.10", "alive": True},
+            },
+            "speedtest-status": {
+                "xput_download": 0.0,
+                "xput_upload": 0.0,
+                "latency": 0,
+                "rundate": 0,
+                "status_summary": 0,
+            },
+        }
+    )
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=t1,
+        )
+    ]
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    assert device_coord.v2_speedtest_supported is True
+
+    dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_download"
+    )
+    ul_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_upload"
+    )
+    ping_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_ping"
+    )
+    assert dl_id is not None
+    assert ul_id is not None
+    assert ping_id is not None
+
+    assert hass.states.get(dl_id).state == "508.0"  # type: ignore[union-attr]
+    assert hass.states.get(ul_id).state == "46.0"  # type: ignore[union-attr]
+    assert hass.states.get(ping_id).state == "2.0"  # type: ignore[union-attr]
+
+    # Transient v2 error must NOT latch unsupported and must preserve latched result.
+    network.speedtest.get_history.side_effect = UniFiConnectionError("transient v2")
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    assert device_coord.v2_speedtest_supported is True
+    assert hass.states.get(dl_id).state == "508.0"  # type: ignore[union-attr]
+
+    # Recovery on next poll updates to newer v2 result.
+    network.speedtest.get_history.side_effect = None
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=612.5,
+            upload_mbps=55.0,
+            latency_ms=3.0,
+            timestamp=t2,
+        )
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    assert device_coord.v2_speedtest_supported is True
+    assert hass.states.get(dl_id).state == "612.5"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UniFiNotFoundError("not found"),
+        UniFiUnsupportedError("method not allowed"),
+        UniFiResponseError("method not allowed", status_code=405),
+    ],
+)
+async def test_v2_speedtest_404_405_latches_unsupported_without_log_spam(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    error: Exception,
+    enable_custom_integrations: None,
+) -> None:
+    """HTTP 404/405 latches v2_speedtest_supported=False once with zero log spam."""
+    network = _network_client_with_legacy(
+        {
+            "wan1": {"ifname": "eth8", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "speedtest-status": {
+                "xput_download": 750.0,
+                "xput_upload": 80.0,
+                "latency": 6,
+                "rundate": 1734140400,
+            },
+        }
+    )
+    network.speedtest.get_history.side_effect = error
+
+    with caplog.at_level(logging.INFO, logger="custom_components.unifi_insights"):
+        await _setup_network_entry(hass, mock_config_entry, network)
+        device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+        assert device_coord.v2_speedtest_supported is False
+        assert network.speedtest.get_history.call_count == 1
+
+        # Subsequent refreshes must NOT call get_history again or log again.
+        await device_coord.async_refresh()
+        await device_coord.async_refresh()
+        await hass.async_block_till_done()
+
+    assert device_coord.v2_speedtest_supported is False
+    assert network.speedtest.get_history.call_count == 1
+    info_msgs = [
+        rec.message
+        for rec in caplog.records
+        if rec.levelno == logging.INFO and "v2 speedtest" in rec.message.lower()
+    ]
+    assert len(info_msgs) == 1
+
+    dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_download"
+    )
+    assert dl_id is not None
+    assert hass.states.get(dl_id).state == "750.0"  # type: ignore[union-attr]
+
+
+async def test_gateway_speedtest_mid_run_rewrite_latches_and_failover_tracks_active_wan(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Gateway sensors survive mid-run zero rewrites and follow Active WAN failover."""
+    t1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 14, 1, 5, tzinfo=UTC)
+    dual_wan1_active = {
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 508.0,
+            "xput_upload": 46.0,
+            "latency": 2,
+            "rundate": int(t1.timestamp()),
+            "source_interface": "if!eth8",
+            "server": {"provider": "Exascale", "city": "London"},
+        },
+    }
+    network = _network_client_with_legacy(dual_wan1_active)
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=t1,
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            interface_name="eth9",
+            download_mbps=120.0,
+            upload_mbps=30.0,
+            latency_ms=14.0,
+            timestamp=t2,
+        ),
+    ]
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    srv_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_server_provider"
+    )
+    assert srv_id is not None
+    entity_registry.async_update_entity(srv_id, disabled_by=None)
+    await _reload_network_entry(hass, mock_config_entry, network)
+
+    dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_download"
+    )
+    assert dl_id is not None
+    assert hass.states.get(dl_id).state == "508.0"  # type: ignore[union-attr]
+    assert hass.states.get(srv_id).state == "Exascale"  # type: ignore[union-attr]
+
+    # Mid-run gateway rewrite clears speedtest-status to zeros and v2 returns empty.
+    cleared = copy.deepcopy(dual_wan1_active)
+    cleared["speedtest-status"] = {
+        "xput_download": 0.0,
+        "xput_upload": 0.0,
+        "latency": 0,
+        "rundate": 0,
+    }
+    network.devices.get_legacy_site_devices.return_value = [
+        {"mac": _GATEWAY_MAC, **cleared}
+    ]
+    network.speedtest.get_history.return_value = []
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(dl_id).state == "508.0"  # type: ignore[union-attr]
+    assert hass.states.get(srv_id).state == "Exascale"  # type: ignore[union-attr]
+
+    # Failover to WAN2: gateway-wide tracks WAN2 immediately (no WAN1 server).
+    failover = copy.deepcopy(cleared)
+    failover["uplink"] = {"ip": "203.0.113.20", "name": "eth9", "up": True}
+    network.devices.get_legacy_site_devices.return_value = [
+        {"mac": _GATEWAY_MAC, **failover}
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(dl_id).state == "120.0"  # type: ignore[union-attr]
+    assert hass.states.get(srv_id).state == STATE_UNKNOWN  # type: ignore[union-attr]
+
+
+# --- Slice 4: Multi-WAN per-WAN speedtest sensors & RestoreSensor persistence ---
+
+
+async def test_single_wan_gateway_omits_per_wan_speedtest_sensors(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Single-WAN gateways must never create per-WAN speedtest or server sensors."""
+    network = _network_client_with_legacy(
+        {
+            "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+            "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "198.51.100.10", "alive": True},
+            },
+        }
+    )
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    for key in _PER_WAN_SPEEDTEST_KEYS:
+        assert (
+            entity_registry.async_get_entity_id(
+                "sensor", DOMAIN, f"default_{_GATEWAY_ID}_{key}_wan"
+            )
+            is None
+        )
+
+
+async def test_multi_wan_per_wan_speedtest_and_server_sensors_end_to_end(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Multi-WAN gateways create isolated per-WAN speedtest and server sensors."""
+    t1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 14, 1, 15, tzinfo=UTC)
+    network = _network_client_with_legacy(
+        {
+            "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+            "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+            "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+            "last_wan_status": {"WAN": "online", "WAN2": "online"},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "198.51.100.10", "alive": True},
+                "WAN2": {"ip": "203.0.113.20", "alive": True},
+            },
+            "speedtest-status": {
+                "xput_download": 508.0,
+                "xput_upload": 46.0,
+                "latency": 2,
+                "rundate": int(t1.timestamp()),
+                "source_interface": "if!eth8",
+                "server": {
+                    "provider": "Exascale",
+                    "provider_url": "speedtest.exascale.co.uk",
+                    "city": "London",
+                    "country": "United Kingdom",
+                },
+            },
+        }
+    )
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth8",
+            download_mbps=508.0,
+            upload_mbps=46.0,
+            latency_ms=2.0,
+            timestamp=t1,
+        ),
+        SpeedtestResult(
+            wan_networkgroup="WAN2",
+            interface_name="eth9",
+            download_mbps=120.0,
+            upload_mbps=30.0,
+            latency_ms=14.0,
+            timestamp=t2,
+        ),
+    ]
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    # Verify enabled-by-default primary sensors and disabled-by-default diagnostics.
+    ids: dict[tuple[str, str], str] = {}
+    for wan_key in ("wan", "wan2"):
+        for key in _PER_WAN_SPEEDTEST_PRIMARY_KEYS:
+            eid = entity_registry.async_get_entity_id(
+                "sensor", DOMAIN, f"default_{_GATEWAY_ID}_{key}_{wan_key}"
+            )
+            assert eid is not None
+            reg = entity_registry.async_get(eid)
+            assert reg is not None
+            assert reg.disabled_by is None
+            assert reg.entity_category is None
+            ids[(wan_key, key)] = eid
+
+        for key in _PER_WAN_SPEEDTEST_DIAGNOSTIC_KEYS:
+            eid = entity_registry.async_get_entity_id(
+                "sensor", DOMAIN, f"default_{_GATEWAY_ID}_{key}_{wan_key}"
+            )
+            assert eid is not None
+            reg = entity_registry.async_get(eid)
+            assert reg is not None
+            assert reg.entity_category is EntityCategory.DIAGNOSTIC
+            assert reg.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            ids[(wan_key, key)] = eid
+            entity_registry.async_update_entity(eid, disabled_by=None)
+
+    await _reload_network_entry(hass, mock_config_entry, network)
+
+    # WAN1 primary metrics + attribution metadata
+    w1_dl = hass.states.get(ids[("wan", "wan_speedtest_download")])
+    w1_ul = hass.states.get(ids[("wan", "wan_speedtest_upload")])
+    w1_ping = hass.states.get(ids[("wan", "wan_speedtest_ping")])
+    w1_last = hass.states.get(ids[("wan", "wan_speedtest_last_run")])
+    assert w1_dl is not None
+    assert w1_ul is not None
+    assert w1_ping is not None
+    assert w1_last is not None
+    assert w1_dl.state == "508.0"
+    assert w1_dl.attributes["attribution_version"] == SPEEDTEST_ATTRIBUTION_VERSION
+    assert w1_dl.attributes["attributed_by"] == "v2_history"
+    assert w1_dl.attributes["restored"] is False
+    assert w1_dl.attributes["unit_of_measurement"] == UnitOfDataRate.MEGABITS_PER_SECOND
+    assert w1_dl.attributes["device_class"] == SensorDeviceClass.DATA_RATE
+    assert w1_dl.attributes["state_class"] == SensorStateClass.MEASUREMENT
+    assert w1_ul.state == "46.0"
+    assert w1_ping.state == "2.0"
+    assert w1_ping.attributes["unit_of_measurement"] == UnitOfTime.MILLISECONDS
+    assert w1_last.state == t1.isoformat()
+    assert w1_last.attributes["device_class"] == SensorDeviceClass.TIMESTAMP
+
+    # WAN1 server sensors populated via explicit source_interface match
+    w1_srv = hass.states.get(ids[("wan", "wan_speedtest_server_provider")])
+    assert w1_srv is not None
+    assert w1_srv.state == "Exascale"
+    assert w1_srv.attributes["attribution_version"] == SPEEDTEST_ATTRIBUTION_VERSION
+    assert w1_srv.attributes["attributed_by"] == "source_interface"
+    assert w1_srv.attributes["restored"] is False
+    assert (
+        hass.states.get(ids[("wan", "wan_speedtest_server_provider_url")]).state  # type: ignore[union-attr]
+        == "speedtest.exascale.co.uk"
+    )
+    assert (
+        hass.states.get(ids[("wan", "wan_speedtest_server_city")]).state == "London"  # type: ignore[union-attr]
+    )
+    assert (
+        hass.states.get(ids[("wan", "wan_speedtest_server_country")]).state  # type: ignore[union-attr]
+        == "United Kingdom"
+    )
+
+    # WAN2 has its own v2 throughput and NEVER borrows WAN1's server metadata
+    assert (
+        hass.states.get(ids[("wan2", "wan_speedtest_download")]).state == "120.0"  # type: ignore[union-attr]
+    )
+    assert (
+        hass.states.get(ids[("wan2", "wan_speedtest_upload")]).state == "30.0"  # type: ignore[union-attr]
+    )
+    assert (
+        hass.states.get(ids[("wan2", "wan_speedtest_ping")]).state == "14.0"  # type: ignore[union-attr]
+    )
+    assert (
+        hass.states.get(ids[("wan2", "wan_speedtest_last_run")]).state  # type: ignore[union-attr]
+        == t2.isoformat()
+    )
+    for srv_key in (
+        "wan_speedtest_server_provider",
+        "wan_speedtest_server_provider_url",
+        "wan_speedtest_server_city",
+        "wan_speedtest_server_country",
+    ):
+        srv_state = hass.states.get(ids[("wan2", srv_key)])
+        assert srv_state is not None
+        assert srv_state.state == STATE_UNKNOWN
+        assert "attributed_by" not in srv_state.attributes
+
+
+async def test_per_wan_speedtest_restore_sensor_across_restarts_and_schema_guard(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """RestoreSensor recovers verified v2 per-WAN state and rejects unverified/old."""
+    t_saved = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_older = datetime(2026, 12, 14, 0, 30, tzinfo=UTC)
+    t_newer = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    cleared_dual_legacy = {
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+        "speedtest-status": {
+            "xput_download": 0.0,
+            "xput_upload": 0.0,
+            "latency": 0,
+            "rundate": 0,
+        },
+    }
+    network = _network_client_with_legacy(cleared_dual_legacy)
+    network.speedtest.get_history.return_value = []
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    # Enable diagnostic sensors so we can test restoring last_run and server provider.
+    w1_dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_download_wan"
+    )
+    w1_last_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_last_run_wan"
+    )
+    w1_srv_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_server_provider_wan"
+    )
+    w2_dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_download_wan2"
+    )
+    w2_ul_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_upload_wan2"
+    )
+    w2_srv_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_server_provider_wan2"
+    )
+    assert all(
+        eid is not None
+        for eid in (w1_dl_id, w1_last_id, w1_srv_id, w2_dl_id, w2_ul_id, w2_srv_id)
+    )
+    for diag_id in (w1_last_id, w1_srv_id, w2_srv_id):
+        assert diag_id is not None
+        entity_registry.async_update_entity(diag_id, disabled_by=None)
+
+    # Unload before seeding RestoreStateData so async_will_remove_from_hass does
+    # not overwrite the simulated on-disk restore cache with "unknown".
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Seed Home Assistant RestoreState cache simulating a restart.
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(
+                    w1_dl_id,  # type: ignore[arg-type]
+                    "508.0",
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "v2_history",
+                        "restored": False,
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData(
+                    508.0, UnitOfDataRate.MEGABITS_PER_SECOND
+                ).as_dict(),
+            ),
+            (
+                State(
+                    w1_last_id,  # type: ignore[arg-type]
+                    t_saved.isoformat(),
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "v2_history",
+                        "restored": False,
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData(t_saved, None).as_dict(),
+            ),
+            (
+                State(
+                    w1_srv_id,  # type: ignore[arg-type]
+                    "Exascale",
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "source_interface",
+                        "restored": False,
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData("Exascale", None).as_dict(),
+            ),
+            # Old schema version (v1) -> MUST BE REJECTED!
+            (
+                State(
+                    w2_dl_id,  # type: ignore[arg-type]
+                    "250.0",
+                    {
+                        "attribution_version": 1,
+                        "attributed_by": "v2_history",
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData(
+                    250.0, UnitOfDataRate.MEGABITS_PER_SECOND
+                ).as_dict(),
+            ),
+            # Unverified requested_wan attribution -> MUST BE REJECTED!
+            (
+                State(
+                    w2_ul_id,  # type: ignore[arg-type]
+                    "40.0",
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "requested_wan",
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData(
+                    40.0, UnitOfDataRate.MEGABITS_PER_SECOND
+                ).as_dict(),
+            ),
+            # Server metadata with active_wan_fallback -> MUST BE REJECTED!
+            (
+                State(
+                    w2_srv_id,  # type: ignore[arg-type]
+                    "WrongServer",
+                    {
+                        "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                        "attributed_by": "active_wan_fallback",
+                        "last_run": t_saved.isoformat(),
+                    },
+                ),
+                SensorExtraStoredData("WrongServer", None).as_dict(),
+            ),
+        ],
+    )
+
+    with (
+        patch(
+            "custom_components.unifi_insights.UniFiNetworkClient",
+            MagicMock(return_value=network),
+        ),
+        patch(
+            "custom_components.unifi_insights.UniFiProtectClient",
+            MagicMock(return_value=_protect_client()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Verified WAN1 sensors restored cleanly.
+    w1_dl = hass.states.get(w1_dl_id)  # type: ignore[arg-type]
+    w1_last = hass.states.get(w1_last_id)  # type: ignore[arg-type]
+    w1_srv = hass.states.get(w1_srv_id)  # type: ignore[arg-type]
+    assert w1_dl is not None
+    assert w1_last is not None
+    assert w1_srv is not None
+    assert w1_dl.state == "508.0"
+    assert w1_dl.attributes["restored"] is True
+    assert w1_dl.attributes["attribution_version"] == SPEEDTEST_ATTRIBUTION_VERSION
+    assert w1_dl.attributes["attributed_by"] == "v2_history"
+    assert w1_last.state == t_saved.isoformat()
+    assert w1_last.attributes["restored"] is True
+    assert w1_srv.state == "Exascale"
+    assert w1_srv.attributes["restored"] is True
+    assert w1_srv.attributes["attributed_by"] == "source_interface"
+
+    # Unverified / old-schema WAN2 sensors remain unknown.
+    assert hass.states.get(w2_dl_id).state == STATE_UNKNOWN  # type: ignore[arg-type, union-attr]
+    assert hass.states.get(w2_ul_id).state == STATE_UNKNOWN  # type: ignore[arg-type, union-attr]
+    assert hass.states.get(w2_srv_id).state == STATE_UNKNOWN  # type: ignore[arg-type, union-attr]
+
+    # Monotonic guard: an OLDER live v2 record must NOT overwrite restored WAN1 state!
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=300.0,
+            upload_mbps=20.0,
+            latency_ms=15.0,
+            timestamp=t_older,
+        )
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    w1_dl_after_older = hass.states.get(w1_dl_id)  # type: ignore[arg-type]
+    assert w1_dl_after_older is not None
+    assert w1_dl_after_older.state == "508.0"
+    assert w1_dl_after_older.attributes["restored"] is True
+
+    # A NEWER live v2 record supersedes the restored state and clears restored=False.
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            download_mbps=710.0,
+            upload_mbps=65.0,
+            latency_ms=3.0,
+            timestamp=t_newer,
+        )
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    w1_dl_after_newer = hass.states.get(w1_dl_id)  # type: ignore[arg-type]
+    assert w1_dl_after_newer is not None
+    assert w1_dl_after_newer.state == "710.0"
+    assert w1_dl_after_newer.attributes["restored"] is False
+    assert w1_dl_after_newer.attributes["attributed_by"] == "v2_history"
+
+
+def test_reconcile_and_v2_edge_case_matrix() -> None:
+    """Cover interface precedence, tie-breaking, bounds, and restore edge cases."""
+    pppoe_legacy = {
+        "wan1": {"ifname": "eth8", "uplink_ifname": "ppp0", "up": True},
+        "wan2": {"ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+    }
+    # 1. uplink_ifname (ppp0) matches WAN1; canonical label "WAN2" matches WAN2;
+    #    unknown interface "eth99" is ignored; >512 records stop at bound.
+    many_records: list[dict[str, Any]] = [
+        {
+            "interface_name": "if!ppp0",
+            "download_mbps": 500.0,
+            "timestamp": datetime(2026, 12, 14, 1, 0),  # noqa: DTZ001 (naive dt)
+            "server": {"provider": "PppServer"},
+        },
+        {
+            "interface_name": "WAN2",
+            "download_mbps": 120.0,
+            "timestamp": 1734140400,
+        },
+        {
+            "interface_name": "eth99",
+            "download_mbps": 999.0,
+            "timestamp": 1734140400,
+        },
+        # Equal timestamp with more metrics on WAN2 replaces fewer metrics
+        {
+            "wan_networkgroup": "WAN2",
+            "download_mbps": 125.0,
+            "upload_mbps": 25.0,
+            "timestamp": 1734140400,
+        },
+        # Timestamp-less record must NOT overwrite timestamped WAN2
+        {
+            "wan_networkgroup": "WAN2",
+            "download_mbps": 999.0,
+        },
+    ]
+    # Add >512 trailing records to exercise _SPEEDTEST_MAX_V2_RECORDS cap.
+    many_records.extend(
+        {"wan_networkgroup": "WAN3", "download_mbps": float(i + 1)} for i in range(520)
+    )
+    norm = normalize_v2_speedtest_records(
+        many_records,
+        legacy_device=pppoe_legacy,
+        known_wan_ids=("WAN1", "invalid-wan"),
+    )
+    assert norm["WAN1"]["attributed_by"] == "v2_interface"
+    assert norm["WAN1"]["download_mbps"] == 500.0
+    assert norm["WAN2"]["download_mbps"] == 125.0
+    assert norm["WAN2"]["upload_mbps"] == 25.0
+    assert norm["WAN3"]["download_mbps"] == 1.0  # equal-rank/equal-metric keeps first
+
+    # 2. Timestamped record replaces timestamp-less current; server-only does not
+    #    clobber throughput; server timestamp precedence (equal/newer/timestamp-less).
+    prev_by_wan: dict[str, Any] = {
+        "WAN1": {
+            "source": "speedtest_status",
+            "download_mbps": 200.0,
+            "attributed_by": "source_interface",
+            "server": {"provider": "InitialServer"},
+            "server_attributed_by": "source_interface",
+        },
+        "bad-key": {"download_mbps": 1.0},
+        "WAN2": "not-a-mapping",
+    }
+    legacy_server_update = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "last_wan_status": {"WAN": "online"},
+        "speedtest-status": {
+            "xput_download": 0,
+            "rundate": 0,
+            "server": {"provider": "NewerNoTsServer"},
+        },
+    }
+    gw_srv, by_srv = reconcile_gateway_speedtest(
+        legacy_server_update,
+        previous_by_wan=prev_by_wan,
+        active_wan_id="WAN1",
+    )
+    assert gw_srv is not None
+    assert by_srv["WAN1"]["download_mbps"] == 200.0
+    assert by_srv["WAN1"]["server"]["provider"] == "NewerNoTsServer"
+
+    # Timestamped server replaces timestamp-less; equal-ts higher rank wins.
+    legacy_ts_server = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "last_wan_status": {"WAN": "online"},
+        "speedtest-status": {
+            "xput_download": 350.0,
+            "rundate": 1734140400,
+            "server": {"provider": "TimestampedServer"},
+        },
+    }
+    _, by_ts_srv = reconcile_gateway_speedtest(
+        legacy_ts_server,
+        previous_by_wan=by_srv,
+        active_wan_id="WAN1",
+    )
+    assert by_ts_srv["WAN1"]["download_mbps"] == 350.0
+    assert by_ts_srv["WAN1"]["server"]["provider"] == "TimestampedServer"
+
+    # Equal-timestamp v2 server supersedes single_wan; timestamp-less ignored.
+    _, by_eq_srv = reconcile_gateway_speedtest(
+        legacy_server_update,
+        v2_records=[
+            {
+                "wan_networkgroup": "WAN",
+                "download_mbps": 360.0,
+                "timestamp": 1734140400,
+                "server": {"provider": "V2EqualTsServer"},
+            }
+        ],
+        v2_available=True,
+        previous_by_wan=by_ts_srv,
+        active_wan_id="WAN1",
+    )
+    assert by_eq_srv["WAN1"]["server"]["provider"] == "V2EqualTsServer"
+
+    # 3. Multi-WAN v2_available=False with server-only status -> no WAN fallback.
+    dual_server_only = {
+        "wan1": {"ifname": "eth8", "up": True},
+        "wan2": {"ifname": "eth9", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "speedtest-status": {
+            "xput_download": 0,
+            "rundate": 0,
+            "server": {"provider": "ServerOnly"},
+        },
+    }
+    _, by_srv_only = reconcile_gateway_speedtest(
+        dual_server_only,
+        v2_available=False,
+        active_wan_id="WAN1",
+    )
+    assert by_srv_only == {}
+
+    # 4. Previous gateway carry-over on active WAN without per-WAN record, and on
+    #    no-WAN legacy gateway (with sole v2 WAN or previous_gateway).
+    prev_gw_active = {
+        "source": "speedtest_status",
+        "download_mbps": 444.0,
+        "wan_id": "WAN1",
+        "server": {"provider": "CarriedServer"},
+    }
+    gw_carried, _ = reconcile_gateway_speedtest(
+        {"wan1": {"ifname": "eth8"}, "wan2": {"ifname": "eth9"}},
+        v2_available=True,
+        active_wan_id="WAN1",
+        previous_gateway=prev_gw_active,
+    )
+    assert gw_carried is not None
+    assert gw_carried["download_mbps"] == 444.0
+    assert gw_carried["server"]["provider"] == "CarriedServer"
+
+    gw_sole_v2, _ = reconcile_gateway_speedtest(
+        {},
+        v2_records=[{"wan_networkgroup": "WAN", "download_mbps": 512.0}],
+        v2_available=True,
+    )
+    assert gw_sole_v2 is not None
+    assert gw_sole_v2["download_mbps"] == 512.0
+
+    gw_prev_only, _ = reconcile_gateway_speedtest(
+        {},
+        previous_gateway={
+            "source": "speedtest_status",
+            "download_mbps": 333.0,
+            "server": {"provider": "Prev"},
+        },
+    )
+    assert gw_prev_only is not None
+    assert gw_prev_only["download_mbps"] == 333.0
+
+    # 5. wan_speedtest_value datetime handling & restore validation edge cases.
+    naive_dt = datetime(2026, 12, 14, 1, 0)  # noqa: DTZ001
+    assert wan_speedtest_value(
+        {"speedtest_by_wan": {"WAN1": {"last_run": naive_dt}}},
+        "wan",
+        "last_run",
+    ) == datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    assert (
+        validate_restored_speedtest_state(
+            "   ",
+            "   ",
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "source_interface",
+            },
+            field="provider",
+            is_server_field=True,
+        )
+        is None
+    )
+    assert (
+        validate_restored_speedtest_state(
+            "1969-01-01T00:00:00+00:00",
+            datetime(1969, 1, 1, tzinfo=UTC),
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "v2_history",
+            },
+            field="last_run",
+        )
+        is None
+    )
+    assert (
+        validate_restored_speedtest_state(
+            "not-a-ts",
+            None,
+            {
+                "attribution_version": SPEEDTEST_ATTRIBUTION_VERSION,
+                "attributed_by": "v2_history",
+            },
+            field="last_run",
+        )
+        is None
+    )
+
+
+async def test_v2_transient_5xx_and_per_wan_legacy_reuse_and_missing_device(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Transient 5xx keeps v2 enabled, legacy reuse keeps per-WAN, missing dev safe."""
+    dual_legacy = {
+        "uplink": {"ip": "198.51.100.10", "name": "eth8", "up": True},
+        "wan1": {"ifname": "eth8", "ip": "198.51.100.10", "up": True},
+        "wan2": {"ifname": "eth9", "ip": "203.0.113.20", "up": True},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+    }
+    network = _network_client_with_legacy(dual_legacy)
+    # 503 on first poll is transient -> must NOT latch v2_speedtest_supported = False
+    network.speedtest.get_history.side_effect = UniFiResponseError(
+        "service unavailable", status_code=503
+    )
+    await _setup_network_entry(hass, mock_config_entry, network)
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    assert device_coord.v2_speedtest_supported is None
+
+    # Next poll succeeds with timestamp-less v2 record (verifies attr without last_run)
+    network.speedtest.get_history.side_effect = None
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(wan_networkgroup="WAN", download_mbps=450.0),
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    assert device_coord.v2_speedtest_supported is True
+
+    w1_dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_wan_speedtest_download_wan"
+    )
+    assert w1_dl_id is not None
+    state = hass.states.get(w1_dl_id)
+    assert state is not None
+    assert state.state == "450.0"
+    assert "last_run" not in state.attributes
+
+    # Transient legacy fetch error reuses speedtest_by_wan
+    network.devices.get_legacy_site_devices.side_effect = UniFiConnectionError(
+        "transient legacy"
+    )
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(w1_dl_id).state == "450.0"  # type: ignore[union-attr]
+
+    # Missing device in snapshot returns None cleanly on UnifiInsightsWanSpeedtestSensor
+    facade = mock_config_entry.runtime_data.coordinator
+    sensor = UnifiInsightsWanSpeedtestSensor(
+        facade,
+        PER_WAN_SPEEDTEST_SENSOR_TYPES[0],
+        "default",
+        _GATEWAY_ID,
+        wan_key="wan",
+        wan_label="WAN1",
+    )
+    sensor._device_id = "nonexistent-device-id"
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes is None
