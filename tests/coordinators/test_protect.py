@@ -2031,11 +2031,27 @@ class TestUnifiProtectCoordinator:
         require_mock(
             require_not_none(coordinator.protect_client).cameras.get_all_result
         ).side_effect = UniFiTimeoutError("offline")
+        from custom_components.unifi_insights.coordinators.base import (  # noqa: PLC0415
+            UNREACHABLE_UPDATE_ERROR,
+        )
+
+        is_unreachable = UNREACHABLE_UPDATE_ERROR is not UpdateFailed
+
+        def outage_count() -> int:
+            return sum(
+                (
+                    r.levelno == logging.INFO and "is unavailable:" in r.getMessage()
+                    if is_unreachable
+                    else r.levelno >= logging.WARNING
+                )
+                for r in caplog.records
+            )
+
         for poll in range(MAX_CONSECUTIVE_EMPTY_FETCHES + 4):
             await coordinator.async_refresh()
-            assert sum(r.levelno >= logging.WARNING for r in caplog.records) == int(
-                poll >= MAX_CONSECUTIVE_EMPTY_FETCHES
-            )
+            assert outage_count() == int(poll >= MAX_CONSECUTIVE_EMPTY_FETCHES)
+            if is_unreachable:
+                assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         require_mock(
             require_not_none(coordinator.protect_client).cameras.get_all_result
         ).side_effect = None
@@ -2047,7 +2063,7 @@ class TestUnifiProtectCoordinator:
         ).side_effect = UniFiTimeoutError("offline")
         for _ in range(MAX_CONSECUTIVE_EMPTY_FETCHES + 1):
             await coordinator.async_refresh()
-        assert sum(r.levelno >= logging.WARNING for r in caplog.records) == 2
+        assert outage_count() == 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

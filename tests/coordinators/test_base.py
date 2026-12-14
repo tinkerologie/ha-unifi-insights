@@ -19,6 +19,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from unifi_official_api import (
     UniFiAuthenticationError,
@@ -34,8 +35,10 @@ from custom_components.unifi_insights.const import (
     DOMAIN,
 )
 from custom_components.unifi_insights.coordinators.base import (
+    UNREACHABLE_UPDATE_ERROR,
     CommandFailure,
     UnifiInsightsBaseCoordinator,
+    async_create_entry_issue,
     async_execute_command,
 )
 from tests.fixtures.coordinator_clients import (
@@ -500,16 +503,18 @@ class TestUnifiBaseCoordinator:
         assert coordinator._available is False
 
     def test_handle_connection_error(self, coordinator: UnifiInsightsBaseCoordinator):
-        """Test handling connection error."""
+        """Test handling connection error raises UNREACHABLE_UPDATE_ERROR."""
         err = UniFiConnectionError("Connection refused")
-        with pytest.raises(UpdateFailed, match="Error communicating with API"):
+        with pytest.raises(
+            UNREACHABLE_UPDATE_ERROR, match="Error communicating with API"
+        ):
             coordinator._handle_connection_error(err)
         assert coordinator._available is False
 
     def test_handle_timeout_error(self, coordinator: UnifiInsightsBaseCoordinator):
-        """Test handling timeout error."""
+        """Test handling timeout error raises UNREACHABLE_UPDATE_ERROR."""
         err = UniFiTimeoutError("Request timed out")
-        with pytest.raises(UpdateFailed, match="Timeout"):
+        with pytest.raises(UNREACHABLE_UPDATE_ERROR, match="Timeout"):
             coordinator._handle_timeout_error(err)
         assert coordinator._available is False
 
@@ -556,3 +561,32 @@ class TestUnifiBaseCoordinator:
         assert raised.value.__cause__ is err
         assert coordinator.available is False
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_async_create_entry_issue_links_registered_entry_and_tolerates_unregistered(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Repair issues attach config_entry_id only when the entry is registered."""
+    mock_config_entry.add_to_hass(hass)
+    async_create_entry_issue(
+        hass,
+        mock_config_entry.entry_id,
+        "linked_issue",
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="config_section_stale",
+    )
+    async_create_entry_issue(
+        hass,
+        "unregistered_entry_id",
+        "unlinked_issue",
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="config_section_stale",
+    )
+    issue_reg = ir.async_get(hass)
+    linked = issue_reg.async_get_issue(DOMAIN, "linked_issue")
+    unlinked = issue_reg.async_get_issue(DOMAIN, "unlinked_issue")
+    assert linked is not None
+    assert linked.config_entry_id == mock_config_entry.entry_id
+    assert unlinked is not None
+    assert unlinked.config_entry_id is None

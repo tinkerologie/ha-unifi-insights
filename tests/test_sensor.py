@@ -23,7 +23,6 @@ from homeassistant.helpers.entity_registry import (
     RegistryEntryDisabler,
     RegistryEntryHider,
 )
-from homeassistant.helpers.typing import UNDEFINED
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api.network.models.stats import (
     StatisticsSource,
@@ -86,6 +85,7 @@ from custom_components.unifi_insights.sensor import (
     format_uptime,
     get_network_device_temperature,
 )
+from tests.conftest import HA_UNDEFINED
 from tests.fixtures.assertions import patch_attribute, require_not_none
 from tests.fixtures.command_owners import async_shutdown_owners, build_seeded_owners
 from tests.fixtures.entities import EntityCollector
@@ -4587,8 +4587,8 @@ class TestUnifiSiteInternetActivitySensor:
             )
             assert "_attr_name" not in sensor.__dict__
 
-            assert sensor.entity_description.name in (None, UNDEFINED)
-            assert desc.name in (None, UNDEFINED)
+            assert sensor.entity_description.name in (None, HA_UNDEFINED)
+            assert desc.name in (None, HA_UNDEFINED)
             assert desc.key.startswith("internet_")
             assert sensor.unique_id == f"console_site1_{desc.key}"
             assert sensor.available is True

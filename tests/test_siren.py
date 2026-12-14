@@ -20,9 +20,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.components.siren import (
-    ATTR_DURATION,
-    ATTR_VOLUME_LEVEL,
     SirenEntityFeature,
+    SirenServiceArgument,
 )
 from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -316,7 +315,11 @@ async def test_turn_on_sets_volume_then_plays_with_duration(
     endpoint.set_volume = AsyncMock(side_effect=lambda *_: order.append("set_volume"))
     endpoint.play = AsyncMock(side_effect=lambda *_, **__: order.append("play"))
 
-    await _call(hass, "turn_on", **{ATTR_DURATION: 10, ATTR_VOLUME_LEVEL: 0.5})
+    await _call(
+        hass,
+        "turn_on",
+        **{SirenServiceArgument.DURATION: 10, SirenServiceArgument.VOLUME_LEVEL: 0.5},
+    )
 
     endpoint.set_volume.assert_awaited_once_with("siren_1", 50)
     endpoint.play.assert_awaited_once_with("siren_1", duration=10)
@@ -336,7 +339,7 @@ async def test_turn_on_volume_level_maps_to_api_volume(
     """A volume without a duration still sets the volume, then plays by default."""
     await _setup(hass, mock_config_entry, protect_client, sirens=[_siren()])
 
-    await _call(hass, "turn_on", **{ATTR_VOLUME_LEVEL: level})
+    await _call(hass, "turn_on", **{SirenServiceArgument.VOLUME_LEVEL: level})
 
     endpoint = protect_client.sirens
     endpoint.set_volume.assert_awaited_once_with("siren_1", expected)
@@ -366,7 +369,7 @@ async def test_turn_on_does_not_claim_the_siren_is_on(
     """There is no optimistic "on": the WebSocket frame or poll is the source."""
     await _setup(hass, mock_config_entry, protect_client, sirens=[_siren()])
 
-    await _call(hass, "turn_on", **{ATTR_DURATION: 5})
+    await _call(hass, "turn_on", **{SirenServiceArgument.DURATION: 5})
 
     assert _state(hass) == STATE_OFF
 
@@ -380,7 +383,14 @@ async def test_turn_on_invalid_duration_raises_translated_validation_error(
     await _setup(hass, mock_config_entry, protect_client, sirens=[_siren()])
 
     with pytest.raises(ServiceValidationError) as err:
-        await _call(hass, "turn_on", **{ATTR_DURATION: 7, ATTR_VOLUME_LEVEL: 0.5})
+        await _call(
+            hass,
+            "turn_on",
+            **{
+                SirenServiceArgument.DURATION: 7,
+                SirenServiceArgument.VOLUME_LEVEL: 0.5,
+            },
+        )
 
     assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == "siren_invalid_duration"
