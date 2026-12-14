@@ -2419,7 +2419,10 @@ async def test_two_changes_in_one_refresh_are_two_state_changes(
     entity = UnifiInsightsNetworkRuleChangeEvent(
         rule_audit_coordinator, "site1", unique_id=_UNIQUE_ID
     )
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
     platform = MockEntityPlatform(hass, domain="event", platform_name=DOMAIN)
+    platform.config_entry = entry
     await platform.async_add_entities([entity])
     await hass.async_block_till_done()
     events = async_capture_events(hass, EVENT_STATE_CHANGED)
@@ -2457,7 +2460,10 @@ async def test_event_data_coerces_unexpected_value_types(
     entity = UnifiInsightsNetworkRuleChangeEvent(
         rule_audit_coordinator, "site1", unique_id=_UNIQUE_ID
     )
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
     platform = MockEntityPlatform(hass, domain="event", platform_name=DOMAIN)
+    platform.config_entry = entry
     await platform.async_add_entities([entity])
     await hass.async_block_till_done()
 
@@ -2497,7 +2503,10 @@ async def test_unavailable_round_trip_writes_no_new_event(
     patch_attribute(
         monkeypatch, entity, "_trigger_event", MagicMock(wraps=entity._trigger_event)
     )
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
     platform = MockEntityPlatform(hass, domain="event", platform_name=DOMAIN)
+    platform.config_entry = entry
     await platform.async_add_entities([entity])
     await hass.async_block_till_done()
 

@@ -41,6 +41,8 @@ from custom_components.unifi_insights.data_transforms import (
     drive_status_is_problem,
 )
 
+from .base import async_create_entry_issue
+
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -636,12 +638,10 @@ class UnifiInsightsDriveCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ir.async_delete_issue(self.hass, DOMAIN, stale_issue_id)
 
         for issue_id, (translation_key, severity, placeholders) in desired.items():
-            ir.async_create_issue(
+            async_create_entry_issue(
                 self.hass,
-                DOMAIN,
+                entry_id,
                 issue_id,
-                is_fixable=False,
-                is_persistent=False,
                 severity=severity,
                 translation_key=translation_key,
                 translation_placeholders=placeholders,

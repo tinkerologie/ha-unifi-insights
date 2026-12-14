@@ -15,6 +15,7 @@ from unittest.mock import (
 import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import typing as ha_typing
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api.drive import (
     DriveDeviceInfo,
@@ -607,6 +608,12 @@ def device_config_entry_ids(device: dr.DeviceEntry) -> set[str]:
         entry_id = device.config_entry_id
         return {entry_id} if entry_id else set()
     return set(device.config_entries)
+
+
+# Home Assistant 2026.12 deprecated UNDEFINED in favor of Undefined.
+HA_UNDEFINED = (
+    ha_typing.Undefined if hasattr(ha_typing, "Undefined") else ha_typing.UNDEFINED
+)
 
 
 @pytest.fixture

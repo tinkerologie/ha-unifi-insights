@@ -957,7 +957,7 @@ class TestUnifiClientBlockSwitch:
         )
 
         # Should use the uplink device's identifiers
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "site1_device1")
         }
 
@@ -975,10 +975,10 @@ class TestUnifiClientBlockSwitch:
         )
 
         # Should create its own device
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "client_client1")
         }
-        assert require_not_none(switch._attr_device_info)["name"] == "Jukebox"
+        assert require_not_none(switch._attr_device_info).name == "Jukebox"
 
     def test_switch_available(self, mock_coordinator: MagicMock) -> None:
         """Test switch availability."""
@@ -1148,12 +1148,10 @@ class TestUnifiWifiSwitch:
             wifi_data=wifi_data,
         )
 
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "wifi_wifi1")
         }
-        assert (
-            require_not_none(switch._attr_device_info)["name"] == "WiFi: Home Network"
-        )
+        assert require_not_none(switch._attr_device_info).name == "WiFi: Home Network"
 
     def test_switch_is_on_when_enabled(self, mock_coordinator) -> None:
         """Test switch is ON when WiFi is enabled."""
@@ -1379,7 +1377,7 @@ class TestUnifiFirewallRuleSwitch:
         assert switch._attr_translation_key == "firewall_rule"
         assert switch._attr_translation_placeholders == {"rule_name": "Block Instagram"}
         assert switch.entity_category == EntityCategory.CONFIG
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "site1_gateway1")
         }
 
@@ -1538,11 +1536,11 @@ class TestUnifiFirewallRuleSwitch:
             mock_coordinator, FIREWALL_RULE_SWITCH, "site1", "rule1"
         )
 
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "firewall_policies_site1")
         }
         assert (
-            require_not_none(switch._attr_device_info)["name"]
+            require_not_none(switch._attr_device_info).name
             == "Firewall Policies (Default)"
         )
 
@@ -1817,7 +1815,7 @@ class TestUnifiPolicyBasedRouteSwitch:
             "route_name": "Route via Privado VPN"
         }
         assert switch.entity_category == EntityCategory.CONFIG
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "site1_gateway1")
         }
 
@@ -2156,11 +2154,11 @@ class TestUnifiPolicyBasedRouteSwitch:
             mock_coordinator, POLICY_BASED_ROUTE_SWITCH, "site1", "route1"
         )
 
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "policy_based_routes_site1")
         }
         assert (
-            require_not_none(switch._attr_device_info)["name"]
+            require_not_none(switch._attr_device_info).name
             == "Policy-Based Routes (Default)"
         )
 
@@ -2439,7 +2437,7 @@ class TestUnifiVpnClientSwitch:
             "vpn_client_name": "Privado VPN"
         }
         assert switch.entity_category == EntityCategory.CONFIG
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "site1_gateway1")
         }
 
@@ -2564,12 +2562,11 @@ class TestUnifiVpnClientSwitch:
             mock_coordinator, VPN_CLIENT_SWITCH, "site1", "vpn1"
         )
 
-        assert require_not_none(switch._attr_device_info)["identifiers"] == {
+        assert require_not_none(switch._attr_device_info).identifiers == {
             (DOMAIN, "vpn_clients_site1")
         }
         assert (
-            require_not_none(switch._attr_device_info)["name"]
-            == "VPN Clients (Default)"
+            require_not_none(switch._attr_device_info).name == "VPN Clients (Default)"
         )
 
     @pytest.mark.asyncio
