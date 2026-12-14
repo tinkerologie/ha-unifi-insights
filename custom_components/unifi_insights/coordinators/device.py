@@ -56,6 +56,7 @@ from custom_components.unifi_insights.data_transforms import (
     is_legacy_led_device_id,
     is_network_led_override,
     normalize_legacy_active_wan,
+    normalize_legacy_speedtest,
     normalize_legacy_storage,
     normalize_legacy_wan_ip,
     normalize_legacy_wans,
@@ -1391,6 +1392,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
             if wan_ip is not None:
                 device_dict["wan_ip"] = wan_ip
+            speedtest = normalize_legacy_speedtest(legacy_device)
+            if speedtest is not None:
+                device_dict["speedtest"] = speedtest
 
     @classmethod
     def _merge_legacy_storage_data(
@@ -1458,6 +1462,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 device["active_wan"] = active_wan
             if isinstance(wan_ip := previous.get("wan_ip"), str):
                 device["wan_ip"] = wan_ip
+            if isinstance(speedtest := previous.get("speedtest"), dict):
+                device["speedtest"] = speedtest
 
     async def _fetch_vpn_connections(
         self, site_id: str, legacy_site_name: str | None
