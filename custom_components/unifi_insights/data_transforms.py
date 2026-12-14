@@ -1531,10 +1531,29 @@ def _legacy_wan_blocks(
     return blocks
 
 
+_MAX_IP_TEXT_LEN: Final = 128
+_MAX_IPV6_CANDIDATES: Final = 64
+_IPV6_SCALAR_KEYS: Final = (
+    "ip6",
+    "ip6_address",
+    "ipv6_address",
+    "ip6Address",
+    "ipv6Address",
+)
+_IPV6_COLLECTION_KEYS: Final = (
+    "ipv6",
+    "ip6_addresses",
+    "ipv6_addresses",
+    "ip6Addresses",
+    "ipv6Addresses",
+)
+_IPV6_ENTRY_KEYS: Final = ("address", "ip6", "ip")
+
+
 def _valid_ipv4(value: object) -> str | None:
     """Return a cleaned non-unspecified IPv4 string, or None."""
     text = _clean_text(value)
-    if text is None:
+    if text is None or len(text) > _MAX_IP_TEXT_LEN:
         return None
     try:
         address = ipaddress.ip_address(text)
@@ -1543,6 +1562,78 @@ def _valid_ipv4(value: object) -> str | None:
     if not isinstance(address, ipaddress.IPv4Address) or address.is_unspecified:
         return None
     return text
+
+
+def _routable_ipv6(value: object) -> str | None:
+    """
+    Return a canonical routable IPv6 address string, or None.
+
+    Rejects non-IPv6 values, link-local (``fe80::/10``), unspecified (``::``),
+    loopback (``::1``), multicast (``ff00::/8``), IPv4-mapped
+    (``::ffff:0:0/96``), and zone-scoped addresses. Strips optional CIDR
+    prefix length (for example ``/64``).
+    """
+    text = _clean_text(value)
+    if text is None or len(text) > _MAX_IP_TEXT_LEN:
+        return None
+    try:
+        address = (
+            ipaddress.ip_interface(text).ip
+            if "/" in text
+            else ipaddress.ip_address(text)
+        )
+    except ValueError:
+        return None
+    if (
+        not isinstance(address, ipaddress.IPv6Address)
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_loopback
+        or address.is_multicast
+        or address.ipv4_mapped is not None
+        or address.scope_id is not None
+    ):
+        return None
+    return str(address)
+
+
+def _extract_ipv6_from_mapping(entry: Mapping[str, Any]) -> str | None:
+    """Return the first routable IPv6 address from a structured address dict."""
+    for key in _IPV6_ENTRY_KEYS:
+        if (addr := _routable_ipv6(entry.get(key))) is not None:
+            return addr
+    return None
+
+
+def extract_routable_ipv6(block: Mapping[str, Any]) -> str | None:
+    """
+    Extract the first routable IPv6 address across UniFi field variants.
+
+    Checks scalar IPv6 keys first, then string/dict/list collection keys with
+    a bounded scan to guard against malformed controller payloads.
+    """
+    for key in _IPV6_SCALAR_KEYS:
+        if (addr := _routable_ipv6(block.get(key))) is not None:
+            return addr
+    for key in _IPV6_COLLECTION_KEYS:
+        raw = block.get(key)
+        if isinstance(raw, str):
+            if (addr := _routable_ipv6(raw)) is not None:
+                return addr
+        elif isinstance(raw, Mapping):
+            if (addr := _extract_ipv6_from_mapping(raw)) is not None:
+                return addr
+        elif isinstance(raw, (list, tuple)):
+            for item in raw[:_MAX_IPV6_CANDIDATES]:
+                if isinstance(item, str):
+                    if (addr := _routable_ipv6(item)) is not None:
+                        return addr
+                elif (
+                    isinstance(item, Mapping)
+                    and (addr := _extract_ipv6_from_mapping(item)) is not None
+                ):
+                    return addr
+    return None
 
 
 def normalize_legacy_wan_ip(
@@ -1616,6 +1707,123 @@ def wan_ip_value(device: Mapping[str, Any]) -> str | None:
     return _clean_text(get_field(device, "ipAddress", "ip_address", "ip"))
 
 
+def _wan_ipv6_for_canonical_id(
+    legacy_device: Mapping[str, Any],
+    canonical_id: str,
+    wan_blocks: Mapping[str, Mapping[str, Any]],
+) -> str | None:
+    """Extract routable IPv6 for one canonical WAN ID from interfaces or wanN."""
+    interfaces = legacy_device.get("last_wan_interfaces")
+    if isinstance(interfaces, Mapping):
+        for raw_name, iface_block in interfaces.items():
+            if (
+                isinstance(raw_name, str)
+                and _canonical_wan_id(raw_name) == canonical_id
+                and isinstance(iface_block, Mapping)
+                and (iface_ip6 := extract_routable_ipv6(iface_block)) is not None
+            ):
+                return iface_ip6
+    wan_block = wan_blocks.get(canonical_id)
+    if wan_block is not None:
+        return extract_routable_ipv6(wan_block)
+    return None
+
+
+def _unique_wan_id_for_ipv4(
+    legacy_device: Mapping[str, Any],
+    ipv4: str,
+    wan_blocks: Mapping[str, Mapping[str, Any]],
+) -> str | None:
+    """Return the sole canonical WAN ID matching an uplink IPv4, or None."""
+    matched: set[str] = set()
+    interfaces = legacy_device.get("last_wan_interfaces")
+    if isinstance(interfaces, Mapping):
+        for raw_name, iface_block in interfaces.items():
+            if (
+                isinstance(raw_name, str)
+                and isinstance(iface_block, Mapping)
+                and (canonical_id := _canonical_wan_id(raw_name)) is not None
+                and _valid_ipv4(iface_block.get("ip")) == ipv4
+            ):
+                matched.add(canonical_id)
+    for canonical_id, block in wan_blocks.items():
+        if _valid_ipv4(block.get("ip")) == ipv4:
+            matched.add(canonical_id)
+    if len(matched) == 1:
+        return next(iter(matched))
+    return None
+
+
+def normalize_legacy_wan_ipv6(
+    legacy_device: Mapping[str, Any],
+    *,
+    active_wan: Mapping[str, Any] | None = None,
+) -> str | None:
+    """
+    Extract the active WAN routable IPv6 address from a Classic API gateway record.
+
+    Fallback order:
+    1. Active ``uplink`` block.
+    2. Matching WAN section (resolved ``active_wan``, or unique WAN matching
+       ``uplink.ip`` when ``active_wan`` is not provided).
+    3. Gateway root record.
+    """
+    uplink = legacy_device.get("uplink")
+    if (
+        isinstance(uplink, Mapping)
+        and (uplink_ip6 := extract_routable_ipv6(uplink)) is not None
+    ):
+        return uplink_ip6
+
+    wan_blocks = _legacy_wan_blocks(legacy_device)
+    target_wan_id = (
+        _clean_text(active_wan.get("id")) if isinstance(active_wan, Mapping) else None
+    )
+    if target_wan_id is None and isinstance(uplink, Mapping):
+        uplink_ipv4 = _valid_ipv4(uplink.get("ip"))
+        if uplink_ipv4 is not None:
+            target_wan_id = _unique_wan_id_for_ipv4(
+                legacy_device, uplink_ipv4, wan_blocks
+            )
+
+    if target_wan_id is not None:
+        wan_ip6 = _wan_ipv6_for_canonical_id(legacy_device, target_wan_id, wan_blocks)
+        if wan_ip6 is not None:
+            return wan_ip6
+
+    return extract_routable_ipv6(legacy_device)
+
+
+def wan_ipv6_value(device: Mapping[str, Any]) -> str | None:
+    """
+    Return the active WAN routable IPv6 address for a gateway device.
+
+    Checks merged ``wan_ipv6``, then ``uplink``, then the active WAN entry in
+    ``wans``, and finally the gateway root record.
+    """
+    if (merged := _routable_ipv6(device.get("wan_ipv6"))) is not None:
+        return merged
+    uplink = device.get("uplink")
+    if (
+        isinstance(uplink, Mapping)
+        and (uplink_ip6 := extract_routable_ipv6(uplink)) is not None
+    ):
+        return uplink_ip6
+    active_id = active_wan_value(device)
+    wans = device.get("wans")
+    if active_id is not None and isinstance(wans, list):
+        for wan in wans:
+            if not isinstance(wan, Mapping):
+                continue
+            wan_canonical = _canonical_wan_id(wan.get("name") or wan.get("key"))
+            if (
+                wan_canonical == active_id
+                and (wan_ip6 := _routable_ipv6(wan.get("ip6"))) is not None
+            ):
+                return wan_ip6
+    return extract_routable_ipv6(device)
+
+
 def _wan_entry_reachable(wan: Mapping[str, Any]) -> bool:
     """Return whether one normalized WAN dict has working internet reachability."""
     if wan.get("up") is False:
@@ -1659,6 +1867,16 @@ def wan_status_value(device: Mapping[str, Any]) -> bool | None:
     return None if online_state == "unknown" else online_state == "online"
 
 
+def wan_entry_ipv4_value(wan: Mapping[str, Any]) -> str | None:
+    """Return a validated non-unspecified IPv4 address for one WAN entry."""
+    return _valid_ipv4(wan.get("ip"))
+
+
+def wan_entry_ipv6_value(wan: Mapping[str, Any]) -> str | None:
+    """Return a validated routable IPv6 address for one WAN entry."""
+    return extract_routable_ipv6(wan)
+
+
 def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Return per-WAN connection state from a legacy gateway record.
@@ -1669,9 +1887,9 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
     that is configured but not in use does not appear in either.
 
     The corresponding physical ``wan1..wanN`` block (when present) supplies the
-    physical link state ``up``; when ``up`` is explicitly ``False``, cached
-    reachability is overridden to disconnected so an unplugged cable reports
-    offline immediately.
+    physical link state ``up`` and fallback IPv4/IPv6 addresses; when ``up`` is
+    explicitly ``False``, cached reachability is overridden to disconnected so
+    an unplugged cable reports offline immediately.
     """
     statuses = legacy_device.get("last_wan_status")
     interfaces = legacy_device.get("last_wan_interfaces")
@@ -1689,26 +1907,39 @@ def normalize_legacy_wans(legacy_device: dict[str, Any]) -> list[dict[str, Any]]
         interface = interface if isinstance(interface, dict) else {}
         alive = interface.get("alive")
         alive = alive if isinstance(alive, bool) else None
-        ip = interface.get("ip")
-        has_ip = isinstance(ip, str) and bool(ip) and not _is_unspecified_address(ip)
         canonical_id = _canonical_wan_id(name)
         wan_block = wan_blocks.get(canonical_id) if canonical_id is not None else None
+        raw_ip = interface.get("ip")
+        has_ip = (
+            isinstance(raw_ip, str)
+            and bool(raw_ip)
+            and not _is_unspecified_address(raw_ip)
+        )
+        ip: str | None = (
+            raw_ip
+            if has_ip
+            else (_valid_ipv4(wan_block.get("ip")) if wan_block is not None else None)
+        )
+        ip6 = extract_routable_ipv6(interface)
+        if ip6 is None and wan_block is not None:
+            ip6 = extract_routable_ipv6(wan_block)
         raw_up = wan_block.get("up") if wan_block is not None else None
         up = raw_up if isinstance(raw_up, bool) else None
         # The controller's status is authoritative; "alive" (its
         # reachability probe) only decides when no status is given.
         reachable = status.lower() == "online" if status is not None else alive is True
-        wans.append(
-            {
-                "key": name.lower(),
-                "name": name,
-                "status": status,
-                "alive": alive,
-                "up": up,
-                "ip": ip if has_ip else None,
-                "connected": False if up is False else reachable,
-            }
-        )
+        entry: dict[str, Any] = {
+            "key": name.lower(),
+            "name": name,
+            "status": status,
+            "alive": alive,
+            "up": up,
+            "ip": ip,
+            "connected": False if up is False else reachable,
+        }
+        if ip6 is not None:
+            entry["ip6"] = ip6
+        wans.append(entry)
     return wans
 
 
@@ -2069,6 +2300,7 @@ __all__ = [
     "drive_storage_health",
     "drive_storage_problem",
     "drive_storage_problem_attributes",
+    "extract_routable_ipv6",
     "first_not_none",
     "get_field",
     "get_site_gateway_id",
@@ -2086,6 +2318,7 @@ __all__ = [
     "normalize_legacy_active_wan",
     "normalize_legacy_storage",
     "normalize_legacy_wan_ip",
+    "normalize_legacy_wan_ipv6",
     "normalize_legacy_wans",
     "normalize_mac",
     "outlet_index",
@@ -2115,8 +2348,11 @@ __all__ = [
     "transform_innerspace_project",
     "tx_power_mode_slug",
     "uplink_rate_bps",
+    "wan_entry_ipv4_value",
+    "wan_entry_ipv6_value",
     "wan_internet_reachable",
     "wan_ip_value",
+    "wan_ipv6_value",
     "wan_status_value",
     "wlan_standard_slug",
 ]

@@ -565,6 +565,15 @@
       "wan_ip": {
         "name": "WAN IP Address"
       },
+      "wan_ipv6": {
+        "name": "WAN IPv6 address"
+      },
+      "wan_interface_ipv4": {
+        "name": "{wan_name} IPv4"
+      },
+      "wan_interface_ipv6": {
+        "name": "{wan_name} IPv6"
+      },
       "wan_uptime": {
         "name": "WAN Uptime"
       },
