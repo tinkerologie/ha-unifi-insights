@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, NoReturn
 
@@ -21,6 +22,8 @@ from .base import CommandFailure, async_execute_command
 
 if TYPE_CHECKING:
     from unifi_official_api.protect import UniFiProtectClient
+
+_LOGGER = logging.getLogger(__name__)
 
 # Verified LCD-capable Protect doorbell camera type strings (lowercased).
 # Non-LCD doorbells such as "UVC G6 Entry" are intentionally excluded.
@@ -60,6 +63,7 @@ _INPUT_TO_API_TYPE: Final[dict[str, LcdMessageType]] = {
     "IMAGE": LcdMessageType.IMAGE,
 }
 
+LCD_MESSAGE_INPUT_TYPES: Final[tuple[str, ...]] = tuple(_INPUT_TO_API_TYPE)
 LCD_RESET_MODES: Final[frozenset[str]] = frozenset({"default", "never", "timed"})
 
 
@@ -184,18 +188,29 @@ async def async_list_protect_lcd_images(
     return assets
 
 
+def _extract_lcd_dict(camera_obj: Any) -> dict[str, Any] | None:
+    """Extract an aliased ``lcdMessage`` dict from a Camera model, or ``None``."""
+    lcd_model = getattr(camera_obj, "lcd_message", None)
+    if lcd_model is not None and hasattr(lcd_model, "model_dump"):
+        dumped: dict[str, Any] = lcd_model.model_dump(by_alias=True, exclude_none=False)
+        return dumped
+    if isinstance(lcd_model, Mapping):
+        return dict(lcd_model)
+    return None
+
+
 async def async_set_protect_lcd_message(
-    coordinator: Any,
+    client: UniFiProtectClient,
+    cameras: Mapping[str, Any],
+    publish_overlay: Callable[[str, str, dict[str, Any]], None],
     camera_id: str,
     message_type: str,
     *,
     text: str | None = None,
     reset_mode: str = "default",
-    reset_at: Any = None,
+    reset_at: object = None,
 ) -> None:
     """Validate capability, asset ID, and payload, then write and publish."""
-    client: UniFiProtectClient = coordinator._client
-    cameras: Mapping[str, Any] = coordinator.data.get("cameras", {})
     camera = cameras.get(camera_id)
     if not isinstance(camera, Mapping):
         _raise_validation_error("protect_camera_not_found", {"camera_id": camera_id})
@@ -248,13 +263,16 @@ async def async_set_protect_lcd_message(
         **call_kwargs,
     )
 
-    lcd_model = getattr(updated_camera, "lcd_message", None)
-    if lcd_model is not None and hasattr(lcd_model, "model_dump"):
-        lcd_dict: dict[str, Any] | None = lcd_model.model_dump(
-            by_alias=True, exclude_none=False
-        )
-    elif isinstance(lcd_model, Mapping):
-        lcd_dict = dict(lcd_model)
-    else:
-        lcd_dict = None
-    coordinator._publish_overlay("cameras", camera_id, {"lcdMessage": lcd_dict})
+    lcd_dict = _extract_lcd_dict(updated_camera)
+    if lcd_dict is None:
+        try:
+            refreshed_camera = await client.cameras.get(camera_id)
+        except Exception as err:
+            _LOGGER.debug(
+                "Fallback GET for camera %s LCD message failed after write: %s",
+                camera_id,
+                err,
+            )
+        else:
+            lcd_dict = _extract_lcd_dict(refreshed_camera)
+    publish_overlay("cameras", camera_id, {"lcdMessage": lcd_dict})

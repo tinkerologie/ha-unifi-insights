@@ -334,12 +334,12 @@
       }
     },
     "set_lcd_message": {
-      "name": "Set Doorbell LCD Message",
+      "name": "Set doorbell LCD message",
       "description": "Display a built-in preset, custom text (up to 40 characters), or Protect animation image on a supported UniFi Protect doorbell LCD screen.",
       "fields": {
         "entity_id": {
           "name": "Entity",
-          "description": "An entity of the doorbell camera to target (camera or LCD sensor). Use this, device_id, or camera_id."
+          "description": "A camera entity of the doorbell to target. Use this, device_id, or camera_id."
         },
         "device_id": {
           "name": "Device",
@@ -350,25 +350,25 @@
           "description": "The Protect camera ID of the doorbell."
         },
         "message_type": {
-          "name": "Message Type",
+          "name": "Message type",
           "description": "The LCD message type to display (do_not_disturb, leave_package_at_door, custom_message, or image)."
         },
         "text": {
-          "name": "Text or Image ID",
+          "name": "Text or image ID",
           "description": "Message text for custom_message (1-40 characters) or an animation asset ID returned by list_lcd_images for image. Omit for presets."
         },
         "reset_mode": {
-          "name": "Expiration Mode",
+          "name": "Expiration mode",
           "description": "Use the console default timeout (default), display indefinitely (never), or clear at a specific timestamp (timed)."
         },
         "reset_at": {
-          "name": "Reset At",
+          "name": "Reset at",
           "description": "Expiration timestamp when reset_mode is timed (ISO 8601 datetime or Unix milliseconds)."
         }
       }
     },
     "list_lcd_images": {
-      "name": "List Doorbell LCD Images",
+      "name": "List doorbell LCD images",
       "description": "Return the Protect animation assets available on a UniFi Protect console for use with set_lcd_message.",
       "fields": {
         "console_id": {

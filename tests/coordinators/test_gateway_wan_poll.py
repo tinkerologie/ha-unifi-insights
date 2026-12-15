@@ -164,9 +164,7 @@ def test_merge_legacy_wan_fields_and_discover_targets() -> None:
     }
     targets = discover_gateway_targets(
         snapshot,
-        lambda site_id: (
-            {"internalReference": "default"} if site_id == "site-1" else None
-        ),
+        lambda site_id: "default" if site_id == "site-1" else None,
     )
     assert len(targets) == 1
     assert targets[0].site_id == "site-1"
@@ -174,21 +172,9 @@ def test_merge_legacy_wan_fields_and_discover_targets() -> None:
     assert targets[0].legacy_site_name == "default"
     assert targets[0].mac == "aa:bb:cc:dd:ee:01"
 
-    # Published legacy_site_names takes precedence over internalReference
-    mapped_targets = discover_gateway_targets(
-        snapshot,
-        lambda _s: {"internalReference": "ignored"},
-        legacy_site_names={"site-1": "classic-site"},
-    )
-    assert mapped_targets[0].legacy_site_name == "classic-site"
-
-    # Blank internalReference falls back to site_id
-    fallback_targets = discover_gateway_targets(
-        snapshot,
-        lambda _s: {"internalReference": "   "},
-    )
-    assert fallback_targets[0].legacy_site_name == "site-1"
-
+    # Missing or blank classic site name skips the site (never sends raw v1 UUID)
+    assert discover_gateway_targets(snapshot, lambda _s: None) == ()
+    assert discover_gateway_targets(snapshot, lambda _s: "   ") == ()
     assert discover_gateway_targets({}, lambda _s: None) == ()
 
 
@@ -333,6 +319,17 @@ def test_apply_gateway_wan_sample_copy_on_write_and_failover() -> None:
     assert gw_back["wan_ip"] == "203.0.113.10"
     assert gw_back["active_wan_link"] is True
 
+    # Missing/non-boolean uplink.up and missing ip clear stale values to None
+    after_unknown = apply_gateway_wan_sample(
+        after_failback,
+        site_id="site-1",
+        device_id="gw-1",
+        legacy_device={"uplink": {"up": "not-a-bool"}},
+    )
+    assert after_unknown is not None
+    assert "active_wan_link" not in after_unknown["devices"]["site-1"]["gw-1"]
+    assert "wan_ip" not in after_unknown["devices"]["site-1"]["gw-1"]
+
     # Single-direction rate samples (rx-only and tx-only) work cleanly
     rx_only = apply_gateway_wan_sample(
         after_failback,
@@ -387,7 +384,7 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
                 }
             }
         },
-        lambda _s: {"internalReference": "default"},
+        lambda _s: "default",
     )
     assert remote_poller.is_running is False
     await remote_poller.async_poll_once()
@@ -438,11 +435,11 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     assert poller.is_running is False
 
     # Gateway discovered starts 5s timer; removing all gateways stops it cleanly
-    poller.sync_from_snapshot(snapshot, lambda _s: {"internalReference": "default"})
+    poller.sync_from_snapshot(snapshot, lambda _s: "default")
     assert poller.is_running is True
     poller.sync_from_snapshot({"devices": {}}, lambda _s: None)
     assert poller.is_running is False
-    poller.sync_from_snapshot(snapshot, lambda _s: {"internalReference": "default"})
+    poller.sync_from_snapshot(snapshot, lambda _s: "default")
     assert poller.is_running is True
 
     # Trigger 5-second tick
@@ -451,10 +448,29 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     assert len(published) == 1
     assert published[-1]["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
 
+    # Concurrent snapshot published mid-await must never be clobbered (ADR-013)
+    async def _stats_with_concurrent_refresh(*_args: Any) -> dict[str, Any]:
+        nonlocal snapshot
+        snapshot = {
+            **snapshot,
+            "clients": {"site-1": {"new-client": {"id": "new-client"}}},
+        }
+        return _gateway_legacy_payload(rx_bytes_r=300_000, tx_bytes_r=60_000)
+
+    network_client.devices.get_legacy_device_stats = AsyncMock(
+        side_effect=_stats_with_concurrent_refresh
+    )
+    await poller.async_poll_once()
+    assert len(published) == 2
+    assert "new-client" in published[-1]["clients"]["site-1"]
+    assert published[-1][NETWORK_FACTS_KEY]["site-1"].devices[
+        "gw-1"
+    ].rx_bps == pytest.approx(2_400_000.0)
+
     # Empty reply does not publish
     network_client.devices.get_legacy_device_stats = AsyncMock(return_value={})
     await poller.async_poll_once()
-    assert len(published) == 1
+    assert len(published) == 2
 
     # Transient error triggers backoff and skips tick during backoff window
     network_client.devices.get_legacy_device_stats = AsyncMock(
@@ -531,7 +547,7 @@ async def test_gateway_wan_fast_poller_disables_on_permanent_error(
         get_data=lambda: snapshot,
         publish_data=lambda _d: None,
     )
-    poller.sync_from_snapshot(snapshot, lambda _s: {"internalReference": "default"})
+    poller.sync_from_snapshot(snapshot, lambda _s: "default")
     assert poller.is_running is True
 
     await poller.async_poll_once()

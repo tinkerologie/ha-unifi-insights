@@ -58,6 +58,7 @@ from .const import (
     VIDEO_MODES,
 )
 from .coordinators.carrier_fabric import InvalidSubscriberIdError
+from .coordinators.protect_lcd import LCD_MESSAGE_INPUT_TYPES, LCD_RESET_MODES
 from .coordinators.rule_audit import RULE_TYPES
 from .data_transforms import (
     client_connection_type,
@@ -272,22 +273,9 @@ SET_LCD_MESSAGE_SCHEMA = vol.Schema(
         vol.Optional("device_id"): TARGET_SELECTOR_SCHEMA,
         vol.Optional("entity_id"): TARGET_SELECTOR_SCHEMA,
         vol.Optional("target"): TARGET_DICT_SCHEMA,
-        vol.Required("message_type"): vol.In(
-            [
-                "do_not_disturb",
-                "leave_package_at_door",
-                "custom_message",
-                "image",
-                "DO_NOT_DISTURB",
-                "LEAVE_PACKAGE_AT_DOOR",
-                "CUSTOM_MESSAGE",
-                "IMAGE",
-            ]
-        ),
+        vol.Required("message_type"): vol.In(LCD_MESSAGE_INPUT_TYPES),
         vol.Optional("text"): cv.string,
-        vol.Optional("reset_mode", default="default"): vol.In(
-            ["default", "never", "timed"]
-        ),
+        vol.Optional("reset_mode", default="default"): vol.In(LCD_RESET_MODES),
         vol.Optional("reset_at"): vol.Any(int, cv.string),
     }
 )

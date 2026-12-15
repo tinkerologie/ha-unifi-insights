@@ -98,8 +98,7 @@ def merge_legacy_wan_fields(
 
 def discover_gateway_targets(
     snapshot: Mapping[str, Any],
-    get_site: Callable[[str], dict[str, Any] | None],
-    legacy_site_names: Mapping[str, str] | None = None,
+    resolve_legacy_site_name: Callable[[str], str | None],
 ) -> tuple[GatewayTarget, ...]:
     """Return local gateway targets from the latest DeviceCoordinator snapshot."""
     devices_by_site = snapshot.get("devices")
@@ -111,22 +110,10 @@ def discover_gateway_targets(
         if not isinstance(site_devices, Mapping):
             continue
         site_key = str(site_id)
-        mapped_name = (
-            legacy_site_names.get(site_key) if legacy_site_names is not None else None
-        )
-        legacy_site_name = (
-            mapped_name.strip()
-            if isinstance(mapped_name, str) and mapped_name.strip()
-            else site_key
-        )
-        if legacy_site_name == site_key:
-            site_obj = get_site(site_key)
-            if isinstance(site_obj, Mapping):
-                ref = site_obj.get("internalReference") or site_obj.get(
-                    "internal_reference"
-                )
-                if isinstance(ref, str) and ref.strip():
-                    legacy_site_name = ref.strip()
+        raw_site_name = resolve_legacy_site_name(site_key)
+        if not isinstance(raw_site_name, str) or not raw_site_name.strip():
+            continue
+        legacy_site_name = raw_site_name.strip()
 
         for device_id, device in site_devices.items():
             if not isinstance(device, Mapping):
@@ -180,11 +167,16 @@ def apply_gateway_wan_sample(
     if not isinstance(existing_device, Mapping):
         return None
 
+    has_uplink_block = isinstance(legacy_device.get("uplink"), Mapping)
     rx_bytes_s, tx_bytes_s = normalize_legacy_uplink_rates(legacy_device)
     wans = normalize_legacy_wans(dict(legacy_device))
     active_wan = normalize_legacy_active_wan(legacy_device)
     wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
     active_wan_link = normalize_legacy_active_wan_link(legacy_device)
+    clears_stale_field = has_uplink_block and (
+        (active_wan_link is None and "active_wan_link" in existing_device)
+        or (wan_ip is None and "wan_ip" in existing_device)
+    )
 
     if (
         rx_bytes_s is None
@@ -193,6 +185,7 @@ def apply_gateway_wan_sample(
         and active_wan is None
         and wan_ip is None
         and active_wan_link is None
+        and not clears_stale_field
     ):
         return None
 
@@ -205,8 +198,12 @@ def apply_gateway_wan_sample(
         new_device.pop("active_wan", None)
     if wan_ip is not None:
         new_device["wan_ip"] = wan_ip
+    elif has_uplink_block or wans:
+        new_device.pop("wan_ip", None)
     if active_wan_link is not None:
         new_device["active_wan_link"] = active_wan_link
+    elif has_uplink_block or wans:
+        new_device.pop("active_wan_link", None)
 
     stats_by_site = snapshot.get("stats")
     existing_site_stats = (
@@ -329,15 +326,12 @@ class GatewayWanFastPoller:
     def sync_from_snapshot(
         self,
         snapshot: Mapping[str, Any],
-        get_site: Callable[[str], dict[str, Any] | None],
-        legacy_site_names: Mapping[str, str] | None = None,
+        resolve_legacy_site_name: Callable[[str], str | None],
     ) -> None:
         """Update local gateway targets from the latest coordinator snapshot."""
         if self._disabled:
             return
-        self._targets = discover_gateway_targets(
-            snapshot, get_site, legacy_site_names=legacy_site_names
-        )
+        self._targets = discover_gateway_targets(snapshot, resolve_legacy_site_name)
         if self._targets:
             self._start_timer()
         else:
@@ -380,9 +374,7 @@ class GatewayWanFastPoller:
         if self._disabled or not self._targets:
             return
 
-        current_snapshot = self._get_data()
-        updated = False
-
+        samples: list[tuple[GatewayTarget, dict[str, Any]]] = []
         for target in self._targets:
             try:
                 legacy_device = (
@@ -417,9 +409,19 @@ class GatewayWanFastPoller:
                 )
                 return
 
-            if not isinstance(legacy_device, dict) or not legacy_device:
-                continue
+            if isinstance(legacy_device, dict) and legacy_device:
+                samples.append((target, legacy_device))
 
+        self._consecutive_failures = 0
+        self._backoff_until = 0.0
+        if not samples:
+            return
+
+        # Read the latest published snapshot only after the last await so a
+        # concurrent DeviceCoordinator refresh or overlay is never clobbered (ADR-013).
+        current_snapshot = self._get_data()
+        updated = False
+        for target, legacy_device in samples:
             next_snapshot = apply_gateway_wan_sample(
                 current_snapshot,
                 site_id=target.site_id,
@@ -430,8 +432,6 @@ class GatewayWanFastPoller:
                 current_snapshot = next_snapshot
                 updated = True
 
-        self._consecutive_failures = 0
-        self._backoff_until = 0.0
         if updated:
             self._publish_data(current_snapshot)
 

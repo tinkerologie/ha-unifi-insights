@@ -46,7 +46,7 @@ from custom_components.unifi_insights.data_transforms import (
 from custom_components.unifi_insights.probe import is_malformed_response
 
 from .base import CommandFailure, UnifiInsightsBaseCoordinator, async_execute_command
-from .polling import base_poll_interval
+from .polling import base_poll_interval, is_backoff_eligible_error
 from .protect_events import (
     MAX_CONSECUTIVE_EMPTY_FETCHES,
     MAX_CONSECUTIVE_MISSING_POLLS,
@@ -246,8 +246,8 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         # once. A 404 from one of these is a transient/removed-device signal
         # for the reconciler, not "this Protect is too old".
         self._answered_families: set[str] = set()
-        # These failures are swallowed, so DataUpdateCoordinator cannot coalesce them.
         self._failed_families: set[str] = set()
+        self._poll_backoff_error: Exception | None = None
         # family -> monotonic time before which it is not polled again,
         # after a 404 from a Protect version that predates the endpoint.
         # See UNSUPPORTED_RESOURCE_RETRY.
@@ -1010,6 +1010,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             _LOGGER.debug("Protect coordinator: No Protect client available")
             return self.data
 
+        self._poll_backoff_error = None
         try:
             _LOGGER.debug("Protect coordinator: Fetching Protect data")
 
@@ -1017,34 +1018,15 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             # `_fetch_cameras` rebuilds the cameras from REST.
             self._apply(PollStarted())
 
-            # Fetch cameras
             await self._fetch_cameras()
-
-            # Fetch lights
             await self._fetch_lights()
-
             # Fetch sensors (coordinated through async_refresh_sensors).
-            # raise_on_error=True: `_fetch_sensors` already bounds its own
-            # transient-error absorption (MAX_CONSECUTIVE_EMPTY_FETCHES),
-            # but async_refresh_sensors's own coalescing wrapper otherwise
-            # only logs a swallowed error at debug - without this flag a
-            # sustained /sensors outage never fails the scheduled poll
-            # (finding 4). Cameras/lights/etc. are unaffected: they call
-            # their `_fetch_*` methods directly, so their escalated errors
-            # already propagate here.
+            # raise_on_error=True ensures sustained /sensors outages fail the poll.
             await self.async_refresh_sensors(notify=False, raise_on_error=True)
-
-            # Fetch NVR
             await self._fetch_nvr()
             await self._probe_global_alarm_manager()
-
-            # Fetch chimes
             await self._fetch_chimes()
-
-            # Fetch viewers
             await self._fetch_viewers()
-
-            # Fetch liveviews
             await self._fetch_liveviews()
 
             # Fetch Protect 7.3.70 security devices
@@ -1083,7 +1065,11 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
                 len(self.data["speakers"]),
             )
 
-            self._record_poll_success()
+            poll_backoff_error = self._consume_poll_backoff_error()
+            if poll_backoff_error is not None:
+                self._record_poll_failure(poll_backoff_error)
+            else:
+                self._record_poll_success()
             return self.data
 
         except ConfigEntryAuthFailed:
@@ -1137,9 +1123,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         except UniFiNotFoundError:
             outcome = NotFound()
         except (UniFiConnectionError, UniFiTimeoutError, UniFiResponseError) as err:
-            # Auth and unexpected errors deliberately stay uncaught: reauth must
-            # still trigger, and an unknown failure should not be papered over.
-            # The reconciler absorbs a bounded number of these.
+            self._note_poll_backoff_error(err)
             if _escalated(self._apply(RestBatch(stamp, TransientError(err)))):
                 raise
             return
@@ -1165,7 +1149,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         except UniFiNotFoundError:
             outcome = NotFound()
         except (UniFiConnectionError, UniFiTimeoutError, UniFiResponseError) as err:
-            # See `_fetch_cameras` for why this is bounded rather than swallowed.
+            self._note_poll_backoff_error(err)
             if _escalated(self._apply(RestBatch(stamp, TransientError(err)))):
                 raise
             return
@@ -1200,6 +1184,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             self._handle_auth_error(err)
             return  # pragma: no cover - the handler raises
         except (UniFiConnectionError, UniFiTimeoutError, UniFiResponseError) as err:
+            self._note_poll_backoff_error(err)
             if _escalated(self._apply(RestBatch(stamp, TransientError(err)))):
                 raise
             return
@@ -1730,11 +1715,30 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         )
         self._publish_overlay("cameras", camera_id, {"micVolume": volume})
 
+    def _note_poll_backoff_error(self, err: Exception) -> None:
+        """Record the first backoff-eligible transient error absorbed in a poll."""
+        if self._poll_backoff_error is None and is_backoff_eligible_error(err):
+            self._poll_backoff_error = err
+
+    def _consume_poll_backoff_error(self) -> Exception | None:
+        """Return and clear any backoff-eligible error absorbed in this poll."""
+        err = self._poll_backoff_error
+        self._poll_backoff_error = None
+        return err
+
     async def async_set_lcd_message(
         self, camera_id: str, message_type: str, **kwargs: Any
     ) -> None:
         """Validate and set a doorbell LCD message on this Protect console."""
-        await async_set_protect_lcd_message(self, camera_id, message_type, **kwargs)
+        cameras = self.data.get("cameras", {})
+        await async_set_protect_lcd_message(
+            self._client,
+            cameras,
+            self._publish_overlay,
+            camera_id,
+            message_type,
+            **kwargs,
+        )
 
     async def async_list_lcd_images(self) -> list[dict[str, Any]]:
         """List available Protect animation assets for doorbell LCD images."""

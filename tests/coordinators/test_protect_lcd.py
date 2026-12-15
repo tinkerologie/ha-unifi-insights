@@ -622,15 +622,33 @@ async def test_lcd_services_routing_validation_and_modes(
             "resetAt": None,
         }
 
+        # Fallback GET refreshes state when PATCH response omits lcdMessage
         client1.cameras.set_lcd_message = AsyncMock(
             return_value=SimpleNamespace(lcd_message=None)
         )
+        client1.cameras.get = AsyncMock(
+            return_value=SimpleNamespace(
+                lcd_message={"type": "CUSTOM_MESSAGE", "text": "From GET"}
+            )
+        )
         await protect1.async_set_lcd_message(
             "cam-shared",
-            "do_not_disturb",
+            "custom_message",
+            text="From GET",
             reset_mode="timed",
             reset_at="2026-12-14T09:15:14",
         )
+        client1.cameras.get.assert_awaited_once_with("cam-shared")
+        assert protect1.data["cameras"]["cam-shared"]["lcdMessage"] == {
+            "type": "CUSTOM_MESSAGE",
+            "text": "From GET",
+        }
+
+        # Fallback GET failure does not turn an already-succeeded write into an error
+        client1.cameras.get = AsyncMock(
+            side_effect=UniFiResponseError("transient", status_code=503)
+        )
+        await protect1.async_set_lcd_message("cam-shared", "do_not_disturb")
         assert protect1.data["cameras"]["cam-shared"]["lcdMessage"] is None
 
         for bad_reset in (

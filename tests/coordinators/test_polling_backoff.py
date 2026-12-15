@@ -285,7 +285,7 @@ async def test_device_coordinator_backoff_and_auth_bypass(hass: HomeAssistant) -
 async def test_protect_coordinator_backoff_syncs_reconcile_timer(
     hass: HomeAssistant,
 ) -> None:
-    """Protect coordinator keeps its reconcile timer synced on backoff/recovery."""
+    """Protect coordinator backs off on the 2nd absorbed 408/429/timeout poll."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_REMOTE},
@@ -295,6 +295,18 @@ async def test_protect_coordinator_backoff_syncs_reconcile_timer(
     protect_client.cameras.get_all_result = AsyncMock(
         side_effect=UniFiTimeoutError("remote timeout")
     )
+    protect_client.lights.get_all_result = AsyncMock(
+        side_effect=UniFiTimeoutError("remote timeout")
+    )
+    protect_client.sensors.get_all_result = AsyncMock(
+        side_effect=UniFiTimeoutError("remote timeout")
+    )
+    protect_client.nvr.get = AsyncMock(side_effect=UniFiTimeoutError("remote timeout"))
+    protect_client.chimes.get_all_result = AsyncMock(return_value=MagicMock(records=[]))
+    protect_client.viewers.get_all_result = AsyncMock(
+        return_value=MagicMock(records=[])
+    )
+    protect_client.liveviews.get_all = AsyncMock(return_value=[])
 
     protect_coord = UnifiInsightsProtectCoordinator(
         hass=hass,
@@ -302,37 +314,31 @@ async def test_protect_coordinator_backoff_syncs_reconcile_timer(
         protect_client=protect_client,
         entry=entry,
     )
-    protect_coord._fetch_cameras = AsyncMock(  # type: ignore[method-assign]
-        side_effect=UniFiTimeoutError("remote timeout")
-    )
+    protect_coord._fetch_fobs = AsyncMock()  # type: ignore[method-assign]
+    protect_coord._fetch_link_stations = AsyncMock()  # type: ignore[method-assign]
+    protect_coord._fetch_alarm_hubs = AsyncMock()  # type: ignore[method-assign]
+    protect_coord._fetch_sirens = AsyncMock()  # type: ignore[method-assign]
+    protect_coord._fetch_speakers = AsyncMock()  # type: ignore[method-assign]
+    protect_coord._probe_global_alarm_manager = AsyncMock()  # type: ignore[method-assign]
     protect_coord._start_sensor_reconcile_timer()
     assert protect_coord._unsub_sensor_reconcile is not None
 
     try:
-        with pytest.raises(UpdateFailed):
-            await protect_coord._async_update_data()
+        # Poll 1: reconciler absorbs timeout; stays at 60s
+        await protect_coord._async_update_data()
         assert protect_coord.update_interval == timedelta(seconds=60)
 
-        with pytest.raises(UpdateFailed):
-            await protect_coord._async_update_data()
+        # Poll 2: 2nd consecutive timeout backs off to 120s immediately (not poll 5!)
+        await protect_coord._async_update_data()
         assert protect_coord.update_interval == timedelta(seconds=120)
         assert protect_coord._sensor_reconcile_interval == timedelta(seconds=120)
 
-        # Simulate recovery with no-op fetchers
-        protect_coord._fetch_cameras = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_lights = AsyncMock()  # type: ignore[method-assign]
-        protect_coord.async_refresh_sensors = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_nvr = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_chimes = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_viewers = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_liveviews = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_fobs = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_link_stations = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_alarm_hubs = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_sirens = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_speakers = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._fetch_external_arm_profiles = AsyncMock()  # type: ignore[method-assign]
-        protect_coord._probe_global_alarm_manager = AsyncMock()  # type: ignore[method-assign]
+        # Recovery: 3 consecutive clean polls restore 60s on coordinator + timer
+        empty_result = MagicMock(records=[], complete=True)
+        protect_client.cameras.get_all_result = AsyncMock(return_value=empty_result)
+        protect_client.lights.get_all_result = AsyncMock(return_value=empty_result)
+        protect_client.sensors.get_all_result = AsyncMock(return_value=empty_result)
+        protect_client.nvr.get = AsyncMock(return_value={"id": "nvr-1"})
 
         for _ in range(3):
             await protect_coord._async_update_data()

@@ -999,6 +999,15 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         self.data = snapshot
         self.async_update_listeners()
 
+    def _resolve_gateway_legacy_site_name(self, site_id: str) -> str | None:
+        """Resolve a classic site name via ConfigCoordinator's ADR-010 rule."""
+        try:
+            return self.config_coordinator.resolve_legacy_site_name(
+                site_id, verified_only=False
+            )
+        except HomeAssistantError:
+            return None
+
     async def async_shutdown(self) -> None:
         """Cancel active watchers/fast-pollers and clear state before shutdown."""
         await self._gateway_wan_poller.async_shutdown()
@@ -2229,8 +2238,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 }
                 self._gateway_wan_poller.sync_from_snapshot(
                     self.data,
-                    self.config_coordinator.get_site,
-                    legacy_site_names=self.config_coordinator.legacy_site_names,
+                    self._resolve_gateway_legacy_site_name,
                 )
                 self._record_poll_success()
                 return self.data
@@ -2450,8 +2458,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
             self._gateway_wan_poller.sync_from_snapshot(
                 self.data,
-                self.config_coordinator.get_site,
-                legacy_site_names=legacy_site_names,
+                self._resolve_gateway_legacy_site_name,
             )
             self._record_poll_success()
             return self.data
