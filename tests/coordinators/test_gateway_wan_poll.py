@@ -612,6 +612,17 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
         preserved_started_early["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
     )
 
+    # Reconciling against a snapshot where the gateway was removed leaves it unchanged
+    empty_snapshot: dict[str, Any] = {"devices": {}, "stats": {}}
+    assert (
+        poller.reconcile_full_refresh(
+            empty_snapshot,
+            device_legacy_seqs={},
+            fallback_published_seqs=fallback_during_fast,
+        )
+        is empty_snapshot
+    )
+
     # Pre-poll fast sample already published before full refresh started is
     # retired (not reused indefinitely) when legacy fails
     already_published = poller.published_seqs_snapshot()
