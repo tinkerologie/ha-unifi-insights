@@ -34,7 +34,11 @@ from unifi_official_api.protect.talkback import (
     TalkbackStream,
 )
 
-from custom_components.unifi_insights.const import DOMAIN, SCAN_INTERVAL_PROTECT
+from custom_components.unifi_insights.const import (
+    DOMAIN,
+    SCAN_INTERVAL_PROTECT,
+    SCAN_INTERVAL_PROTECT_REMOTE,
+)
 from custom_components.unifi_insights.data_transforms import (
     any_nvr_has_local_arm_mode,
     any_nvr_uses_external_alarm_manager,
@@ -42,6 +46,7 @@ from custom_components.unifi_insights.data_transforms import (
 from custom_components.unifi_insights.probe import is_malformed_response
 
 from .base import CommandFailure, UnifiInsightsBaseCoordinator, async_execute_command
+from .polling import base_poll_interval
 from .protect_events import (
     MAX_CONSECUTIVE_EMPTY_FETCHES,
     MAX_CONSECUTIVE_MISSING_POLLS,
@@ -73,6 +78,7 @@ from .protect_events import (
     normalize_camera,
     reconcile,
 )
+from .protect_lcd import async_list_protect_lcd_images, async_set_protect_lcd_message
 from .protect_ws import ProtectStreams, RateLimited, WebSocketConnectionStateCallback
 
 if TYPE_CHECKING:
@@ -218,13 +224,19 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         site_id: str = "default",
     ) -> None:
         """Initialize the Protect coordinator."""
+        base_interval = base_poll_interval(
+            entry,
+            local_interval=SCAN_INTERVAL_PROTECT,
+            remote_interval=SCAN_INTERVAL_PROTECT_REMOTE,
+        )
         super().__init__(
             hass=hass,
             network_client=network_client,
             protect_client=protect_client,
             entry=entry,
             name="protect",
-            update_interval=SCAN_INTERVAL_PROTECT,
+            update_interval=base_interval,
+            adaptive_backoff=True,
         )
         # Latches, sensor recency, tamper records, siren stop guards,
         # WebSocket generations and per-family counters, owned by the pure
@@ -316,7 +328,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         # update interval via async_set_updated_data, postponing the 30s full
         # poll indefinitely. An independent timer guarantees sensor state
         # reconciliation every 30 seconds regardless of camera activity.
-        self._sensor_reconcile_interval: timedelta = SCAN_INTERVAL_PROTECT
+        self._sensor_reconcile_interval: timedelta = base_interval
         self._unsub_sensor_reconcile: Callable[[], None] | None = None
         self._sensor_refresh_task: asyncio.Task[None] | None = None
         self._sensor_reconcile_task: asyncio.Task[None] | None = None
@@ -496,6 +508,14 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         setattr(self, attr, None)
 
     @callback
+    def _on_poll_interval_changed(self, new_interval: timedelta) -> None:
+        """Update the Protect poll interval and keep the reconcile timer in sync."""
+        super()._on_poll_interval_changed(new_interval)
+        self._sensor_reconcile_interval = new_interval
+        if self._unsub_sensor_reconcile is not None:
+            self._stop_sensor_reconcile_timer()
+            self._start_sensor_reconcile_timer()
+
     def _start_sensor_reconcile_timer(self) -> None:
         """Start independent sensor reconciliation timer."""
         if self._unsub_sensor_reconcile is not None or not self.protect_client:
@@ -1063,6 +1083,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
                 len(self.data["speakers"]),
             )
 
+            self._record_poll_success()
             return self.data
 
         except ConfigEntryAuthFailed:
@@ -1708,6 +1729,16 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             volume,
         )
         self._publish_overlay("cameras", camera_id, {"micVolume": volume})
+
+    async def async_set_lcd_message(
+        self, camera_id: str, message_type: str, **kwargs: Any
+    ) -> None:
+        """Validate and set a doorbell LCD message on this Protect console."""
+        await async_set_protect_lcd_message(self, camera_id, message_type, **kwargs)
+
+    async def async_list_lcd_images(self) -> list[dict[str, Any]]:
+        """List available Protect animation assets for doorbell LCD images."""
+        return await async_list_protect_lcd_images(self._client)
 
     async def async_move_ptz_to_preset(self, camera_id: str, preset: int) -> None:
         """Move a PTZ camera to a preset slot."""

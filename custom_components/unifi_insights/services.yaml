@@ -230,6 +230,101 @@ set_mic_volume:
           max: 100
           step: 1
 
+set_lcd_message:
+  name: Set Doorbell LCD Message
+  description: >-
+    Display a built-in preset, custom text (up to 40 characters), or Protect animation
+    image on a supported UniFi Protect doorbell LCD screen.
+  fields:
+    entity_id:
+      name: Entity
+      description: >-
+        A camera entity of the doorbell to target. Use this, device_id, or camera_id.
+      required: false
+      selector:
+        entity:
+          integration: unifi_insights
+          domain: camera
+    device_id:
+      name: Device
+      description: >-
+        The doorbell camera device to target. Use this, entity_id, or camera_id.
+      required: false
+      selector:
+        device:
+          integration: unifi_insights
+    camera_id:
+      name: Camera ID
+      description: The Protect camera ID of the doorbell.
+      required: false
+      selector:
+        text:
+    message_type:
+      name: Message Type
+      description: >-
+        The LCD message type to display. IMAGE is supported by the Protect API, though
+        physical rendering on G6 Pro Entry (which uses Access for backgrounds) is unverified.
+      required: true
+      selector:
+        select:
+          options:
+            - label: Do not disturb
+              value: "do_not_disturb"
+            - label: Leave package at door
+              value: "leave_package_at_door"
+            - label: Custom message
+              value: "custom_message"
+            - label: Image
+              value: "image"
+    text:
+      name: Text or Image ID
+      description: >-
+        Message text for custom_message (1-40 characters, newlines allowed) or an animation
+        file ID returned by list_lcd_images for image. Leave empty for presets.
+      required: false
+      selector:
+        text:
+          multiline: true
+    reset_mode:
+      name: Expiration Mode
+      description: >-
+        Whether to use the console default timeout (default), display indefinitely (never),
+        or clear at a specific timestamp (timed).
+      required: false
+      default: "default"
+      selector:
+        select:
+          options:
+            - label: Console default timeout
+              value: "default"
+            - label: Never expire
+              value: "never"
+            - label: Specific expiration time
+              value: "timed"
+    reset_at:
+      name: Reset At
+      description: >-
+        Expiration timestamp when reset_mode is timed (ISO 8601 datetime string or Unix
+        milliseconds). Ignored for default and never modes.
+      required: false
+      selector:
+        datetime:
+
+list_lcd_images:
+  name: List Doorbell LCD Images
+  description: >-
+    Return the Protect animation assets available on a UniFi Protect console for use with
+    set_lcd_message.
+  fields:
+    console_id:
+      name: Console
+      description: >-
+        Entry title or entry ID of the Protect console. Required only when more than one
+        Protect console is configured.
+      required: false
+      selector:
+        text:
+
 ptz_move:
   name: PTZ Move
   description: Move a PTZ camera to a preset.

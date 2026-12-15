@@ -35,6 +35,7 @@ from .const import (
     SERVICE_DELETE_VOUCHER,
     SERVICE_EXPORT_NETWORK_RULES,
     SERVICE_GENERATE_VOUCHER,
+    SERVICE_LIST_LCD_IMAGES,
     SERVICE_PLAY_CHIME_RINGTONE,
     SERVICE_POWER_CYCLE_PORT,
     SERVICE_PTZ_MOVE,
@@ -47,6 +48,7 @@ from .const import (
     SERVICE_SET_CHIME_RINGTONE,
     SERVICE_SET_CHIME_VOLUME,
     SERVICE_SET_HDR_MODE,
+    SERVICE_SET_LCD_MESSAGE,
     SERVICE_SET_LIGHT_LEVEL,
     SERVICE_SET_LIGHT_MODE,
     SERVICE_SET_LIVEVIEW,
@@ -260,6 +262,40 @@ SET_MIC_VOLUME_SCHEMA = vol.Schema(
         vol.Optional("entity_id"): TARGET_SELECTOR_SCHEMA,
         vol.Optional("target"): TARGET_DICT_SCHEMA,
         vol.Required("volume"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+    }
+)
+
+# Schema for set_lcd_message service (#497)
+SET_LCD_MESSAGE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("camera_id"): TARGET_SELECTOR_SCHEMA,
+        vol.Optional("device_id"): TARGET_SELECTOR_SCHEMA,
+        vol.Optional("entity_id"): TARGET_SELECTOR_SCHEMA,
+        vol.Optional("target"): TARGET_DICT_SCHEMA,
+        vol.Required("message_type"): vol.In(
+            [
+                "do_not_disturb",
+                "leave_package_at_door",
+                "custom_message",
+                "image",
+                "DO_NOT_DISTURB",
+                "LEAVE_PACKAGE_AT_DOOR",
+                "CUSTOM_MESSAGE",
+                "IMAGE",
+            ]
+        ),
+        vol.Optional("text"): cv.string,
+        vol.Optional("reset_mode", default="default"): vol.In(
+            ["default", "never", "timed"]
+        ),
+        vol.Optional("reset_at"): vol.Any(int, cv.string),
+    }
+)
+
+# Schema for list_lcd_images response-only service (#497)
+LIST_LCD_IMAGES_SCHEMA = vol.Schema(
+    {
+        vol.Optional("console_id"): cv.string,
     }
 )
 
@@ -857,6 +893,33 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         _LOGGER.info("Setting mic volume for camera %s to %d%%", camera_id, volume)
         await target.protect_commands.async_set_microphone_volume(camera_id, volume)
 
+    async def async_handle_set_lcd_message(call: ServiceCall) -> None:
+        """Handle the set_lcd_message service call."""
+        target = resolve_protect_call(hass, call, "camera")
+        camera_id = target.resource_id
+        message_type: str = call.data["message_type"]
+        reset_mode: str = call.data.get("reset_mode", "default")
+        _LOGGER.info(
+            "Setting LCD message for camera %s (type=%s, reset_mode=%s)",
+            camera_id,
+            message_type,
+            reset_mode,
+        )
+        await target.protect_commands.async_set_lcd_message(
+            camera_id,
+            message_type,
+            text=call.data.get("text"),
+            reset_mode=reset_mode,
+            reset_at=call.data.get("reset_at"),
+        )
+
+    async def async_handle_list_lcd_images(call: ServiceCall) -> ServiceResponse:
+        """Handle the response-only list_lcd_images service call."""
+        target = resolve_protect_console_call(hass, call)
+        images = await target.protect_commands.async_list_lcd_images()
+        response: dict[str, Any] = {"images": images}
+        return response
+
     # Register services
     _LOGGER.debug("Registering UniFi Insights services")
     hass.services.async_register(
@@ -906,6 +969,21 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SET_MIC_VOLUME,
         async_handle_set_mic_volume,
         schema=SET_MIC_VOLUME_SCHEMA,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_LCD_MESSAGE,
+        async_handle_set_lcd_message,
+        schema=SET_LCD_MESSAGE_SCHEMA,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_LCD_IMAGES,
+        async_handle_list_lcd_images,
+        schema=LIST_LCD_IMAGES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )
 
     async def async_handle_set_light_mode(call: ServiceCall) -> None:
@@ -1331,6 +1409,12 @@ async def async_unload_services(hass: HomeAssistant) -> None:
 
     if hass.services.has_service(DOMAIN, SERVICE_SET_MIC_VOLUME):
         hass.services.async_remove(DOMAIN, SERVICE_SET_MIC_VOLUME)
+
+    if hass.services.has_service(DOMAIN, SERVICE_SET_LCD_MESSAGE):
+        hass.services.async_remove(DOMAIN, SERVICE_SET_LCD_MESSAGE)
+
+    if hass.services.has_service(DOMAIN, SERVICE_LIST_LCD_IMAGES):
+        hass.services.async_remove(DOMAIN, SERVICE_LIST_LCD_IMAGES)
 
     if hass.services.has_service(DOMAIN, SERVICE_SET_LIGHT_MODE):
         hass.services.async_remove(DOMAIN, SERVICE_SET_LIGHT_MODE)

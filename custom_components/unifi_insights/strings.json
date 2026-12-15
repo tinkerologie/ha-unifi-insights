@@ -333,6 +333,50 @@
         }
       }
     },
+    "set_lcd_message": {
+      "name": "Set Doorbell LCD Message",
+      "description": "Display a built-in preset, custom text (up to 40 characters), or Protect animation image on a supported UniFi Protect doorbell LCD screen.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "An entity of the doorbell camera to target (camera or LCD sensor). Use this, device_id, or camera_id."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The doorbell camera device to target. Use this, entity_id, or camera_id."
+        },
+        "camera_id": {
+          "name": "Camera ID",
+          "description": "The Protect camera ID of the doorbell."
+        },
+        "message_type": {
+          "name": "Message Type",
+          "description": "The LCD message type to display (do_not_disturb, leave_package_at_door, custom_message, or image)."
+        },
+        "text": {
+          "name": "Text or Image ID",
+          "description": "Message text for custom_message (1-40 characters) or an animation asset ID returned by list_lcd_images for image. Omit for presets."
+        },
+        "reset_mode": {
+          "name": "Expiration Mode",
+          "description": "Use the console default timeout (default), display indefinitely (never), or clear at a specific timestamp (timed)."
+        },
+        "reset_at": {
+          "name": "Reset At",
+          "description": "Expiration timestamp when reset_mode is timed (ISO 8601 datetime or Unix milliseconds)."
+        }
+      }
+    },
+    "list_lcd_images": {
+      "name": "List Doorbell LCD Images",
+      "description": "Return the Protect animation assets available on a UniFi Protect console for use with set_lcd_message.",
+      "fields": {
+        "console_id": {
+          "name": "Console",
+          "description": "Entry title or entry ID of the Protect console. Required only when more than one Protect console is configured."
+        }
+      }
+    },
     "export_network_rules": {
       "name": "Export network rules",
       "description": "Return a snapshot of the firewall policies, policy-based routes, port forwards, traffic rules, NAT rules and static routes of one console as a versioned document, for comparison, versioning and manual recovery. It is not a complete console backup: the networks, zones, traffic matching lists, groups and VPN definitions that rules refer to are not included, and there is no import. The rules are read from the console when you run the action. Only a rule type with status ok is complete. Failed means the answer could not be read, was not JSON, was incomplete or held a record that could not be parsed. Unsupported means the console refused the request, or the site has no classic name for the five rule types other than firewall policies. Requires an admin user. The action only returns data; it does not write a file.",
@@ -476,6 +520,17 @@
       },
       "battery": {
         "name": "Battery"
+      },
+      "lcd_message": {
+        "name": "LCD message",
+        "state": {
+          "none": "None",
+          "do_not_disturb": "Do not disturb",
+          "leave_package_at_door": "Leave package at door",
+          "custom_message": "Custom message",
+          "image": "Image",
+          "unknown": "Unknown"
+        }
       },
       "storage_used": {
         "name": "Storage Used"
@@ -1003,6 +1058,9 @@
       "wan_status": {
         "name": "WAN status"
       },
+      "active_wan_link": {
+        "name": "Active WAN link"
+      },
       "speedtest_in_progress": {
         "name": "Speedtest in progress"
       },
@@ -1350,6 +1408,36 @@
   "exceptions": {
     "media_not_audio": {
       "message": "Only audio media is supported for camera talkback."
+    },
+    "protect_camera_not_found": {
+      "message": "Protect camera {camera_id} is not available in the current coordinator cache."
+    },
+    "lcd_message_unsupported": {
+      "message": "Protect camera {camera_id} does not support doorbell LCD messages."
+    },
+    "lcd_message_invalid_type": {
+      "message": "Unsupported doorbell LCD message type: {message_type}."
+    },
+    "lcd_message_invalid_text": {
+      "message": "Custom doorbell LCD messages require non-empty text."
+    },
+    "lcd_message_text_too_long": {
+      "message": "Custom doorbell LCD message text must be at most {max_length} characters."
+    },
+    "lcd_message_text_not_allowed": {
+      "message": "Built-in doorbell LCD presets do not accept custom text."
+    },
+    "lcd_message_invalid_reset_at": {
+      "message": "Timed doorbell LCD messages require a valid expiration timestamp."
+    },
+    "lcd_image_not_found": {
+      "message": "Doorbell LCD animation image {image_id} was not found on the selected Protect console."
+    },
+    "lcd_message_set_failed": {
+      "message": "Failed to set the doorbell LCD message on Protect camera {camera_id}."
+    },
+    "lcd_images_list_failed": {
+      "message": "Failed to list doorbell LCD animation images from the Protect console."
     },
     "talkback_session_invalid": {
       "message": "Failed to create a talkback session for the camera."

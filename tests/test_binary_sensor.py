@@ -2352,6 +2352,7 @@ def test_every_binary_sensor_description_preserves_effective_category(
             "storage_nearly_full",
             "device_status",
             "wan_status",
+            "active_wan_link",
             "speedtest_in_progress",
             "camera_microphone",
             "sensor_mounted_incorrectly",

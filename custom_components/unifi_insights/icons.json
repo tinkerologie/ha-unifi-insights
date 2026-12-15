@@ -172,6 +172,16 @@
       "battery": {
         "default": "mdi:battery"
       },
+      "lcd_message": {
+        "default": "mdi:message-text-outline",
+        "state": {
+          "none": "mdi:message-off-outline",
+          "do_not_disturb": "mdi:minus-circle-outline",
+          "leave_package_at_door": "mdi:package-variant-closed",
+          "custom_message": "mdi:message-text",
+          "image": "mdi:image-outline"
+        }
+      },
       "ac_power_consumption": {
         "default": "mdi:flash"
       },
@@ -503,6 +513,12 @@
         }
       },
       "wan_status": {
+        "default": "mdi:wan",
+        "state": {
+          "off": "mdi:wan"
+        }
+      },
+      "active_wan_link": {
         "default": "mdi:wan",
         "state": {
           "off": "mdi:wan"
@@ -863,6 +879,8 @@
     "refresh_data": "mdi:refresh",
     "restart_device": "mdi:restart",
     "set_hdr_mode": "mdi:hdr",
+    "set_lcd_message": "mdi:message-text",
+    "list_lcd_images": "mdi:image-multiple",
     "set_video_mode": "mdi:video",
     "set_mic_volume": "mdi:microphone",
     "set_light_mode": "mdi:lightbulb",

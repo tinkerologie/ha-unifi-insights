@@ -1224,3 +1224,219 @@ def test_drive_child_binary_sensor_without_attributes_fn(
     )
     assert pool_sensor.extra_state_attributes is None
     assert disk_sensor.extra_state_attributes is None
+
+
+@pytest.mark.parametrize("disk_order", ["normal", "reversed"])
+async def test_unas_pro_4_firmware_618_disks_capacity_and_health(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_drive_client: NonCallableMagicMock,
+    disk_order: str,
+) -> None:
+    """UNAS Pro 4 fw 6.1.8 keys populate Drive disks, capacity, and health."""
+    raw_disks = [
+        {
+            "slotId": str(slot),
+            "type": "HDD",
+            "state": "optimal",
+            "model": f"MODEL-{slot}",
+            "size": 4_000_000_000_000,
+            "firmware": "FW1",
+            "serial": f"REDACT0{slot}",
+            "temperature": 43 + slot,
+            "powerOnHours": 3900 + slot,
+            "badSectorCount": 0,
+            "healthScore": 5,
+        }
+        for slot in range(1, 5)
+    ]
+    if disk_order == "reversed":
+        raw_disks.reverse()
+
+    raw_storage = {
+        "pools": [
+            {
+                "number": 1,
+                "id": "00000000-0000-4000-8000-000000000001",
+                "preferLevel": "raid6",
+                "type": "lvm",
+                "status": "fullyOperational",
+                "capacity": 7_680_000_000_000,
+                "usage": 1_920_000_000_000,
+                "raidGroups": [
+                    {
+                        "number": 1,
+                        "isSSDCache": False,
+                        "currentLevel": "raid6",
+                    }
+                ],
+            }
+        ],
+        "disks": raw_disks,
+        "cacheSlots": [
+            {"slotId": "1", "type": "NVMe"},
+            {"slotId": "2", "type": "NVMe"},
+        ],
+    }
+    storage = DriveStorageInfo.model_validate(raw_storage)
+    _setup_drive_mocks(
+        mock_network_client,
+        mock_protect_client,
+        mock_drive_client,
+        storage=storage,
+    )
+    entry = _drive_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    # All 4 physical disk child devices exist with stable bay_1..bay_4 identifiers
+    for slot in range(1, 5):
+        disk_device = dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{coordinator.hub_identifier}_disk_bay_{slot}"),
+            entry.entry_id,
+        )
+        assert disk_device is not None
+        disk_entities = {
+            e.translation_key: e
+            for e in er.async_entries_for_device(
+                ent_reg, disk_device.id, include_disabled_entities=True
+            )
+        }
+        temp_entry = disk_entities["drive_disk_temperature"]
+        temp_state = hass.states.get(temp_entry.entity_id)
+        assert temp_state is not None
+        assert float(temp_state.state) == pytest.approx(43 + slot)
+
+        bad_sectors_entry = disk_entities["drive_disk_bad_sectors"]
+        assert bad_sectors_entry is not None
+        ent_reg.async_update_entity(bad_sectors_entry.entity_id, disabled_by=None)
+
+    pool_device_initial = dev_reg.async_get_device_by_identifier(
+        (
+            DOMAIN,
+            f"{coordinator.hub_identifier}_pool_00000000-0000-4000-8000-000000000001",
+        ),
+        entry.entry_id,
+    )
+    assert pool_device_initial is not None
+    pool_raid_entry = next(
+        e
+        for e in er.async_entries_for_device(
+            ent_reg, pool_device_initial.id, include_disabled_entities=True
+        )
+        if e.translation_key == "drive_pool_raid_level"
+    )
+    ent_reg.async_update_entity(pool_raid_entry.entity_id, disabled_by=None)
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.drive_coordinator
+    assert coordinator is not None
+    for slot in range(1, 5):
+        disk_device = dev_reg.async_get_device_by_identifier(
+            (DOMAIN, f"{coordinator.hub_identifier}_disk_bay_{slot}"),
+            entry.entry_id,
+        )
+        assert disk_device is not None
+        bad_entry = next(
+            e
+            for e in er.async_entries_for_device(ent_reg, disk_device.id)
+            if e.translation_key == "drive_disk_bad_sectors"
+        )
+        bad_state = hass.states.get(bad_entry.entity_id)
+        assert bad_state is not None
+        assert bad_state.state == "0"
+
+    # Pool capacity and RAID level sensors populated (#580)
+    pool_device = dev_reg.async_get_device_by_identifier(
+        (
+            DOMAIN,
+            f"{coordinator.hub_identifier}_pool_00000000-0000-4000-8000-000000000001",
+        ),
+        entry.entry_id,
+    )
+    assert pool_device is not None
+    pool_entities = {
+        e.translation_key: e
+        for e in er.async_entries_for_device(
+            ent_reg, pool_device.id, include_disabled_entities=True
+        )
+    }
+
+    def _state_value(entity_id: str) -> str:
+        state = hass.states.get(entity_id)
+        assert state is not None, f"Missing state for {entity_id}"
+        return state.state
+
+    gib = 1024**3
+    assert float(
+        _state_value(pool_entities["drive_pool_total"].entity_id)
+    ) == pytest.approx(7_680_000_000_000 / gib, rel=1e-3)
+    assert float(
+        _state_value(pool_entities["drive_pool_used"].entity_id)
+    ) == pytest.approx(1_920_000_000_000 / gib, rel=1e-3)
+    assert float(
+        _state_value(pool_entities["drive_pool_free"].entity_id)
+    ) == pytest.approx(5_760_000_000_000 / gib, rel=1e-3)
+    assert float(
+        _state_value(pool_entities["drive_pool_usage"].entity_id)
+    ) == pytest.approx(25.0)
+    assert _state_value(pool_entities["drive_pool_raid_level"].entity_id) == "raid6"
+
+    # Hub capacity and disk health sensors (#579, #580, #581)
+    hub_device = dev_reg.async_get_device_by_identifier(
+        (DOMAIN, coordinator.hub_identifier),
+        entry.entry_id,
+    )
+    assert hub_device is not None
+    hub_entities = {
+        e.translation_key: e
+        for e in er.async_entries_for_device(
+            ent_reg, hub_device.id, include_disabled_entities=True
+        )
+    }
+    assert float(
+        _state_value(hub_entities["drive_storage_total"].entity_id)
+    ) == pytest.approx(7.68)
+    assert float(
+        _state_value(hub_entities["drive_storage_used"].entity_id)
+    ) == pytest.approx(1.92)
+    assert float(
+        _state_value(hub_entities["drive_storage_free"].entity_id)
+    ) == pytest.approx(5.76)
+    assert float(
+        _state_value(hub_entities["drive_storage_usage"].entity_id)
+    ) == pytest.approx(25.0)
+
+    disks_at_risk = hass.states.get(hub_entities["drive_disks_at_risk"].entity_id)
+    assert disks_at_risk is not None
+    assert disks_at_risk.state == "0"
+    assert disks_at_risk.attributes["unknown_health_disks"] == 0
+
+    storage_problem = hass.states.get(hub_entities["drive_storage_problem"].entity_id)
+    assert storage_problem is not None
+    assert storage_problem.state == STATE_OFF
+    assert storage_problem.attributes["unknown_health_disks"] == 0
+
+    # Degraded disk state increments Disks at risk and sets Storage problem ON
+    degraded_disks = [dict(d) for d in raw_disks]
+    degraded_disks[0]["state"] = "degraded"
+    mock_drive_client.get_storage.return_value = DriveStorageInfo.model_validate(
+        {**raw_storage, "disks": degraded_disks}
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + SCAN_INTERVAL_DRIVE)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    disks_at_risk = hass.states.get(hub_entities["drive_disks_at_risk"].entity_id)
+    assert disks_at_risk is not None
+    assert disks_at_risk.state == "1"
+    storage_problem = hass.states.get(hub_entities["drive_storage_problem"].entity_id)
+    assert storage_problem is not None
+    assert storage_problem.state == STATE_ON
