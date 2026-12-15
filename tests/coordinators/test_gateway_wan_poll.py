@@ -43,6 +43,7 @@ from custom_components.unifi_insights.coordinators.gateway_wan_poll import (
     apply_gateway_wan_sample,
     discover_gateway_targets,
     merge_legacy_wan_fields,
+    record_legacy_wan_seqs,
 )
 from custom_components.unifi_insights.data_transforms import (
     NETWORK_FACTS_KEY,
@@ -519,7 +520,13 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     assert poller.is_disabled is False
     assert poller._backoff_until > 0.0
 
-    # reapply_newer_samples keeps fast-poll state over an older full refresh
+    # reconcile_full_refresh orders WAN readings by request sequence:
+    # 1. Newer fast-poll sample wins over an older full refresh (full_seq < fast_seq)
+    # 2. Failed full legacy read (full_seq=0) applies a fast-poll sample ONLY if
+    #    it was fetched during this refresh (latest_seq > poll_start_seq)
+    # 3. Newer full refresh (full_seq > fast_seq) keeps full refresh, retires the
+    #    superseded fast sample so a later failed full read cannot resurrect it,
+    #    and blocks late-arriving older fast polls from overwriting it
     stale_full_refresh: dict[str, Any] = {
         "devices": {
             "site-1": {
@@ -533,10 +540,112 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
         },
         "stats": {"site-1": {"gw-1": {}}},
     }
-    preserved = poller.reapply_newer_samples(stale_full_refresh, since=0.0)
+    preserved = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={("site-1", "gw-1"): 1},
+        fallback_published_seqs={},
+    )
     assert preserved["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
-    unmodified = poller.reapply_newer_samples(stale_full_refresh, since=1e18)
-    assert unmodified["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
+
+    # Live fast sample published during a refresh whose legacy read failed wins
+    # (even when the fast request started before the full refresh began)
+    preserved_on_failure = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={},
+        fallback_published_seqs={("site-1", "gw-1"): 1},
+    )
+    assert preserved_on_failure["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
+
+    # Newer full refresh retires the superseded fast sample permanently
+    newer_seq = poller.next_wan_seq() + 10
+    kept_full = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={("site-1", "gw-1"): newer_seq},
+        fallback_published_seqs=poller.published_seqs_snapshot(),
+    )
+    assert kept_full["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
+
+    # Subsequent failed legacy read (full_seq=0) must NOT resurrect retired sample
+    failed_after_newer = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={},
+        fallback_published_seqs=poller.published_seqs_snapshot(),
+    )
+    assert failed_after_newer["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
+
+    # Late-arriving older fast poll (sample_seq < _published_wan_seq) is dropped
+    poller._backoff_until = 0.0
+    poller._wan_seq = 1  # force sample_seq below newer_seq
+    published_before = len(published)
+    network_client.devices.get_legacy_device_stats = AsyncMock(
+        return_value=_gateway_legacy_payload(uplink_up=True)
+    )
+    await poller.async_poll_once()
+    assert len(published) == published_before
+    poller._wan_seq = newer_seq + 1
+
+    # Fast request that started BEFORE full refresh began, then published AFTER
+    # full refresh copied its fallback state (legacy failed), MUST be preserved!
+    fallback_before_fast = poller.published_seqs_snapshot()
+    fast_gate = asyncio.Event()
+
+    async def _gated_fast_stats(*_args: Any) -> dict[str, Any]:
+        await fast_gate.wait()
+        return _gateway_legacy_payload(uplink_up=True)
+
+    network_client.devices.get_legacy_device_stats = AsyncMock(
+        side_effect=_gated_fast_stats
+    )
+    in_flight_fast = asyncio.create_task(poller.async_poll_once())
+    await asyncio.sleep(0)
+    # Full refresh starts while in_flight_fast already grabbed its sequence number
+    fallback_during_fast = poller.published_seqs_snapshot()
+    assert fallback_during_fast == fallback_before_fast
+    fast_gate.set()
+    await in_flight_fast
+    preserved_started_early = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={},
+        fallback_published_seqs=fallback_during_fast,
+    )
+    assert (
+        preserved_started_early["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
+    )
+
+    # Reconciling against a snapshot where the gateway was removed leaves it unchanged
+    empty_snapshot: dict[str, Any] = {"devices": {}, "stats": {}}
+    assert (
+        poller.reconcile_full_refresh(
+            empty_snapshot,
+            device_legacy_seqs={},
+            fallback_published_seqs=fallback_during_fast,
+        )
+        is empty_snapshot
+    )
+
+    # Pre-poll fast sample already published before full refresh started is
+    # retired (not reused indefinitely) when legacy fails
+    already_published = poller.published_seqs_snapshot()
+    not_reused = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={},
+        fallback_published_seqs=already_published,
+    )
+    assert not_reused["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
+
+    # record_legacy_wan_seqs handles None target, zero seq, and unmatched devices
+    seq_map: dict[tuple[str, str], int] = {}
+    record_legacy_wan_seqs("site-1", [], lambda _d: None, 5, None)
+    record_legacy_wan_seqs("site-1", [{"id": "gw-1"}], lambda _d: {}, 0, seq_map)
+    assert seq_map == {}
+    record_legacy_wan_seqs(
+        "site-1",
+        [{"id": "gw-1"}, {"id": "sw-1"}],
+        lambda d: {"mac": "aa"} if d["id"] == "gw-1" else None,
+        7,
+        seq_map,
+    )
+    assert seq_map == {("site-1", "gw-1"): 7}
 
     # Overlapping in-flight task is skipped by tick
     poller._backoff_until = 0.0
@@ -752,6 +861,61 @@ async def test_active_wan_link_binary_sensor_tracks_uplink_up_independently(
 
         assert active_link_entity.is_on is False
         assert wan_status_entity.is_on is True
+
+        # Concurrent full refresh reading older WAN1 state must not overwrite
+        # a newer fast-poll WAN3 failover fetched while full stats are in flight.
+        in_stats = asyncio.Event()
+        release_stats = asyncio.Event()
+
+        async def _gated_get_statistics(*_args: Any, **_kwargs: Any) -> MagicMock:
+            in_stats.set()
+            await release_stats.wait()
+            return MagicMock(model_dump=lambda **_kw: {"uplink": {"rxRateBps": 100}})
+
+        network_client.devices.get_legacy_site_devices = AsyncMock(
+            return_value=[
+                _gateway_legacy_payload(
+                    uplink_ip="203.0.113.10",
+                    uplink_up=True,
+                    uplink_name="wan1",
+                    wan1_up=True,
+                    wan3_up=True,
+                )
+            ]
+        )
+        network_client.devices.get_statistics = AsyncMock(
+            side_effect=_gated_get_statistics
+        )
+        network_client.devices.get_legacy_device_stats = AsyncMock(
+            return_value=_gateway_legacy_payload(
+                rx_bytes_r=400_000,
+                tx_bytes_r=80_000,
+                uplink_ip="198.51.100.20",
+                uplink_up=False,
+                uplink_name="wan3",
+                wan1_up=False,
+                wan3_up=True,
+            )
+        )
+
+        full_task = asyncio.create_task(device_coord._async_update_data())
+        await in_stats.wait()
+        # Fast poll runs AFTER full refresh's legacy read and publishes WAN3/down
+        await device_coord._gateway_wan_poller.async_poll_once()
+        assert (
+            device_coord.data["devices"]["site-1"]["gw-1"]["active_wan"]["id"] == "WAN3"
+        )
+        assert (
+            device_coord.data["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
+        )
+
+        release_stats.set()
+        await full_task
+        # Finishing the older full refresh MUST preserve WAN3 and active_wan_link=False
+        gw_after = device_coord.data["devices"]["site-1"]["gw-1"]
+        assert gw_after["active_wan"]["id"] == "WAN3"
+        assert gw_after["active_wan_link"] is False
+        assert gw_after["wan_ip"] == "198.51.100.20"
     finally:
         await facade.async_shutdown()
         await device_coord.async_shutdown()
