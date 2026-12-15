@@ -70,6 +70,7 @@ from .const import (
     CONF_TRACK_SUBSCRIBERS,
     CONNECTION_TYPE_REMOTE,
     DEFAULT_TRACK_SUBSCRIBERS,
+    DEVICE_TYPE_CAMERA,
     DEVICE_TYPE_FOB,
     DEVICE_TYPE_NVR,
     DEVICE_TYPE_SENSOR,
@@ -87,6 +88,12 @@ from .coordinators.drive import (
     drive_storage_records,
 )
 from .coordinators.mobility import UnifiInsightsMobilityCoordinator
+from .coordinators.protect_lcd import (
+    LCD_MESSAGE_STATES,
+    camera_lcd_message_attributes,
+    camera_lcd_message_state,
+    camera_supports_lcd_message,
+)
 from .data_transforms import (
     RADIO_BAND_LABELS,
     RADIO_TX_POWER_MODE_OPTIONS,
@@ -381,6 +388,21 @@ PROTECT_SENSOR_TYPES: tuple[UnifiProtectSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda sensor: sensor.get("batteryStatus", {}).get("percentage"),
         device_type=DEVICE_TYPE_SENSOR,
+    ),
+)
+
+# Sensor descriptions for UniFi Protect cameras (e.g., LCD-capable doorbells)
+PROTECT_CAMERA_SENSOR_TYPES: tuple[UnifiProtectSensorEntityDescription, ...] = (
+    # Doorbell LCD message state (verified LCD-capable Protect doorbells only)
+    UnifiProtectSensorEntityDescription(
+        key="lcd_message",
+        translation_key="lcd_message",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(LCD_MESSAGE_STATES),
+        value_fn=camera_lcd_message_state,
+        attributes_fn=camera_lcd_message_attributes,
+        device_type=DEVICE_TYPE_CAMERA,
+        capability_fn=camera_supports_lcd_message,
     ),
 )
 
@@ -1725,6 +1747,24 @@ def _discover_protect_sensors(
                             coordinator=coordinator,
                             description=protect_desc,
                             device_id=sensor_id,
+                        )
+                    )
+
+    cameras = protect_collection(coordinator.data, "cameras") or {}
+    for camera_id, camera_data in cameras.items():
+        for protect_desc in PROTECT_CAMERA_SENSOR_TYPES:
+            if protect_desc.device_type == DEVICE_TYPE_CAMERA and (
+                protect_desc.capability_fn is None
+                or protect_desc.capability_fn(camera_data)
+            ):
+                cam_key = (camera_id, protect_desc.key)
+                if cam_key not in known_sensor_keys:
+                    known_sensor_keys.add(cam_key)
+                    entities.append(
+                        UnifiProtectSensor(
+                            coordinator=coordinator,
+                            description=protect_desc,
+                            device_id=camera_id,
                         )
                     )
 

@@ -60,6 +60,7 @@ from .data_transforms import (
     THREAD_DEVICE_TYPES,
     NetworkDeviceFacts,
     NetworkPortFacts,
+    active_wan_link_value,
     always_true,
     device_facts,
     drive_disk_problem,
@@ -341,6 +342,15 @@ BINARY_SENSOR_TYPES: tuple[UnifiInsightsBinarySensorEntityDescription, ...] = (
         value_fn=wan_status_value,
         entity_type="device",
     ),
+    # Active WAN link (gateway devices only, backed by uplink.up)
+    UnifiInsightsBinarySensorEntityDescription(
+        key="active_wan_link",
+        translation_key="active_wan_link",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=active_wan_link_value,
+        entity_type="device",
+    ),
     # Gateway speedtest in progress (gateway devices only)
     UnifiInsightsBinarySensorEntityDescription(
         key="speedtest_in_progress",
@@ -566,7 +576,12 @@ async def async_setup_entry(
                     if description.entity_type == "device":
                         # Skip gateway-only WAN / speedtest sensors on other devices
                         if (
-                            description.key in ("wan_status", "speedtest_in_progress")
+                            description.key
+                            in (
+                                "wan_status",
+                                "active_wan_link",
+                                "speedtest_in_progress",
+                            )
                             and not is_gateway
                         ):
                             _LOGGER.debug(
@@ -575,6 +590,11 @@ async def async_setup_entry(
                                 device_id,
                                 device_name,
                             )
+                            continue
+                        if (
+                            description.key == "active_wan_link"
+                            and active_wan_link_value(device_data) is None
+                        ):
                             continue
 
                         key = (site_id, device_id, description.key)

@@ -230,6 +230,65 @@ set_mic_volume:
           max: 100
           step: 1
 
+set_lcd_message:
+  fields:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          integration: unifi_insights
+          domain: camera
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: unifi_insights
+    camera_id:
+      required: false
+      selector:
+        text:
+    message_type:
+      required: true
+      selector:
+        select:
+          options:
+            - label: Do not disturb
+              value: "do_not_disturb"
+            - label: Leave package at door
+              value: "leave_package_at_door"
+            - label: Custom message
+              value: "custom_message"
+            - label: Image
+              value: "image"
+    text:
+      required: false
+      selector:
+        text:
+          multiline: true
+    reset_mode:
+      required: false
+      default: "default"
+      selector:
+        select:
+          options:
+            - label: Console default timeout
+              value: "default"
+            - label: Never expire
+              value: "never"
+            - label: Specific expiration time
+              value: "timed"
+    reset_at:
+      required: false
+      selector:
+        datetime:
+
+list_lcd_images:
+  fields:
+    console_id:
+      required: false
+      selector:
+        text:
+
 ptz_move:
   name: PTZ Move
   description: Move a PTZ camera to a preset.

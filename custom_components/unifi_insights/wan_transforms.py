@@ -1903,18 +1903,62 @@ def speedtest_timestamp_advanced(
     return baseline_max is None or after_gw > baseline_max
 
 
+def _non_negative_rate(value: Any) -> int | float | None:
+    """Return a finite non-negative numeric rate, rejecting booleans."""
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    ):
+        return value
+    return None
+
+
+def normalize_legacy_active_wan_link(
+    legacy_device: Mapping[str, Any],
+) -> bool | None:
+    """Return the active uplink's own ``uplink.up`` boolean when present."""
+    uplink = legacy_device.get("uplink")
+    up = uplink.get("up") if isinstance(uplink, Mapping) else None
+    return up if isinstance(up, bool) else None
+
+
+def active_wan_link_value(device: Mapping[str, Any]) -> bool | None:
+    """Return the gateway's active uplink ``up`` state independent of per-port WANs."""
+    direct = device.get("active_wan_link")
+    return (
+        direct if isinstance(direct, bool) else normalize_legacy_active_wan_link(device)
+    )
+
+
+def normalize_legacy_uplink_rates(
+    legacy_device: Mapping[str, Any],
+) -> tuple[int | float | None, int | float | None]:
+    """Return ``(rx_bytes_per_sec, tx_bytes_per_sec)`` from legacy ``uplink``."""
+    uplink = legacy_device.get("uplink")
+    if not isinstance(uplink, Mapping):
+        return None, None
+    return _non_negative_rate(uplink.get("rx_bytes-r")), _non_negative_rate(
+        uplink.get("tx_bytes-r")
+    )
+
+
 __all__ = [
     "SPEEDTEST_ATTRIBUTION_VERSION",
     "SPEEDTEST_SERVER_ATTRIBUTIONS",
     "SPEEDTEST_THROUGHPUT_ATTRIBUTIONS",
     "active_wan_attributes",
+    "active_wan_link_value",
     "active_wan_name_value",
     "active_wan_value",
     "canonical_wan_id",
     "clean_wan_interface_name",
     "extract_routable_ipv6",
     "normalize_legacy_active_wan",
+    "normalize_legacy_active_wan_link",
     "normalize_legacy_speedtest",
+    "normalize_legacy_uplink_rates",
     "normalize_legacy_wan_geo",
     "normalize_legacy_wan_interfaces",
     "normalize_legacy_wan_ip",

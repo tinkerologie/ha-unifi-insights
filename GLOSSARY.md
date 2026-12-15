@@ -172,6 +172,16 @@ multi-WAN gateway, other WANs may stand by for failover or share load.
 
 Use WAN for any wide area network connection on a gateway.
 
+#### Active WAN link
+
+Whether the gateway's active uplink reports an active link (`uplink.up`),
+independent of the active WAN identifier and per-port WAN states. A drop and
+recovery on the same WAN toggles the active WAN link even when the active WAN
+identifier does not change.
+
+Use WAN physical link for an individual WAN port's physical cable state, and
+use WAN internet reachability for whether any WAN can reach the internet.
+
 #### WAN physical link
 
 Whether a WAN interface has an active physical connection, such as a plugged-in

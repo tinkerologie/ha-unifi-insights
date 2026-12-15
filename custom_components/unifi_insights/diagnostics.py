@@ -410,6 +410,20 @@ def _redact_coordinator_data(data: Any) -> Any:
 
     protect = redacted.get("protect")
     if isinstance(protect, dict):
+        cameras = protect.get("cameras")
+        if isinstance(cameras, dict):
+            redacted_cameras: dict[str, Any] = {}
+            for camera_id, camera in cameras.items():
+                if isinstance(camera, Mapping):
+                    camera_copy = dict(camera)
+                    for lcd_key in ("lcdMessage", "lcd_message"):
+                        lcd = camera_copy.get(lcd_key)
+                        if isinstance(lcd, Mapping) and "text" in lcd:
+                            camera_copy[lcd_key] = {**lcd, "text": REDACTED}
+                    redacted_cameras[camera_id] = camera_copy
+                else:
+                    redacted_cameras[camera_id] = camera
+            protect["cameras"] = redacted_cameras
         profiles = protect.get("external_arm_profiles")
         if isinstance(profiles, dict):
             protect["external_arm_profiles"] = {

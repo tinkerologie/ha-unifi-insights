@@ -257,62 +257,62 @@ Use the UniFi app to install firmware.
 
 ### Network entities
 
-| Entity                                                       | Type           | Notes                                                                                  |
-| ------------------------------------------------------------ | -------------- | -------------------------------------------------------------------------------------- |
-| Status                                                       | Binary sensor  | Device online state                                                                    |
-| CPU Usage, Memory Usage                                      | Sensor         | Per device (%)                                                                         |
-| Uplink Transmit Rate, Uplink Receive Rate                    | Sensor         | Per device (Mbit/s)                                                                    |
-| Uptime, Temperature, Firmware Version                        | Sensor         | Per device, disabled by default                                                        |
-| Wired Clients, Wireless Clients                              | Sensor         | Per switch or access point                                                             |
-| Total Clients, Wired Clients, Wireless Clients               | Sensor         | Per site                                                                               |
-| Connected clients                                            | Sensor         | Per Wi-Fi network, on its `WiFi: <SSID>` device                                        |
-| Internet Download, Internet Upload                           | Sensor         | Per site, for the last hour, 24 hours, 7 days and 30 days                              |
-| Total PoE Power, _port_ PoE Power                            | Sensor         | Per switch and per port (W)                                                            |
-| _Port_ TX, RX, TX Rate, RX Rate, Speed                       | Sensor         | Per port: traffic (bytes), rates (Mbit/s) and link speed (Mbps, disabled by default)   |
-| _Port_ SFP Module, SFP Vendor, SFP Type, SFP Serial          | Sensor         | Per SFP port, disabled by default                                                      |
-| _Port_ SFP Module                                            | Binary sensor  | On when an SFP module is inserted                                                      |
-| Wi-Fi _band_ TX retries                                      | Sensor         | Per access point radio (%), diagnostic                                                 |
-| Wi-Fi _band_ TX power mode, Standard, Channel, Channel width | Sensor         | Per access point radio, diagnostic, disabled by default                                |
-| AC Power Consumption, AC Power Budget                        | Sensor         | Devices that report power                                                              |
-| Storage _mount_ Used Percentage                              | Sensor         | Consoles that report storage, per filesystem (%). /tmp-style mounts start disabled     |
-| Storage _mount_ Used, Storage _mount_ Total                  | Sensor         | Per filesystem (GiB), disabled by default                                              |
-| Storage Nearly Full                                          | Binary sensor  | On when a persistent filesystem is 90% full or more                                    |
-| _Outlet name_ Power, Voltage, Current, Power Factor          | Sensor         | Per PDU outlet                                                                         |
-| WAN Status                                                   | Binary sensor  | Gateway online state (for the link state, use the WAN connection)                      |
-| _WAN name_ Connection                                        | Binary sensor  | Internet connection state of each WAN (DHCP, static or PPPoE)                          |
+| Entity                                                       | Type           | Notes                                                                                                                                                                                  |
+| ------------------------------------------------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status                                                       | Binary sensor  | Device online state                                                                                                                                                                    |
+| CPU Usage, Memory Usage                                      | Sensor         | Per device (%)                                                                                                                                                                         |
+| Uplink Transmit Rate, Uplink Receive Rate                    | Sensor         | Per device (Mbit/s)                                                                                                                                                                    |
+| Uptime, Temperature, Firmware Version                        | Sensor         | Per device, disabled by default                                                                                                                                                        |
+| Wired Clients, Wireless Clients                              | Sensor         | Per switch or access point                                                                                                                                                             |
+| Total Clients, Wired Clients, Wireless Clients               | Sensor         | Per site                                                                                                                                                                               |
+| Connected clients                                            | Sensor         | Per Wi-Fi network, on its `WiFi: <SSID>` device                                                                                                                                        |
+| Internet Download, Internet Upload                           | Sensor         | Per site, for the last hour, 24 hours, 7 days and 30 days                                                                                                                              |
+| Total PoE Power, _port_ PoE Power                            | Sensor         | Per switch and per port (W)                                                                                                                                                            |
+| _Port_ TX, RX, TX Rate, RX Rate, Speed                       | Sensor         | Per port: traffic (bytes), rates (Mbit/s) and link speed (Mbps, disabled by default)                                                                                                   |
+| _Port_ SFP Module, SFP Vendor, SFP Type, SFP Serial          | Sensor         | Per SFP port, disabled by default                                                                                                                                                      |
+| _Port_ SFP Module                                            | Binary sensor  | On when an SFP module is inserted                                                                                                                                                      |
+| Wi-Fi _band_ TX retries                                      | Sensor         | Per access point radio (%), diagnostic                                                                                                                                                 |
+| Wi-Fi _band_ TX power mode, Standard, Channel, Channel width | Sensor         | Per access point radio, diagnostic, disabled by default                                                                                                                                |
+| AC Power Consumption, AC Power Budget                        | Sensor         | Devices that report power                                                                                                                                                              |
+| Storage _mount_ Used Percentage                              | Sensor         | Consoles that report storage, per filesystem (%). /tmp-style mounts start disabled                                                                                                     |
+| Storage _mount_ Used, Storage _mount_ Total                  | Sensor         | Per filesystem (GiB), disabled by default                                                                                                                                              |
+| Storage Nearly Full                                          | Binary sensor  | On when a persistent filesystem is 90% full or more                                                                                                                                    |
+| _Outlet name_ Power, Voltage, Current, Power Factor          | Sensor         | Per PDU outlet                                                                                                                                                                         |
+| WAN Status                                                   | Binary sensor  | Gateway online state (for the link state, use the WAN connection)                                                                                                                      |
+| _WAN name_ Connection                                        | Binary sensor  | Internet connection state of each WAN (DHCP, static or PPPoE)                                                                                                                          |
 | Active WAN                                                   | Sensor         | Active WAN on the gateway (`WAN1`, `WAN3`), with `display_name` and `match_source` attributes. Shows `unknown` when uplink data is missing or when load balancing mixes uplink fields. |
-| _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                       |
-| WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                           |
-| LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.       |
-| WiFi _network name_                                          | Switch         | Turn a Wi-Fi network on or off                                                         |
-| _Policy name_                                                | Switch         | Turn a user-defined firewall policy on or off                                          |
-| _Route name_                                                 | Switch         | Turn a policy-based route on or off                                                    |
-| _VPN client name_                                            | Switch         | Turn a VPN client (WireGuard, OpenVPN, Privado VPN) on or off                          |
-| Port forward _rule name_                                     | Switch         | Turn a port forwarding rule on or off                                                  |
-| Traffic rule _rule description_                              | Switch         | Turn a traffic rule on or off                                                          |
-| NAT rule _rule description_                                  | Switch         | Turn a custom NAT rule on or off (console-managed rules get no switch)                 |
-| Static route _route name_                                    | Switch         | Turn a static route on or off, disabled by default                                     |
-| Network rule changes                                         | Event          | A firewall policy, route, static route, port forward, traffic rule or NAT rule changed |
-| _Outlet name_                                                | Switch         | Turn a PDU outlet on or off                                                            |
-| _Outlet name_ Power Cycle                                    | Switch         | Automatic modem power cycling for an outlet, disabled by default                       |
-| _Client name_ Allow                                          | Switch         | Block or allow a client (needs **Enable Client Control**)                              |
-| _Client name_ Reconnect                                      | Button         | Reconnect a client (needs **Enable Client Control**)                                   |
-| Wake _Client name_                                           | Button         | Send a Wake-on-LAN packet, disabled by default (needs **Enable Client Control**)       |
-| Restart                                                      | Button         | Restart a device                                                                       |
-| _Port_ PoE Power Cycle                                       | Button         | Cut and restore power on a port with PoE enabled, disabled by default                  |
-| WiFi QR code                                                 | Image          | Scan to join a Wi-Fi network                                                           |
-| Client tracker                                               | Device tracker | Presence of each client (needs **Track WiFi Clients** or **Track Wired Clients**)      |
-| Firmware                                                     | Update         | Installed and available firmware version (no installation)                             |
-| Voucher Duration                                             | Number         | Duration in minutes for generated vouchers (1–1,000,000, default 480)                  |
-| Voucher Guest Limit                                          | Number         | Authorized guest limit (0–1000, default 1; 0 = not set; UniFi applies its own default) |
-| Voucher Download Limit                                       | Number         | Download rate limit in Mbit/s (0–100, step 0.1, ×1000 to kbps; 0 = not set)            |
-| Voucher Upload Limit                                         | Number         | Upload rate limit in Mbit/s (0–100, step 0.1, ×1000 to kbps; 0 = not set)              |
-| Voucher Data Limit                                           | Number         | Data transfer quota in MB (0–1,048,576; 0 = not set; UniFi applies its own default)    |
-| Generate guest voucher                                       | Button         | Generate a new hotspot voucher using current input settings                            |
-| Active Vouchers                                              | Sensor         | Count of active, unexpired vouchers for the site                                       |
-| Latest Voucher Code                                          | Sensor         | Secret activation code of the most recent generated voucher                            |
-| Latest Voucher Expiration                                    | Sensor         | Expiration timestamp of the most recent generated voucher                              |
-| Latest voucher QR code                                       | Image          | Captive portal activation code QR code (not for joining Wi-Fi)                         |
+| _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                                                                                                                       |
+| WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                                                                                                                           |
+| LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.                                                                                                       |
+| WiFi _network name_                                          | Switch         | Turn a Wi-Fi network on or off                                                                                                                                                         |
+| _Policy name_                                                | Switch         | Turn a user-defined firewall policy on or off                                                                                                                                          |
+| _Route name_                                                 | Switch         | Turn a policy-based route on or off                                                                                                                                                    |
+| _VPN client name_                                            | Switch         | Turn a VPN client (WireGuard, OpenVPN, Privado VPN) on or off                                                                                                                          |
+| Port forward _rule name_                                     | Switch         | Turn a port forwarding rule on or off                                                                                                                                                  |
+| Traffic rule _rule description_                              | Switch         | Turn a traffic rule on or off                                                                                                                                                          |
+| NAT rule _rule description_                                  | Switch         | Turn a custom NAT rule on or off (console-managed rules get no switch)                                                                                                                 |
+| Static route _route name_                                    | Switch         | Turn a static route on or off, disabled by default                                                                                                                                     |
+| Network rule changes                                         | Event          | A firewall policy, route, static route, port forward, traffic rule or NAT rule changed                                                                                                 |
+| _Outlet name_                                                | Switch         | Turn a PDU outlet on or off                                                                                                                                                            |
+| _Outlet name_ Power Cycle                                    | Switch         | Automatic modem power cycling for an outlet, disabled by default                                                                                                                       |
+| _Client name_ Allow                                          | Switch         | Block or allow a client (needs **Enable Client Control**)                                                                                                                              |
+| _Client name_ Reconnect                                      | Button         | Reconnect a client (needs **Enable Client Control**)                                                                                                                                   |
+| Wake _Client name_                                           | Button         | Send a Wake-on-LAN packet, disabled by default (needs **Enable Client Control**)                                                                                                       |
+| Restart                                                      | Button         | Restart a device                                                                                                                                                                       |
+| _Port_ PoE Power Cycle                                       | Button         | Cut and restore power on a port with PoE enabled, disabled by default                                                                                                                  |
+| WiFi QR code                                                 | Image          | Scan to join a Wi-Fi network                                                                                                                                                           |
+| Client tracker                                               | Device tracker | Presence of each client (needs **Track WiFi Clients** or **Track Wired Clients**)                                                                                                      |
+| Firmware                                                     | Update         | Installed and available firmware version (no installation)                                                                                                                             |
+| Voucher Duration                                             | Number         | Duration in minutes for generated vouchers (1–1,000,000, default 480)                                                                                                                  |
+| Voucher Guest Limit                                          | Number         | Authorized guest limit (0–1000, default 1; 0 = not set; UniFi applies its own default)                                                                                                 |
+| Voucher Download Limit                                       | Number         | Download rate limit in Mbit/s (0–100, step 0.1, ×1000 to kbps; 0 = not set)                                                                                                            |
+| Voucher Upload Limit                                         | Number         | Upload rate limit in Mbit/s (0–100, step 0.1, ×1000 to kbps; 0 = not set)                                                                                                              |
+| Voucher Data Limit                                           | Number         | Data transfer quota in MB (0–1,048,576; 0 = not set; UniFi applies its own default)                                                                                                    |
+| Generate guest voucher                                       | Button         | Generate a new hotspot voucher using current input settings                                                                                                                            |
+| Active Vouchers                                              | Sensor         | Count of active, unexpired vouchers for the site                                                                                                                                       |
+| Latest Voucher Code                                          | Sensor         | Secret activation code of the most recent generated voucher                                                                                                                            |
+| Latest Voucher Expiration                                    | Sensor         | Expiration timestamp of the most recent generated voucher                                                                                                                              |
+| Latest voucher QR code                                       | Image          | Captive portal activation code QR code (not for joining Wi-Fi)                                                                                                                         |
 
 NAT rule and static route switches use the console's private API.
 Testing used one UniFi gateway through the cloud connector. Other
@@ -760,6 +760,52 @@ data:
   doorbells:
     entity_id:
       - binary_sensor.front_doorbell_doorbell_ring
+```
+
+#### Doorbell LCD messages
+
+Verified LCD-capable Protect doorbells (`UVC G4 Doorbell`, `UVC G4 Doorbell Pro`,
+`UVC G4 Doorbell Pro PoE`, and `UVC G6 Pro Entry`) expose an **LCD message**
+(`lcd_message`) enum sensor (`none`, `do_not_disturb`, `leave_package_at_door`,
+`custom_message`, `image`, or `unknown`) and support two actions:
+
+- `unifi_insights.set_lcd_message`: display a built-in preset
+  (`do_not_disturb`, `leave_package_at_door`), custom text (`custom_message`,
+  1–40 characters, newlines allowed), or a console animation asset (`image`,
+  validated against `list_lcd_images` on the owning console). Three expiration
+  modes are supported via `reset_mode`: `default` (console default timeout),
+  `never` (sends explicit JSON `null`), or `timed` (with `reset_at` as an ISO
+  8601 datetime or Unix milliseconds).
+- `unifi_insights.list_lcd_images`: response-only action listing available
+  Protect animation assets on the targeted console.
+
+Hardware notes (verified on `UVC G6 Pro Entry` firmware 5.6.25, Protect 7.4.114):
+`custom_message` (up to 40 ASCII characters) and both built-in presets render on
+the physical LCD, and idle doorbells omit `lcdMessage` (reported as `none`).
+`image` is accepted by the Protect API and validated against console animations,
+but physical rendering of `image` on `UVC G6 Pro Entry` (whose persistent
+background is managed by UniFi Access) is unverified. Non-LCD doorbells such as
+`UVC G6 Entry` do not expose an LCD sensor and reject `set_lcd_message`.
+
+Because two-way talkback temporarily covers the doorbell screen, sequence
+spoken announcements before a timed LCD message in Home Assistant automations:
+
+```yaml
+# Speak an announcement on the doorbell speaker, then show timed LCD text
+- action: tts.speak
+  target:
+    entity_id: tts.piper
+  data:
+    media_player_entity_id: media_player.front_doorbell_speaker
+    message: "Please leave the parcel by the door."
+- delay: "00:00:05"
+- action: unifi_insights.set_lcd_message
+  data:
+    entity_id: camera.front_doorbell
+    message_type: custom_message
+    text: "Leave parcel\nby the door"
+    reset_mode: timed
+    reset_at: "{{ (now() + timedelta(seconds=30)).isoformat() }}"
 ```
 
 ## UniFi Access

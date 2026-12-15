@@ -1196,6 +1196,7 @@ _SINGLE_TARGET_ACTIONS = {
     "set_hdr_mode": "camera",
     "set_video_mode": "camera",
     "set_mic_volume": "camera",
+    "set_lcd_message": "camera",
     "ptz_move": "camera",
     "ptz_patrol": "camera",
     "set_light_mode": "light",

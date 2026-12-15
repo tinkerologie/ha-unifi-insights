@@ -41,6 +41,7 @@ from custom_components.unifi_insights.const import (
     DOMAIN,
     SCAN_INTERVAL_DEVICE,
     SCAN_INTERVAL_DEVICE_DETAILS,
+    SCAN_INTERVAL_DEVICE_REMOTE,
     UPLINK_SOURCE_CURRENT,
     UPLINK_SOURCE_LAST,
 )
@@ -52,17 +53,10 @@ from custom_components.unifi_insights.data_transforms import (
     _has_feature,
     build_site_network_facts,
     device_facts,
-    device_kind,
     is_legacy_led_device_id,
     is_network_led_override,
-    normalize_legacy_active_wan,
-    normalize_legacy_speedtest,
     normalize_legacy_storage,
-    normalize_legacy_wan_geo,
     normalize_legacy_wan_interfaces,
-    normalize_legacy_wan_ip,
-    normalize_legacy_wan_ipv6,
-    normalize_legacy_wans,
     normalize_official_ports,
     radio_band_map,
     valid_network_led_brightness,
@@ -84,6 +78,8 @@ from .device_inventory import (
     reconcile_inventory,
 )
 from .device_speedtest import DeviceSpeedtestHelper, gateway_log_label
+from .gateway_wan_poll import GatewayWanFastPoller, merge_legacy_wan_fields
+from .polling import base_poll_interval
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -898,7 +894,12 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             protect_client=protect_client,
             entry=entry,
             name="device",
-            update_interval=SCAN_INTERVAL_DEVICE,
+            update_interval=base_poll_interval(
+                entry,
+                local_interval=SCAN_INTERVAL_DEVICE,
+                remote_interval=SCAN_INTERVAL_DEVICE_REMOTE,
+            ),
+            adaptive_backoff=True,
         )
         self.config_coordinator = config_coordinator
         # Track sites operating on legacy fallback to avoid spamming the log
@@ -918,6 +919,13 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         self._legacy_wan_failures: dict[str, int] = {}
         # Gateway speedtest state, v2 polling, and watcher orchestration (ADR-018).
         self._speedtest = DeviceSpeedtestHelper()
+        self._gateway_wan_poller = GatewayWanFastPoller(
+            hass,
+            entry,
+            network_client,
+            get_data=lambda: self.data,
+            publish_data=self._publish_gateway_wan_snapshot,
+        )
         self._speedtest_in_progress = self._speedtest.in_progress
         self._speedtest_tasks = self._speedtest.tasks
         self._wan_interfaces = self._speedtest.wan_interfaces
@@ -986,8 +994,23 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         }
         self.async_update_listeners()
 
+    def _publish_gateway_wan_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """Publish a copy-on-write local gateway WAN fast-poll snapshot."""
+        self.data = snapshot
+        self.async_update_listeners()
+
+    def _resolve_gateway_legacy_site_name(self, site_id: str) -> str | None:
+        """Resolve a classic site name via ConfigCoordinator's ADR-010 rule."""
+        try:
+            return self.config_coordinator.resolve_legacy_site_name(
+                site_id, verified_only=False
+            )
+        except HomeAssistantError:
+            return None
+
     async def async_shutdown(self) -> None:
-        """Cancel active speedtest watchers and clear state before shutdown."""
+        """Cancel active watchers/fast-pollers and clear state before shutdown."""
+        await self._gateway_wan_poller.async_shutdown()
         await self._speedtest.async_shutdown(self._publish_speedtest_in_progress)
         await super().async_shutdown()
 
@@ -1436,30 +1459,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         legacy_device = legacy_devices_by_mac.get(mac_address)
         if legacy_device is None:
             return
-        wans = normalize_legacy_wans(legacy_device)
-        if wans:
-            device_dict["wans"] = wans
-        active_wan = normalize_legacy_active_wan(legacy_device)
-        if active_wan is not None:
-            device_dict["active_wan"] = active_wan
-        if (
-            wans
-            or active_wan is not None
-            or device_kind(device_dict) == "gateway"
-            or device_kind(legacy_device) == "gateway"
-        ):
-            wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
-            if wan_ip is not None:
-                device_dict["wan_ip"] = wan_ip
-            wan_ipv6 = normalize_legacy_wan_ipv6(legacy_device, active_wan=active_wan)
-            if wan_ipv6 is not None:
-                device_dict["wan_ipv6"] = wan_ipv6
-            wan_geo = normalize_legacy_wan_geo(legacy_device)
-            if wan_geo:
-                device_dict["wan_geo"] = wan_geo
-            speedtest = normalize_legacy_speedtest(legacy_device)
-            if speedtest is not None:
-                device_dict["speedtest"] = speedtest
+        merge_legacy_wan_fields(device_dict, legacy_device)
 
     @classmethod
     def _merge_legacy_storage_data(
@@ -1525,6 +1525,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                     device[field] = value
             if isinstance(active_wan := previous.get("active_wan"), dict):
                 device["active_wan"] = active_wan
+            if isinstance(active_link := previous.get("active_wan_link"), bool):
+                device["active_wan_link"] = active_link
             if isinstance(wan_ip := previous.get("wan_ip"), str):
                 device["wan_ip"] = wan_ip
             if isinstance(wan_ipv6 := previous.get("wan_ipv6"), str):
@@ -2234,6 +2236,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                     ),
                     "last_update": datetime.now(tz=UTC),
                 }
+                self._gateway_wan_poller.sync_from_snapshot(
+                    self.data,
+                    self._resolve_gateway_legacy_site_name,
+                )
+                self._record_poll_success()
                 return self.data
 
             _LOGGER.debug(
@@ -2248,6 +2255,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             legacy_site_names = self.config_coordinator.legacy_site_names
 
             # Process all sites in parallel
+            poll_started_at = time.monotonic()
             tasks = [
                 self._process_site(site_id, legacy_site_names.get(site_id))
                 for site_id in site_ids
@@ -2385,6 +2393,14 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             # Compute per-port byte rates from deltas
             sections["stats"] = self._compute_port_rates(sections["stats"])
 
+            # Preserve any gateway fast-poll WAN sample fetched after this poll
+            # started so an older full refresh never reverts a failover or drop.
+            preserved = self._gateway_wan_poller.reapply_newer_samples(
+                sections, since=poll_started_at
+            )
+            sections["devices"] = preserved["devices"]
+            sections["stats"] = preserved["stats"]
+
             # Build the read model from the final, enriched maps. It is a
             # new map each refresh: WebSocket change detection compares by
             # identity. A failed refresh never gets here, so the last
@@ -2449,6 +2465,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 len(site_ids),
             )
 
+            self._gateway_wan_poller.sync_from_snapshot(
+                self.data,
+                self._resolve_gateway_legacy_site_name,
+            )
+            self._record_poll_success()
             return self.data
 
         except UniFiAuthenticationError as err:
