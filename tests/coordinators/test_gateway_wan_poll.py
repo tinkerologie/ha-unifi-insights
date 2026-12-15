@@ -189,6 +189,7 @@ def test_apply_gateway_wan_sample_copy_on_write_and_failover() -> None:
                     "features": ["gateway"],
                     "state": "ONLINE",
                     "wan_ip": "203.0.113.10",
+                    "wan_ipv6": "2606:4700:4700::1111",
                     "active_wan": {
                         "id": "wan1",
                         "display_name": "WAN1",
@@ -259,7 +260,32 @@ def test_apply_gateway_wan_sample_copy_on_write_and_failover() -> None:
     gw = after_failover["devices"]["site-1"]["gw-1"]
     assert gw["active_wan"]["id"] == "WAN3"
     assert gw["wan_ip"] == "198.51.100.20"
+    assert "wan_ipv6" not in gw
     assert gw["active_wan_link"] is True
+
+    # Failover sample with IPv6 updates wan_ipv6 cleanly
+    with_ipv6 = apply_gateway_wan_sample(
+        after_failover,
+        site_id="site-1",
+        device_id="gw-1",
+        legacy_device={
+            **_gateway_legacy_payload(
+                uplink_ip="198.51.100.20",
+                uplink_name="wan3",
+                wan1_up=False,
+                wan3_up=True,
+            ),
+            "wan3": {
+                "up": True,
+                "ip": "198.51.100.20",
+                "ipv6": ["2606:4700:4700::3333"],
+                "ifname": "eth10",
+                "name": "WAN3",
+            },
+        },
+    )
+    assert with_ipv6 is not None
+    assert with_ipv6["devices"]["site-1"]["gw-1"]["wan_ipv6"] == "2606:4700:4700::3333"
     gw_facts = after_failover[NETWORK_FACTS_KEY]["site-1"].devices["gw-1"]
     assert gw_facts.rx_bps == pytest.approx(2_000_000.0)
     assert gw_facts.tx_bps == pytest.approx(400_000.0)
@@ -483,13 +509,34 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     poller._handle_tick()
     assert network_client.devices.get_legacy_device_stats.await_count == calls_before
 
-    # Connection error also backs off without disabling
+    # Connection error also backs off without disabling, and long outages never overflow
     poller._backoff_until = 0.0
+    poller._consecutive_failures = 1500
     network_client.devices.get_legacy_device_stats = AsyncMock(
         side_effect=UniFiConnectionError("blip")
     )
     await poller.async_poll_once()
     assert poller.is_disabled is False
+    assert poller._backoff_until > 0.0
+
+    # reapply_newer_samples keeps fast-poll state over an older full refresh
+    stale_full_refresh: dict[str, Any] = {
+        "devices": {
+            "site-1": {
+                "gw-1": {
+                    "id": "gw-1",
+                    "macAddress": "aa:bb:cc:dd:ee:01",
+                    "features": ["gateway"],
+                    "active_wan_link": False,
+                }
+            }
+        },
+        "stats": {"site-1": {"gw-1": {}}},
+    }
+    preserved = poller.reapply_newer_samples(stale_full_refresh, since=0.0)
+    assert preserved["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
+    unmodified = poller.reapply_newer_samples(stale_full_refresh, since=1e18)
+    assert unmodified["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
 
     # Overlapping in-flight task is skipped by tick
     poller._backoff_until = 0.0

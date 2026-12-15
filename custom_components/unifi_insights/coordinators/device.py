@@ -2255,6 +2255,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             legacy_site_names = self.config_coordinator.legacy_site_names
 
             # Process all sites in parallel
+            poll_started_at = time.monotonic()
             tasks = [
                 self._process_site(site_id, legacy_site_names.get(site_id))
                 for site_id in site_ids
@@ -2391,6 +2392,14 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
             # Compute per-port byte rates from deltas
             sections["stats"] = self._compute_port_rates(sections["stats"])
+
+            # Preserve any gateway fast-poll WAN sample fetched after this poll
+            # started so an older full refresh never reverts a failover or drop.
+            preserved = self._gateway_wan_poller.reapply_newer_samples(
+                sections, since=poll_started_at
+            )
+            sections["devices"] = preserved["devices"]
+            sections["stats"] = preserved["stats"]
 
             # Build the read model from the final, enriched maps. It is a
             # new map each refresh: WebSocket change detection compares by

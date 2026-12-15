@@ -333,17 +333,46 @@ async def test_protect_coordinator_backoff_syncs_reconcile_timer(
         assert protect_coord.update_interval == timedelta(seconds=120)
         assert protect_coord._sensor_reconcile_interval == timedelta(seconds=120)
 
-        # Recovery: 3 consecutive clean polls restore 60s on coordinator + timer
+        # Non-backoff errors (NVR connection blips) do not count as clean recovery
         empty_result = MagicMock(records=[], complete=True)
         protect_client.cameras.get_all_result = AsyncMock(return_value=empty_result)
         protect_client.lights.get_all_result = AsyncMock(return_value=empty_result)
         protect_client.sensors.get_all_result = AsyncMock(return_value=empty_result)
-        protect_client.nvr.get = AsyncMock(return_value={"id": "nvr-1"})
-
+        protect_client.nvr.get = AsyncMock(
+            side_effect=UniFiConnectionError("transient nvr blip")
+        )
         for _ in range(3):
             await protect_coord._async_update_data()
+        assert protect_coord.update_interval == timedelta(seconds=120)
+
+        # Clean independent reconcile ticks restore 60s when full polls pause
+        protect_client.nvr.get = AsyncMock(return_value={"id": "nvr-1"})
+        protect_coord._reconcile_sirens = AsyncMock()  # type: ignore[method-assign]
+        protect_coord._reconcile_external_arm_profiles = AsyncMock()  # type: ignore[method-assign]
+        for _ in range(3):
+            await protect_coord._reconcile_sensor_refresh()
 
         assert protect_coord.update_interval == timedelta(seconds=60)
         assert protect_coord._sensor_reconcile_interval == timedelta(seconds=60)
+
+        # Repeated timeouts on independent reconcile ticks also trigger backoff
+        protect_client.sensors.get_all_result = AsyncMock(
+            side_effect=UniFiTimeoutError("reconcile timeout")
+        )
+        await protect_coord._reconcile_sensor_refresh()
+        assert protect_coord.update_interval == timedelta(seconds=60)
+        await protect_coord._reconcile_sensor_refresh()
+        assert protect_coord.update_interval == timedelta(seconds=120)
+        assert protect_coord._sensor_reconcile_interval == timedelta(seconds=120)
+
+        # Base coordinator with adaptive_backoff=False treats record calls as no-ops
+        config_coord = UnifiInsightsConfigCoordinator(
+            hass=hass,
+            network_client=network_client,
+            protect_client=None,
+            entry=entry,
+        )
+        config_coord._record_poll_success()
+        config_coord._record_poll_failure(UniFiTimeoutError("ignored"))
     finally:
         protect_coord._stop_sensor_reconcile_timer()

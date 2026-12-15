@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import timedelta
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -64,6 +66,26 @@ def extract_retry_after_seconds(err: Exception) -> float | None:
     ):
         return float(retry_after)
     return None
+
+
+@dataclass
+class PollOutcome:
+    """Track absorbed fetch errors in one coordinator poll or reconcile cycle."""
+
+    backoff_error: Exception | None = None
+    had_error: bool = False
+
+    def note_error(self, err: Exception) -> None:
+        """Record an absorbed error, capturing the first backoff-eligible one."""
+        self.had_error = True
+        if self.backoff_error is None and is_backoff_eligible_error(err):
+            self.backoff_error = err
+
+
+ACTIVE_POLL_OUTCOME: ContextVar[PollOutcome | None] = ContextVar(
+    "unifi_insights_active_poll_outcome",
+    default=None,
+)
 
 
 class AdaptivePollBackoff:

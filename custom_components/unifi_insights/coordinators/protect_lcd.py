@@ -273,6 +273,8 @@ async def async_set_protect_lcd_message(
                 camera_id,
                 err,
             )
-        else:
-            lcd_dict = _extract_lcd_dict(refreshed_camera)
+            # Do not overwrite state with None when readback failed: the write
+            # succeeded, so leave the previous state until the next read/frame.
+            return
+        lcd_dict = _extract_lcd_dict(refreshed_camera)
     publish_overlay("cameras", camera_id, {"lcdMessage": lcd_dict})

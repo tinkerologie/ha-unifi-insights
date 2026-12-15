@@ -644,12 +644,16 @@ async def test_lcd_services_routing_validation_and_modes(
             "text": "From GET",
         }
 
-        # Fallback GET failure does not turn an already-succeeded write into an error
+        # Fallback GET failure does not turn a succeeded write into an error or
+        # falsely clear the screen state to None.
         client1.cameras.get = AsyncMock(
             side_effect=UniFiResponseError("transient", status_code=503)
         )
         await protect1.async_set_lcd_message("cam-shared", "do_not_disturb")
-        assert protect1.data["cameras"]["cam-shared"]["lcdMessage"] is None
+        assert protect1.data["cameras"]["cam-shared"]["lcdMessage"] == {
+            "type": "CUSTOM_MESSAGE",
+            "text": "From GET",
+        }
 
         for bad_reset in (
             datetime(2026, 12, 14, 9, 0, 0),  # noqa: DTZ001

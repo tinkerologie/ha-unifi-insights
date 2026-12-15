@@ -172,10 +172,12 @@ def apply_gateway_wan_sample(
     wans = normalize_legacy_wans(dict(legacy_device))
     active_wan = normalize_legacy_active_wan(legacy_device)
     wan_ip = normalize_legacy_wan_ip(legacy_device, active_wan=active_wan)
+    wan_ipv6 = normalize_legacy_wan_ipv6(legacy_device, active_wan=active_wan)
     active_wan_link = normalize_legacy_active_wan_link(legacy_device)
-    clears_stale_field = has_uplink_block and (
+    clears_stale_field = (has_uplink_block or bool(wans)) and (
         (active_wan_link is None and "active_wan_link" in existing_device)
         or (wan_ip is None and "wan_ip" in existing_device)
+        or (wan_ipv6 is None and "wan_ipv6" in existing_device)
     )
 
     if (
@@ -184,6 +186,7 @@ def apply_gateway_wan_sample(
         and not wans
         and active_wan is None
         and wan_ip is None
+        and wan_ipv6 is None
         and active_wan_link is None
         and not clears_stale_field
     ):
@@ -200,6 +203,10 @@ def apply_gateway_wan_sample(
         new_device["wan_ip"] = wan_ip
     elif has_uplink_block or wans:
         new_device.pop("wan_ip", None)
+    if wan_ipv6 is not None:
+        new_device["wan_ipv6"] = wan_ipv6
+    elif has_uplink_block or wans:
+        new_device.pop("wan_ipv6", None)
     if active_wan_link is not None:
         new_device["active_wan_link"] = active_wan_link
     elif has_uplink_block or wans:
@@ -312,6 +319,7 @@ class GatewayWanFastPoller:
         self._task: asyncio.Task[None] | None = None
         self._consecutive_failures: int = 0
         self._backoff_until: float = 0.0
+        self._latest_samples: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
     @property
     def is_running(self) -> bool:
@@ -332,10 +340,40 @@ class GatewayWanFastPoller:
         if self._disabled:
             return
         self._targets = discover_gateway_targets(snapshot, resolve_legacy_site_name)
+        active_keys = {(target.site_id, target.device_id) for target in self._targets}
+        self._latest_samples = {
+            key: value
+            for key, value in self._latest_samples.items()
+            if key in active_keys
+        }
         if self._targets:
             self._start_timer()
         else:
             self._stop_timer()
+
+    def reapply_newer_samples(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        since: float,
+    ) -> dict[str, Any]:
+        """Reapply any fast-poll WAN sample started after ``since``."""
+        current = snapshot
+        for (site_id, device_id), (
+            sampled_at,
+            legacy_device,
+        ) in self._latest_samples.items():
+            if sampled_at < since:
+                continue
+            updated = apply_gateway_wan_sample(
+                current,
+                site_id=site_id,
+                device_id=device_id,
+                legacy_device=legacy_device,
+            )
+            if updated is not None:
+                current = updated
+        return current
 
     def _start_timer(self) -> None:
         """Start the 5-second fast-poll timer if not already running."""
@@ -374,8 +412,9 @@ class GatewayWanFastPoller:
         if self._disabled or not self._targets:
             return
 
-        samples: list[tuple[GatewayTarget, dict[str, Any]]] = []
+        samples: list[tuple[GatewayTarget, float, dict[str, Any]]] = []
         for target in self._targets:
+            sampled_at = time.monotonic()
             try:
                 legacy_device = (
                     await self._network_client.devices.get_legacy_device_stats(
@@ -396,9 +435,9 @@ class GatewayWanFastPoller:
                     )
                     return
                 self._consecutive_failures += 1
+                exponent = min(self._consecutive_failures - 1, 10)
                 delay = min(
-                    _FAST_POLL_BASE_BACKOFF_SECONDS
-                    * (2 ** (self._consecutive_failures - 1)),
+                    _FAST_POLL_BASE_BACKOFF_SECONDS * (2**exponent),
                     _FAST_POLL_MAX_BACKOFF_SECONDS,
                 )
                 self._backoff_until = time.monotonic() + delay
@@ -410,7 +449,7 @@ class GatewayWanFastPoller:
                 return
 
             if isinstance(legacy_device, dict) and legacy_device:
-                samples.append((target, legacy_device))
+                samples.append((target, sampled_at, legacy_device))
 
         self._consecutive_failures = 0
         self._backoff_until = 0.0
@@ -421,7 +460,11 @@ class GatewayWanFastPoller:
         # concurrent DeviceCoordinator refresh or overlay is never clobbered (ADR-013).
         current_snapshot = self._get_data()
         updated = False
-        for target, legacy_device in samples:
+        for target, sampled_at, legacy_device in samples:
+            self._latest_samples[(target.site_id, target.device_id)] = (
+                sampled_at,
+                legacy_device,
+            )
             next_snapshot = apply_gateway_wan_sample(
                 current_snapshot,
                 site_id=target.site_id,
