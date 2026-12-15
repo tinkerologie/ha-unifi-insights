@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-15
+
 ### Added
 
 - Add Protect doorbell LCD message support for verified LCD-capable doorbells (`UVC G4 Doorbell`, `UVC G4 Doorbell Pro`, `UVC G4 Doorbell Pro PoE`, `UVC G6 Pro Entry`): capability-based **LCD message** (`lcd_message`) enum sensor reporting `none` when idle, `unifi_insights.set_lcd_message` action supporting `do_not_disturb`, `leave_package_at_door`, `custom_message` (1–40 chars), and `image` (console-validated) with `default`/`never`/`timed` expiration modes, response-only `unifi_insights.list_lcd_images` action, wholesale `lcdMessage` reconciliation across writes and partial WebSocket updates, and diagnostics redaction of custom LCD text. [#497](https://github.com/tinkerologie/ha-unifi-insights/issues/497)
