@@ -543,15 +543,16 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     preserved = poller.reconcile_full_refresh(
         stale_full_refresh,
         device_legacy_seqs={("site-1", "gw-1"): 1},
-        poll_start_seq=0,
+        fallback_published_seqs={},
     )
     assert preserved["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
 
-    # Live fast sample fetched during a refresh whose legacy read failed wins
+    # Live fast sample published during a refresh whose legacy read failed wins
+    # (even when the fast request started before the full refresh began)
     preserved_on_failure = poller.reconcile_full_refresh(
         stale_full_refresh,
         device_legacy_seqs={},
-        poll_start_seq=0,
+        fallback_published_seqs={("site-1", "gw-1"): 1},
     )
     assert preserved_on_failure["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
 
@@ -560,7 +561,7 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     kept_full = poller.reconcile_full_refresh(
         stale_full_refresh,
         device_legacy_seqs={("site-1", "gw-1"): newer_seq},
-        poll_start_seq=poller.current_wan_seq,
+        fallback_published_seqs=poller.published_seqs_snapshot(),
     )
     assert kept_full["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
 
@@ -568,7 +569,7 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     failed_after_newer = poller.reconcile_full_refresh(
         stale_full_refresh,
         device_legacy_seqs={},
-        poll_start_seq=newer_seq,
+        fallback_published_seqs=poller.published_seqs_snapshot(),
     )
     assert failed_after_newer["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
 
@@ -583,13 +584,41 @@ async def test_gateway_wan_fast_poller_local_remote_backoff_and_shutdown(
     assert len(published) == published_before
     poller._wan_seq = newer_seq + 1
 
-    # Pre-poll fast sample is retired (not reused indefinitely) when legacy fails
-    await poller.async_poll_once()
-    pre_poll_seq = poller.current_wan_seq
+    # Fast request that started BEFORE full refresh began, then published AFTER
+    # full refresh copied its fallback state (legacy failed), MUST be preserved!
+    fallback_before_fast = poller.published_seqs_snapshot()
+    fast_gate = asyncio.Event()
+
+    async def _gated_fast_stats(*_args: Any) -> dict[str, Any]:
+        await fast_gate.wait()
+        return _gateway_legacy_payload(uplink_up=True)
+
+    network_client.devices.get_legacy_device_stats = AsyncMock(
+        side_effect=_gated_fast_stats
+    )
+    in_flight_fast = asyncio.create_task(poller.async_poll_once())
+    await asyncio.sleep(0)
+    # Full refresh starts while in_flight_fast already grabbed its sequence number
+    fallback_during_fast = poller.published_seqs_snapshot()
+    assert fallback_during_fast == fallback_before_fast
+    fast_gate.set()
+    await in_flight_fast
+    preserved_started_early = poller.reconcile_full_refresh(
+        stale_full_refresh,
+        device_legacy_seqs={},
+        fallback_published_seqs=fallback_during_fast,
+    )
+    assert (
+        preserved_started_early["devices"]["site-1"]["gw-1"]["active_wan_link"] is True
+    )
+
+    # Pre-poll fast sample already published before full refresh started is
+    # retired (not reused indefinitely) when legacy fails
+    already_published = poller.published_seqs_snapshot()
     not_reused = poller.reconcile_full_refresh(
         stale_full_refresh,
         device_legacy_seqs={},
-        poll_start_seq=pre_poll_seq,
+        fallback_published_seqs=already_published,
     )
     assert not_reused["devices"]["site-1"]["gw-1"]["active_wan_link"] is False
 

@@ -339,10 +339,9 @@ class GatewayWanFastPoller:
         self._published_wan_seq: dict[tuple[str, str], int] = {}
         self._latest_samples: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
 
-    @property
-    def current_wan_seq(self) -> int:
-        """Return the latest WAN sequence number issued so far."""
-        return self._wan_seq
+    def published_seqs_snapshot(self) -> dict[tuple[str, str], int]:
+        """Return a snapshot of the latest committed WAN sequence per gateway."""
+        return dict(self._published_wan_seq)
 
     def next_wan_seq(self) -> int:
         """Return a strictly increasing sequence number for a WAN read."""
@@ -389,7 +388,7 @@ class GatewayWanFastPoller:
         snapshot: dict[str, Any],
         *,
         device_legacy_seqs: Mapping[tuple[str, str], int],
-        poll_start_seq: int = 0,
+        fallback_published_seqs: Mapping[tuple[str, str], int] | None = None,
     ) -> dict[str, Any]:
         """
         Reconcile a full DeviceCoordinator refresh against fast-poll WAN samples.
@@ -400,9 +399,13 @@ class GatewayWanFastPoller:
           fast-poll sample has a higher sequence, re-apply the newer fast-poll
           sample so the full refresh never reverts a failover or link drop.
         - When a gateway's full legacy read failed or omitted it
-          (``full_seq == 0``), re-apply a fast-poll sample ONLY when it was
-          fetched *during* this refresh (``latest_seq > poll_start_seq``) so
-          failed legacy reads never resurrect superseded samples or hold stale
+          (``full_seq == 0``), compare against ``fallback_published_seqs`` (the
+          published WAN sequence captured when the full refresh started, before
+          ``_reuse_previous_wans`` copied fallback state): re-apply a fast-poll
+          sample when it was published *during* this refresh
+          (``latest_seq > fallback_seq``) even if the request started just
+          before the full refresh began, while retiring pre-existing samples so
+          failed legacy reads never resurrect superseded state or hold stale
           WAN state past ``DeviceCoordinator``'s bounded reuse window.
         - Whenever a full refresh supersedes or retires a fast-poll sample,
           remove it from ``_latest_samples`` and advance ``_published_wan_seq``
@@ -413,7 +416,12 @@ class GatewayWanFastPoller:
         for key in all_keys:
             site_id, device_id = key
             full_seq = device_legacy_seqs.get(key, 0)
-            effective_seq = full_seq if full_seq > 0 else poll_start_seq
+            fallback_seq = (
+                fallback_published_seqs.get(key, 0)
+                if fallback_published_seqs is not None
+                else 0
+            )
+            effective_seq = full_seq if full_seq > 0 else fallback_seq
             latest = self._latest_samples.get(key)
             if latest is not None and latest[0] > effective_seq:
                 updated = apply_gateway_wan_sample(
