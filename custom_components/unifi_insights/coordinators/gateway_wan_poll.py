@@ -339,6 +339,11 @@ class GatewayWanFastPoller:
         self._published_wan_seq: dict[tuple[str, str], int] = {}
         self._latest_samples: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
 
+    @property
+    def current_wan_seq(self) -> int:
+        """Return the latest WAN sequence number issued so far."""
+        return self._wan_seq
+
     def next_wan_seq(self) -> int:
         """Return a strictly increasing sequence number for a WAN read."""
         self._wan_seq += 1
@@ -384,26 +389,33 @@ class GatewayWanFastPoller:
         snapshot: dict[str, Any],
         *,
         device_legacy_seqs: Mapping[tuple[str, str], int],
+        poll_start_seq: int = 0,
     ) -> dict[str, Any]:
         """
         Reconcile a full DeviceCoordinator refresh against fast-poll WAN samples.
 
         Every gateway WAN read (full refresh or fast poll) takes a strictly
         increasing sequence from ``next_wan_seq()`` before its ``await``:
-        - When a fast-poll sample has a higher sequence than the full refresh's
-          legacy read for that gateway (or the legacy read failed/omitted it),
-          re-apply the newer fast-poll sample onto ``snapshot`` so the full
-          refresh never reverts a failover or link transition.
-        - Otherwise, advance ``_published_wan_seq`` to the full refresh's
-          sequence so any older in-flight fast poll is dropped on arrival.
+        - When a gateway's full legacy read succeeded (``full_seq > 0``) and a
+          fast-poll sample has a higher sequence, re-apply the newer fast-poll
+          sample so the full refresh never reverts a failover or link drop.
+        - When a gateway's full legacy read failed or omitted it
+          (``full_seq == 0``), re-apply a fast-poll sample ONLY when it was
+          fetched *during* this refresh (``latest_seq > poll_start_seq``) so
+          failed legacy reads never resurrect superseded samples or hold stale
+          WAN state past ``DeviceCoordinator``'s bounded reuse window.
+        - Whenever a full refresh supersedes or retires a fast-poll sample,
+          remove it from ``_latest_samples`` and advance ``_published_wan_seq``
+          (when ``full_seq > 0``) so late-arriving older fast polls are dropped.
         """
         current = snapshot
         all_keys = set(device_legacy_seqs) | set(self._latest_samples)
         for key in all_keys:
             site_id, device_id = key
             full_seq = device_legacy_seqs.get(key, 0)
+            effective_seq = full_seq if full_seq > 0 else poll_start_seq
             latest = self._latest_samples.get(key)
-            if latest is not None and latest[0] > full_seq:
+            if latest is not None and latest[0] > effective_seq:
                 updated = apply_gateway_wan_sample(
                     current,
                     site_id=site_id,
@@ -415,10 +427,12 @@ class GatewayWanFastPoller:
                 self._published_wan_seq[key] = max(
                     self._published_wan_seq.get(key, 0), latest[0]
                 )
-            elif full_seq > 0:
-                self._published_wan_seq[key] = max(
-                    self._published_wan_seq.get(key, 0), full_seq
-                )
+            else:
+                if full_seq > 0:
+                    self._published_wan_seq[key] = max(
+                        self._published_wan_seq.get(key, 0), full_seq
+                    )
+                self._latest_samples.pop(key, None)
         return current
 
     def _start_timer(self) -> None:

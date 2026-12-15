@@ -383,7 +383,7 @@ async def test_protect_coordinator_backoff_syncs_reconcile_timer(
 
 
 def test_poll_cycle_tracker_all_overlap_interleavings() -> None:
-    """PollCycleTracker covers optional errors, merges, and overlap cases."""
+    """PollCycleTracker covers optional errors, merges, and epoch settling."""
     # Optional non-backoff error (e.g. 400 on unsupported family) stays clean
     opt = PollOutcome()
     opt.note_error(UniFiResponseError("bad req", status_code=400), optional=True)
@@ -418,76 +418,113 @@ def test_poll_cycle_tracker_all_overlap_interleavings() -> None:
     successes: list[int] = []
     tracker = PollCycleTracker()
 
-    # 1. Reconcile finishes while full poll is active -> folds into full poll
-    full_outcome, full_tok = tracker.begin_full_poll()
-    rec_outcome, rec_tok, had_full, seq = tracker.begin_reconcile()
-    assert had_full is True
-    PollCycleTracker.note_error(err_429)
-    ACTIVE_POLL_OUTCOME.reset(rec_tok)
-    tracker.finish_reconcile(
-        rec_outcome,
-        had_full_poll=had_full,
-        start_seq=seq,
-        auth_failed=False,
-        record_failure=failures.append,
-        record_success=lambda: successes.append(1),
-    )
-    assert failures == []
-    assert full_outcome.backoff_error is err_429
-    tracker.mark_full_poll_backoff(recorded=True)
-    tracker.end_full_poll(full_tok)
-
-    # 2. Reconcile started before full poll, finishes after full poll with
-    # backoff already recorded -> no double count
-    rec2, rec2_tok, had2, seq2 = tracker.begin_reconcile()
-    _full2, full2_tok = tracker.begin_full_poll()
-    tracker.mark_full_poll_backoff(recorded=True)
-    tracker.end_full_poll(full2_tok)
-    rec2.note_error(err_429)
-    ACTIVE_POLL_OUTCOME.reset(rec2_tok)
-    tracker.finish_reconcile(
-        rec2,
-        had_full_poll=had2,
-        start_seq=seq2,
-        auth_failed=False,
-        record_failure=failures.append,
-        record_success=lambda: successes.append(1),
-    )
-    assert failures == []
-
-    # 3. Reconcile finishes after full poll ended WITHOUT backoff, while
-    # reconcile saw an unshared timeout -> recorded (not dropped!)
-    rec3, rec3_tok, had3, seq3 = tracker.begin_reconcile()
-    _full3, full3_tok = tracker.begin_full_poll()
-    tracker.mark_full_poll_backoff(recorded=False)
-    tracker.end_full_poll(full3_tok)
-    timeout_err = UniFiTimeoutError("post-poll nvr timeout")
-    rec3.note_error(timeout_err)
-    ACTIVE_POLL_OUTCOME.reset(rec3_tok)
-    tracker.finish_reconcile(
-        rec3,
-        had_full_poll=had3,
-        start_seq=seq3,
-        auth_failed=False,
-        record_failure=failures.append,
-        record_success=lambda: successes.append(1),
-    )
-    assert failures == [timeout_err]
-
-    # 4. Auth failure in reconcile skips backoff/recovery tracking
-    rec4, rec4_tok, had4, seq4 = tracker.begin_reconcile()
-    ACTIVE_POLL_OUTCOME.reset(rec4_tok)
-    tracker.finish_reconcile(
-        rec4,
-        had_full_poll=had4,
-        start_seq=seq4,
-        auth_failed=True,
+    # 1. Clean full poll finishes while overlapping reconcile is still running;
+    #    reconcile later times out -> no premature record_success(); fails once
+    rec1, rec1_tok = tracker.begin_cycle()
+    full1, full1_tok = tracker.begin_cycle()
+    tracker.finish_cycle(
+        full1,
+        full1_tok,
         record_failure=failures.append,
         record_success=lambda: successes.append(1),
     )
     assert successes == []
+    assert failures == []
+    timeout_err = UniFiTimeoutError("follow-up timeout")
+    rec1.note_error(timeout_err)
+    tracker.finish_cycle(
+        rec1,
+        rec1_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert successes == []
+    assert failures == [timeout_err]
 
-    # 5. merge_task_outcome with active caller merges both task_outcome and raised error
+    # 2. Full poll escalates timeout (already recorded backoff) while reconcile
+    #    also sees 429 -> epoch drains without double-counting failure
+    failures.clear()
+    rec2, rec2_tok = tracker.begin_cycle()
+    full2, full2_tok = tracker.begin_cycle()
+    tracker.record_cycle_exception(timeout_err, recorded_backoff=True)
+    tracker.finish_cycle(
+        full2,
+        full2_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    rec2.note_error(err_429)
+    tracker.finish_cycle(
+        rec2,
+        rec2_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert failures == []
+    assert successes == []
+
+    # 3. Full poll raises non-backoff connection error while reconcile is clean
+    #    -> epoch does NOT record a clean recovery success
+    rec3, rec3_tok = tracker.begin_cycle()
+    full3, full3_tok = tracker.begin_cycle()
+    tracker.record_cycle_exception(UniFiConnectionError("blip"))
+    tracker.finish_cycle(
+        full3,
+        full3_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    tracker.finish_cycle(
+        rec3,
+        rec3_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert failures == []
+    assert successes == []
+
+    # 4. Overlapping clean full poll + clean reconcile -> exactly ONE success
+    rec4, rec4_tok = tracker.begin_cycle()
+    full4, full4_tok = tracker.begin_cycle()
+    tracker.finish_cycle(
+        full4,
+        full4_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert successes == []
+    tracker.finish_cycle(
+        rec4,
+        rec4_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert successes == [1]
+
+    # 5. Auth failure aborts the epoch (neither failure nor recovery recorded)
+    successes.clear()
+    rec5, rec5_tok = tracker.begin_cycle()
+    full5, full5_tok = tracker.begin_cycle()
+    tracker.record_cycle_exception(
+        UniFiAuthenticationError("expired", status_code=401), auth_failed=True
+    )
+    tracker.finish_cycle(
+        full5,
+        full5_tok,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    tracker.finish_cycle(
+        rec5,
+        rec5_tok,
+        auth_failed=True,
+        record_failure=failures.append,
+        record_success=lambda: successes.append(1),
+    )
+    assert failures == []
+    assert successes == []
+
+    # 6. merge_task_outcome with active caller merges raised error
     caller = PollOutcome()
     ctok = ACTIVE_POLL_OUTCOME.set(caller)
     try:
@@ -500,7 +537,7 @@ def test_poll_cycle_tracker_all_overlap_interleavings() -> None:
 async def test_protect_overlapping_reconcile_and_full_poll_records_backoff_once(
     hass: HomeAssistant,
 ) -> None:
-    """Full poll joining an in-flight reconcile sensor task never drops timeout."""
+    """Overlapping full poll + reconcile follow-up timeout preserves failure streak."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_REMOTE},
@@ -531,28 +568,55 @@ async def test_protect_overlapping_reconcile_and_full_poll_records_backoff_once(
     protect_coord._reconcile_sirens = AsyncMock()  # type: ignore[method-assign]
     protect_coord._reconcile_external_arm_profiles = AsyncMock()  # type: ignore[method-assign]
 
-    for expected_interval in (timedelta(seconds=60), timedelta(seconds=120)):
-        in_fetch = asyncio.Event()
-        release = asyncio.Event()
+    # Burst 1: shared sensor task times out while both reconcile and full poll await it
+    in_fetch = asyncio.Event()
+    release = asyncio.Event()
 
-        async def _gated_sensor_timeout(
-            _in: asyncio.Event = in_fetch,
-            _rel: asyncio.Event = release,
-        ) -> MagicMock:
-            _in.set()
-            await _rel.wait()
-            err_msg = "timeout"
-            raise UniFiTimeoutError(err_msg)
+    async def _gated_sensor_timeout() -> MagicMock:
+        in_fetch.set()
+        await release.wait()
+        err_msg = "timeout"
+        raise UniFiTimeoutError(err_msg)
 
-        protect_client.sensors.get_all_result = AsyncMock(
-            side_effect=_gated_sensor_timeout
-        )
-        reconcile_task = asyncio.create_task(protect_coord._reconcile_sensor_refresh())
-        await in_fetch.wait()
-        # Start full poll while reconcile's sensor task is paused in flight
-        full_poll_task = asyncio.create_task(protect_coord._async_update_data())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        release.set()
-        await asyncio.gather(reconcile_task, full_poll_task)
-        assert protect_coord.update_interval == expected_interval
+    protect_client.sensors.get_all_result = AsyncMock(side_effect=_gated_sensor_timeout)
+    reconcile_task = asyncio.create_task(protect_coord._reconcile_sensor_refresh())
+    await in_fetch.wait()
+    full_poll_task = asyncio.create_task(protect_coord._async_update_data())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(reconcile_task, full_poll_task)
+    assert protect_coord.update_interval == timedelta(seconds=60)
+
+    # Burst 2: reconcile fetch #1 succeeds, full poll joins it (scheduling follow-up
+    # fetch #2) and finishes cleanly BEFORE follow-up fetch #2 times out. The clean
+    # full poll must not clear burst 1's failure count, so burst 2 hits 120s backoff!
+    in_first = asyncio.Event()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    calls = 0
+
+    async def _succeed_then_timeout() -> MagicMock:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            in_first.set()
+            await release_first.wait()
+            return empty_result
+        await release_second.wait()
+        err_msg = "follow-up timeout"
+        raise UniFiTimeoutError(err_msg)
+
+    protect_client.sensors.get_all_result = AsyncMock(side_effect=_succeed_then_timeout)
+    rec_task2 = asyncio.create_task(protect_coord._reconcile_sensor_refresh())
+    await in_first.wait()
+    full_task2 = asyncio.create_task(protect_coord._async_update_data())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release_first.set()
+    # Full poll completes cleanly while reconcile's follow-up fetch #2 is still gated
+    await full_task2
+    assert protect_coord.update_interval == timedelta(seconds=60)
+    release_second.set()
+    await rec_task2
+    assert protect_coord.update_interval == timedelta(seconds=120)

@@ -109,91 +109,82 @@ ACTIVE_POLL_OUTCOME: ContextVar[PollOutcome | None] = ContextVar(
 
 class PollCycleTracker:
     """
-    Coordinate absorbed error and backoff tracking across overlapping poll paths.
+    Settle overlapping coordinator poll and reconcile cycles as a single epoch.
 
-    Full coordinator polls and independent reconcile-timer ticks can overlap
-    and share an in-flight sensor-refresh task. This tracker ensures:
-    - Errors absorbed in a shared task merge into every awaiting caller's cycle.
-    - Reconcile ticks overlapping an active full poll fold into that full poll
-      so neither failures nor clean recovery ticks are double-counted.
-    - Backoff-eligible errors discovered by an overlapping reconcile tick after
-      a full poll ended without recording backoff are never lost.
+    Full coordinator polls and independent reconcile-timer ticks routinely
+    overlap and share an in-flight sensor-refresh task (whose owner may also
+    run a pending follow-up fetch after the full poll finishes). Settling an
+    epoch only when the last active cycle finishes guarantees:
+    - A clean full poll cannot reset ``consecutive_failures`` before an
+      overlapping reconcile follow-up fetch finishes or times out.
+    - Overlapping cycles never double-count failures or clean recovery ticks.
+    - Backoff-eligible errors in any shared or unshared fetch are never lost.
     """
 
     def __init__(self) -> None:
-        """Initialize cycle tracking state."""
-        self._full_poll_outcome: PollOutcome | None = None
-        self._full_poll_seq: int = 0
-        self._last_full_poll_recorded_backoff: bool = False
+        """Initialize epoch tracking state."""
+        self._active_cycles: int = 0
+        self._epoch_outcome: PollOutcome = PollOutcome()
+        self._epoch_recorded_backoff: bool = False
+        self._epoch_aborted_for_auth: bool = False
 
-    def begin_full_poll(self) -> tuple[PollOutcome, Token[PollOutcome | None]]:
-        """Start tracking a full poll cycle and bind its ContextVar."""
+    def begin_cycle(self) -> tuple[PollOutcome, Token[PollOutcome | None]]:
+        """Join or open an overlap epoch and bind this cycle's ContextVar."""
+        if self._active_cycles == 0:
+            self._epoch_outcome = PollOutcome()
+            self._epoch_recorded_backoff = False
+            self._epoch_aborted_for_auth = False
+        self._active_cycles += 1
         outcome = PollOutcome()
         token = ACTIVE_POLL_OUTCOME.set(outcome)
-        self._full_poll_seq += 1
-        self._full_poll_outcome = outcome
-        self._last_full_poll_recorded_backoff = False
         return outcome, token
 
-    def mark_full_poll_backoff(self, *, recorded: bool) -> None:
-        """Record whether the active full poll already recorded a backoff error."""
-        self._last_full_poll_recorded_backoff = recorded
-
-    def end_full_poll(self, token: Token[PollOutcome | None]) -> None:
-        """Clear the active full poll cycle and restore the ContextVar."""
-        self._full_poll_outcome = None
-        ACTIVE_POLL_OUTCOME.reset(token)
-
-    def begin_reconcile(
+    def record_cycle_exception(
         self,
-    ) -> tuple[PollOutcome, Token[PollOutcome | None], bool, int]:
-        """Start tracking an independent reconcile-timer cycle."""
-        had_full_poll = self._full_poll_outcome is not None
-        start_seq = self._full_poll_seq
-        outcome = PollOutcome()
-        token = ACTIVE_POLL_OUTCOME.set(outcome)
-        return outcome, token, had_full_poll, start_seq
-
-    def finish_reconcile(
-        self,
-        outcome: PollOutcome,
+        err: Exception,
         *,
-        had_full_poll: bool,
-        start_seq: int,
-        auth_failed: bool,
-        record_failure: Callable[[Exception], None],
-        record_success: Callable[[], None],
+        recorded_backoff: bool = False,
+        auth_failed: bool = False,
     ) -> None:
-        """Finalize a reconcile tick without dropping errors or double-counting."""
+        """Record an escaping cycle exception on the active epoch."""
         if auth_failed:
+            self._epoch_aborted_for_auth = True
             return
-        if self._full_poll_outcome is not None:
-            self._full_poll_outcome.merge(outcome)
-            return
-        if not had_full_poll and self._full_poll_seq == start_seq:
-            self.finish_outcome(
-                outcome,
-                record_failure=record_failure,
-                record_success=record_success,
-            )
-            return
-        if (
-            outcome.backoff_error is not None
-            and not self._last_full_poll_recorded_backoff
-        ):
-            record_failure(outcome.backoff_error)
+        self._epoch_outcome.note_error(err)
+        if recorded_backoff:
+            self._epoch_recorded_backoff = True
 
-    @staticmethod
-    def finish_outcome(
+    def finish_cycle(
+        self,
         outcome: PollOutcome,
+        token: Token[PollOutcome | None],
         *,
+        auth_failed: bool = False,
         record_failure: Callable[[Exception], None],
         record_success: Callable[[], None],
     ) -> None:
-        """Apply backoff or clean-recovery tracking for one completed cycle."""
-        if outcome.backoff_error is not None:
-            record_failure(outcome.backoff_error)
-        elif not outcome.had_error:
+        """Close one cycle and settle backoff/recovery when the epoch drains."""
+        ACTIVE_POLL_OUTCOME.reset(token)
+        self._epoch_outcome.merge(outcome)
+        if auth_failed:
+            self._epoch_aborted_for_auth = True
+        self._active_cycles = max(0, self._active_cycles - 1)
+        if self._active_cycles > 0:
+            return
+
+        epoch = self._epoch_outcome
+        recorded_backoff = self._epoch_recorded_backoff
+        aborted_for_auth = self._epoch_aborted_for_auth
+        self._epoch_outcome = PollOutcome()
+        self._epoch_recorded_backoff = False
+        self._epoch_aborted_for_auth = False
+
+        if aborted_for_auth:
+            return
+        if epoch.backoff_error is not None:
+            if not recorded_backoff:
+                record_failure(epoch.backoff_error)
+        elif not epoch.had_error:
             record_success()
 
     @staticmethod

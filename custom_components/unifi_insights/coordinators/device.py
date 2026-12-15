@@ -2247,6 +2247,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             legacy_site_names = self.config_coordinator.legacy_site_names
 
             # Process all sites in parallel
+            poll_start_seq = self._gateway_wan_poller.current_wan_seq
             device_legacy_seqs: dict[tuple[str, str], int] = {}
             tasks = [
                 self._process_site(
@@ -2392,7 +2393,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             # Reconcile gateway WAN state by request sequence so neither an
             # older full refresh nor a slow fast poll overwrites a newer reading.
             preserved = self._gateway_wan_poller.reconcile_full_refresh(
-                sections, device_legacy_seqs=device_legacy_seqs
+                sections,
+                device_legacy_seqs=device_legacy_seqs,
+                poll_start_seq=poll_start_seq,
             )
             sections["devices"] = preserved["devices"]
             sections["stats"] = preserved["stats"]

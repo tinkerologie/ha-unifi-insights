@@ -685,7 +685,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
 
     async def _reconcile_sensor_refresh(self) -> None:
         """Run periodic reconcile-timer refresh, routing auth failures to reauth."""
-        outcome, token, had_full_poll, start_seq = self._poll_cycles.begin_reconcile()
+        outcome, token = self._poll_cycles.begin_cycle()
         auth_failed = False
         try:
             await self._reconcile_nvr_arm_mode()
@@ -697,15 +697,13 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             await self._reconcile_sirens()
             await self._reconcile_external_arm_profiles()
         finally:
-            ACTIVE_POLL_OUTCOME.reset(token)
-        self._poll_cycles.finish_reconcile(
-            outcome,
-            had_full_poll=had_full_poll,
-            start_seq=start_seq,
-            auth_failed=auth_failed,
-            record_failure=self._record_poll_failure,
-            record_success=self._record_poll_success,
-        )
+            self._poll_cycles.finish_cycle(
+                outcome,
+                token,
+                auth_failed=auth_failed,
+                record_failure=self._record_poll_failure,
+                record_success=self._record_poll_success,
+            )
 
     async def _reconcile_sirens(self) -> None:
         """Re-read sirens on the reconcile timer, notifying listeners on change."""
@@ -991,7 +989,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             _LOGGER.debug("Protect coordinator: No Protect client available")
             return self.data
 
-        outcome, token = self._poll_cycles.begin_full_poll()
+        outcome, token = self._poll_cycles.begin_cycle()
         try:
             _LOGGER.debug("Protect coordinator: Fetching Protect data")
 
@@ -1046,34 +1044,35 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
                 len(self.data["speakers"]),
             )
 
-            self._poll_cycles.mark_full_poll_backoff(
-                recorded=outcome.backoff_error is not None
-            )
-            self._poll_cycles.finish_outcome(
-                outcome,
-                record_failure=self._record_poll_failure,
-                record_success=self._record_poll_success,
-            )
             return self.data
 
-        except ConfigEntryAuthFailed:
+        except ConfigEntryAuthFailed as err:
+            self._poll_cycles.record_cycle_exception(err, auth_failed=True)
             raise
         except UniFiAuthenticationError as err:
+            self._poll_cycles.record_cycle_exception(err, auth_failed=True)
             self._handle_auth_error(err)
         except UniFiConnectionError as err:
+            self._poll_cycles.record_cycle_exception(err)
             self._handle_connection_error(err)
         except UniFiTimeoutError as err:
-            self._poll_cycles.mark_full_poll_backoff(recorded=True)
+            self._poll_cycles.record_cycle_exception(err, recorded_backoff=True)
             self._handle_timeout_error(err)
         except UniFiResponseError as err:
-            self._poll_cycles.mark_full_poll_backoff(
-                recorded=is_backoff_eligible_error(err)
+            self._poll_cycles.record_cycle_exception(
+                err, recorded_backoff=is_backoff_eligible_error(err)
             )
             self._handle_response_error(err)
         except Exception as err:
+            self._poll_cycles.record_cycle_exception(err)
             self._handle_generic_error(err)
         finally:
-            self._poll_cycles.end_full_poll(token)
+            self._poll_cycles.finish_cycle(
+                outcome,
+                token,
+                record_failure=self._record_poll_failure,
+                record_success=self._record_poll_success,
+            )
 
         # Should never reach here due to raises above
         return self.data  # pragma: no cover
