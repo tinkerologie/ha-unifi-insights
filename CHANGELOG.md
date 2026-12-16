@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Bump frontend `vite` from `8.4.1` to `8.4.2` and rebuild the bundled `topology-card.js` frontend asset.
+
 ## [2026.12.5] - 2026-12-16
 
 ### Fixed
