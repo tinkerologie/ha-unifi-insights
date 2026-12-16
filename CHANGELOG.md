@@ -7,15 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Bump frontend `vite` from `8.4.1` to `8.4.2` and rebuild the bundled `topology-card.js` frontend asset.
-
 ## [2026.12.5] - 2026-12-16
 
 ### Fixed
 
 - Preserve adaptive backoff error tracking across overlapping Protect full-poll and sensor-reconcile refreshes (attaching outcomes to shared sensor-refresh tasks and preventing missed backoff or double-counted recovery), and order gateway WAN reads between `DeviceCoordinator` and `GatewayWanFastPoller` by a strictly increasing request sequence so neither an older full refresh nor a late-arriving fast poll can overwrite a newer WAN reading. [#605](https://github.com/tinkerologie/ha-unifi-insights/issues/605)
+
+### Changed
+
+- Bump frontend `vite` from `8.4.1` to `8.4.2` and rebuild the bundled `topology-card.js` frontend asset.
 
 ## [2026.12.4] - 2026-12-15
 
