@@ -747,9 +747,12 @@ def test_card_device_ids_never_mac_shaped(name: str | None) -> None:
     assert "aabbcc" not in json.dumps(snapshot).lower().replace(":", "")
 
 
-@pytest.mark.parametrize("device_id", ["192.168.1.20", "fe80::1"])
-def test_card_device_ids_never_ip_shaped(device_id: str) -> None:
-    """A synthetic IP-shaped id is not sent and is not used as a name."""
+@pytest.mark.parametrize(
+    "device_id",
+    ["192.168.1.20", "fe80::1", "aabb.ccdd.eeff", "AABB:CCDD:EEFF", "aabb-ccdd-eeff"],
+)
+def test_card_device_ids_never_address_shaped(device_id: str) -> None:
+    """An IP or any-notation MAC id is not sent and is not used as a name."""
     data = _base_data()
     data["devices"]["site-1"][device_id] = {"type": "switch", "state": "OFFLINE"}
 

@@ -11,7 +11,6 @@ The shared contract helpers come first. The module does no I/O.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
@@ -28,7 +27,6 @@ from .const import AVAILABILITY_OPTIONAL, DOMAIN, TIMELINE_MAX_HOURS
 from .data_transforms import (
     client_connection_type,
     network_device,
-    normalize_mac,
     normalize_nvr_storage,
     site_device_facts,
     site_network_facts,
@@ -37,6 +35,7 @@ from .data_transforms import (
 from .topology import (
     UNKNOWN_DEVICE,
     first_present,
+    is_address,
     safe_name,
     site_display_name,
 )
@@ -176,16 +175,11 @@ def _card_device_id(device_id: str) -> str | None:
     """
     Return a device id a card may see, or None for an address-shaped one.
 
-    The device coordinator keys a legacy device without an id on its MAC, and
-    a synthetic id can be an IP address; neither may reach a card.
+    The device coordinator keys a legacy device without an id on its MAC (in
+    any notation), and a synthetic id can be an IP address; neither may reach
+    a card.
     """
-    if normalize_mac(device_id) is not None:
-        return None
-    try:
-        ipaddress.ip_address(device_id)
-    except ValueError:
-        return device_id
-    return None
+    return None if is_address(device_id) else device_id
 
 
 def build_site_health_snapshot(

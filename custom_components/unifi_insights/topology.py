@@ -357,17 +357,21 @@ def client_connection(client: Mapping[str, Any]) -> ClientConnection | None:
     return client_connection_type(client)
 
 
-# Strip address-shaped text from display labels.
+# Strip address-shaped text from display labels. MACs come as six two-digit
+# groups, three four-digit groups ("aabb.ccdd.eeff", "aabb:ccdd:eeff") or
+# twelve bare digits.
 _MAC_RE: Final = re.compile(
     r"(?<![0-9a-f])(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}"
-    r"|[0-9a-f]{4}(?:\.[0-9a-f]{4}){2}|[0-9a-f]{12})(?![0-9a-f])",
+    r"|[0-9a-f]{4}(?P<sep>[.:])[0-9a-f]{4}(?P=sep)[0-9a-f]{4}"
+    r"|[0-9a-f]{12})(?![0-9a-f])",
     re.IGNORECASE,
 )
-# IPv6 candidates must stand alone (not inside a word such as "Office::Cam")
-# and must parse as an address (so "10:30:15" is kept); see _strip_ipv6.
+# IPv6 candidates must stand alone (not inside a word such as "Office::Cam";
+# "_" counts as a separator) and must parse as an address (so "10:30:15" is
+# kept); see _strip_ipv6. Eight colons allow a trailing "::".
 _IPV6_RE: Final = re.compile(
-    r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}"
-    r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4})(?:%[\w.-]+)?(?![\w:])",
+    r"(?<![0-9a-z:])(?:[0-9a-f]{0,4}:){2,8}"
+    r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4})(?:%[\w.-]+)?(?![0-9a-z:])",
     re.IGNORECASE,
 )
 _IPV4_RE: Final = re.compile(r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
@@ -384,12 +388,24 @@ def _strip_ipv6(match: re.Match[str]) -> str:
     return ""
 
 
+def is_address(value: str) -> bool:
+    """Return True when ``value`` as a whole is a MAC or an IP address."""
+    if normalize_mac(value) is not None or _MAC_RE.fullmatch(value):
+        return True
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
 def safe_name(value: Any, fallback: str) -> str:
     """Return ``value`` with address-shaped text removed, or ``fallback``."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or is_address(value):
         return fallback
-    text = _MAC_RE.sub("", value)
-    text = _IPV6_RE.sub(_strip_ipv6, text)
+    # IPv6 first: a valid address can hold a MAC-shaped "aabb:ccdd:eeff" run.
+    text = _IPV6_RE.sub(_strip_ipv6, value)
+    text = _MAC_RE.sub("", text)
     text = _IPV4_RE.sub("", text)
     text = _EMPTY_PARENS_RE.sub("", text)
     text = _SPACES_RE.sub(" ", text).strip(" -")
