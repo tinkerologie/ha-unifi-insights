@@ -15,6 +15,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import DATA_DISPATCHER
 from pytest_homeassistant.common import (
     MockConfigEntry as MockConfigEntryForTest,
 )
@@ -29,6 +30,7 @@ from custom_components.unifi_insights.console_identity import (
 from custom_components.unifi_insights.const import (
     CONF_CONNECTION_TYPE,
     CONF_CONSOLE_ID,
+    CONF_OPTIONAL_DEVICES,
     CONNECTION_TYPE_CARRIER_FABRIC,
     DOMAIN,
 )
@@ -54,6 +56,8 @@ from custom_components.unifi_insights.websocket_api import (
     _generic_site_unavailable,
     _protect_collections,
     _RequestError,
+    async_refresh_policy_streams,
+    availability_policy_signal,
     ws_protect_subscribe,
     ws_site_health_subscribe,
     ws_topology_sources,
@@ -61,6 +65,7 @@ from custom_components.unifi_insights.websocket_api import (
 )
 from tests.fixtures.assertions import require_not_none
 from tests.fixtures.facade_data import with_sections
+from tests.fixtures.options_lifecycle import set_options
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -2972,3 +2977,144 @@ async def test_topology_subscription_tracks_selected_sites_port_details(
     _publish(init_integration, port_details={SITE: dict(ports)})
     facade.async_update_listeners()
     await _assert_no_event(client, 3)
+
+
+# --- Availability policy (#610): an in-place option change reaches the cards -
+
+_AP_OPTIONAL = {CONF_OPTIONAL_DEVICES: {SITE: ["uuid-ap"]}}
+
+
+async def _seed_offline_ap(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Seed the site with its access point offline, and let entities settle."""
+    devices = {**_seed(entry)["devices"][SITE]}
+    devices["uuid-ap"] = {**devices["uuid-ap"], "state": "OFFLINE"}
+    _publish_site(entry, "devices", devices)
+    _publish_site(entry, NETWORK_FACTS_KEY, build_site_network_facts(devices, {}))
+    entry.runtime_data.coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+
+async def _subscribe_to(
+    client: Any, entry: MockConfigEntry, command: str, msg_id: int = 1
+) -> dict[str, Any]:
+    """Subscribe with ``command`` and return the first snapshot."""
+    await client.send_json(
+        {
+            "id": msg_id,
+            "type": f"unifi_insights/{command}/subscribe",
+            "entry_id": entry.entry_id,
+            "site_id": SITE,
+        }
+    )
+    assert (await client.receive_json())["success"]
+    return (await client.receive_json())["event"]
+
+
+async def test_site_health_stream_pushes_on_in_place_policy_change(
+    hass: HomeAssistant, init_integration: MockConfigEntry, hass_ws_client
+) -> None:
+    """The open card turns healthy and back without a poll or a reload."""
+    await _seed_offline_ap(hass, init_integration)
+    runtime = init_integration.runtime_data
+    client = await hass_ws_client(hass)
+    first = await _subscribe_to(client, init_integration, "site_health")
+    assert first["health"] == {"level": "degraded", "reasons": ["devices_offline"]}
+
+    await set_options(hass, init_integration, _AP_OPTIONAL)
+    update = (await client.receive_json())["event"]
+    assert update["health"] == {"level": "healthy", "reasons": []}
+    assert [item["id"] for item in update["optional_offline_devices"]] == ["uuid-ap"]
+
+    await set_options(hass, init_integration, {})
+    assert (await client.receive_json())["event"] == first
+    assert init_integration.runtime_data is runtime
+
+
+async def test_topology_stream_pushes_on_in_place_policy_change(
+    hass: HomeAssistant, init_integration: MockConfigEntry, hass_ws_client
+) -> None:
+    """The open card redraws the device as optional."""
+    await _seed_offline_ap(hass, init_integration)
+    client = await hass_ws_client(hass)
+    first = await _subscribe_to(client, init_integration, "topology")
+
+    await set_options(hass, init_integration, _AP_OPTIONAL)
+    update = (await client.receive_json())["event"]
+
+    assert update["revision"] != first["revision"]
+    policies = {n["id"]: n.get("availability_policy") for n in update["nodes"]}
+    assert policies == {
+        "dev:uuid-gw": "essential",
+        "dev:uuid-ap": "optional",
+        "cli:cli-1": None,
+    }
+
+
+@pytest.mark.parametrize("command", ["site_health", "topology"])
+async def test_unchanged_policy_push_is_deduped(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    hass_ws_client,
+    command: str,
+) -> None:
+    """A new policy that changes nothing for the site sends nothing."""
+    await _seed_offline_ap(hass, init_integration)
+    client = await hass_ws_client(hass)
+    await _subscribe_to(client, init_integration, command)
+
+    await set_options(
+        hass,
+        init_integration,
+        {CONF_OPTIONAL_DEVICES: {SITE: ["uuid-gw", "gone"], "other": ["x"]}},
+    )
+
+    await _assert_no_event(client, 2)
+
+
+@pytest.mark.parametrize("command", ["site_health", "topology"])
+@pytest.mark.parametrize("end", ["unsubscribe", "unload"])
+async def test_policy_signal_after_unsubscribe_is_ignored(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    hass_ws_client,
+    command: str,
+    end: str,
+) -> None:
+    """Ending a stream leaves no dispatcher target behind."""
+    await _seed_offline_ap(hass, init_integration)
+    signal = availability_policy_signal(init_integration.entry_id)
+    client = await hass_ws_client(hass)
+    await _subscribe_to(client, init_integration, command)
+    assert hass.data[DATA_DISPATCHER].get(signal)
+
+    if end == "unsubscribe":
+        await client.send_json(
+            {"id": 2, "type": "unsubscribe_events", "subscription": 1}
+        )
+        assert (await client.receive_json())["success"]
+    else:
+        await hass.config_entries.async_unload(init_integration.entry_id)
+        assert (await client.receive_json())["event"]["status"] == "unavailable"
+
+    assert not hass.data[DATA_DISPATCHER].get(signal)
+    async_refresh_policy_streams(hass, init_integration.entry_id)
+    await _assert_no_event(client, 3)
+
+
+async def test_other_payload_streams_do_not_rebuild_on_policy_change(
+    hass: HomeAssistant, init_integration: MockConfigEntry, hass_ws_client
+) -> None:
+    """Payloads that do not read the policy are not rebuilt, even on a poll."""
+    await _seed_offline_ap(hass, init_integration)
+    client = await hass_ws_client(hass)
+    commands = ("performance", "timeline", "internet_activity")
+    for msg_id, command in enumerate(commands, start=1):
+        await _subscribe_to(client, init_integration, command, msg_id)
+
+    with patch(
+        "custom_components.unifi_insights.websocket_api._generic_site_payload"
+    ) as build:
+        await set_options(hass, init_integration, _AP_OPTIONAL)
+        init_integration.runtime_data.coordinator.async_update_listeners()
+
+    build.assert_not_called()
