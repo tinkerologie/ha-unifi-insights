@@ -404,11 +404,11 @@ INTERNET_ACTIVITY_GOLDEN: dict[str, Any] = {
 }
 
 TOPOLOGY_GOLDEN: dict[str, Any] = {
-    "schema_version": 3,
+    "schema_version": 4,
     "entry_id": "entry1",
     "site_id": "site1",
     "site_name": "Home",
-    "revision": "a8d5c101195673ca",
+    "revision": "8d20335e051d600d",
     "status": "ok",
     "issues": [],
     "nodes": [
@@ -426,6 +426,7 @@ TOPOLOGY_GOLDEN: dict[str, Any] = {
             "state": "online",
             "model": "UDM Pro SE",
             "ha_device_id": "dev-gw",
+            "availability_policy": "essential",
         },
         {
             "id": "dev:ap1",
@@ -433,6 +434,7 @@ TOPOLOGY_GOLDEN: dict[str, Any] = {
             "name": "AP",
             "state": "offline",
             "model": "U7 Pro XGS",
+            "availability_policy": "essential",
         },
         {
             "id": "cli:cli1",
