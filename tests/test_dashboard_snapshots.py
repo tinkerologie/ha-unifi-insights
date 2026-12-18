@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from enum import Enum
@@ -589,6 +590,181 @@ def test_site_health_wan_state_variants() -> None:
     assert unknown["gateway"]["internet"] == "unknown"
 
 
+def _mixed_site(**states: str) -> dict[str, Any]:
+    """Return the base site plus a device per keyword, in the given state."""
+    data = _base_data()
+    devices = data["devices"]["site-1"]
+    devices["gw-1"]["state"] = states.pop("gateway", "ONLINE")
+    devices["ap-1"]["state"] = states.pop("ap", "ONLINE")
+    for name, state in states.items():
+        devices[name] = {"name": name.upper(), "type": "switch", "state": state}
+    return data
+
+
+def _site_health(data: dict[str, Any], *optional: str) -> dict[str, Any]:
+    """Build site health with these optional devices."""
+    return build_site_health_snapshot(
+        data,
+        entry_id="entry-1",
+        site_id="site-1",
+        ha_device_ids={"ap-1": "reg-ap"},
+        devices_available=True,
+        optional_device_ids=frozenset(optional),
+    )
+
+
+def test_site_health_v2_has_empty_optional_section_by_default() -> None:
+    """Without a policy every offline device needs attention, as in v1."""
+    snapshot = build_site_health_snapshot(
+        _mixed_site(ap="OFFLINE"),
+        entry_id="entry-1",
+        site_id="site-1",
+        ha_device_ids={},
+        devices_available=True,
+    )
+
+    assert snapshot["version"] == 2
+    assert snapshot["optional_offline_count"] == 0
+    assert snapshot["optional_offline_devices"] == []
+    assert [item["id"] for item in snapshot["attention_devices"]] == ["ap-1"]
+
+
+def test_offline_optional_device_does_not_degrade_site_health() -> None:
+    """The device stays counted as offline, in its own summary."""
+    snapshot = _site_health(_mixed_site(ap="OFFLINE"), "ap-1")
+
+    assert snapshot["health"] == {"level": "healthy", "reasons": []}
+    assert snapshot["attention_devices"] == []
+    assert snapshot["attention_omitted"] == 0
+    assert snapshot["devices"]["access_point"] == {
+        "online": 0,
+        "offline": 1,
+        "unknown": 0,
+    }
+    assert snapshot["optional_offline_count"] == 1
+    assert snapshot["optional_offline_devices"] == [
+        {
+            "id": "ap-1",
+            "name": "AP",
+            "kind": "access_point",
+            "state": "offline",
+            "ha_device_id": "reg-ap",
+        }
+    ]
+
+
+def test_offline_essential_device_still_degrades_and_needs_attention() -> None:
+    """Making another device optional does not excuse this one."""
+    snapshot = _site_health(_mixed_site(ap="OFFLINE", sw="ONLINE"), "sw")
+
+    assert snapshot["health"] == {"level": "degraded", "reasons": ["devices_offline"]}
+    assert [item["id"] for item in snapshot["attention_devices"]] == ["ap-1"]
+    assert snapshot["optional_offline_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("wans", "level", "reason"),
+    [
+        ([{"connected": False}], "critical", "wan_down"),
+        ([{"connected": True}, {"connected": False}], "degraded", "wan_partial"),
+    ],
+)
+def test_wan_health_is_independent_of_policy(
+    wans: list[dict[str, Any]], level: str, reason: str
+) -> None:
+    """A WAN problem is reported while the only offline device is optional."""
+    data = _mixed_site(ap="OFFLINE")
+    data["devices"]["site-1"]["gw-1"]["wans"] = wans
+
+    assert _site_health(data, "ap-1")["health"] == {"level": level, "reasons": [reason]}
+
+
+def test_offline_gateway_listed_as_optional_still_drives_gateway_offline() -> None:
+    """A stored gateway id changes nothing."""
+    data = _mixed_site(gateway="OFFLINE")
+    snapshot = _site_health(data, "gw-1")
+
+    assert snapshot == _site_health(data)
+    assert snapshot["health"]["reasons"] == ["gateway_offline", "devices_offline"]
+    assert snapshot["optional_offline_count"] == 0
+
+
+def test_mixed_essential_and_optional_offline_devices() -> None:
+    """Each offline device is in exactly one list; both stay in the counts."""
+    snapshot = _site_health(_mixed_site(ap="OFFLINE", sw="OFFLINE"), "ap-1")
+
+    assert snapshot["health"] == {"level": "degraded", "reasons": ["devices_offline"]}
+    assert [item["id"] for item in snapshot["attention_devices"]] == ["sw"]
+    assert [item["id"] for item in snapshot["optional_offline_devices"]] == ["ap-1"]
+    assert snapshot["devices"]["switch"]["offline"] == 1
+    assert snapshot["devices"]["access_point"]["offline"] == 1
+
+
+def test_optional_offline_devices_capped_at_five_with_total_count() -> None:
+    """The list is bounded and sorted by kind and name; the count is the total."""
+    names = [f"sw{index}" for index in range(6)]
+    data = _mixed_site(ap="OFFLINE", **dict.fromkeys(reversed(names), "OFFLINE"))
+    snapshot = _site_health(data, "ap-1", *names)
+
+    assert snapshot["optional_offline_count"] == 7
+    assert [item["id"] for item in snapshot["optional_offline_devices"]] == [
+        "ap-1",
+        *names[:4],
+    ]
+
+
+def test_stale_optional_ids_are_ignored_at_snapshot_time() -> None:
+    """An id no device has adds nothing, not even to the count."""
+    data = _mixed_site(ap="OFFLINE")
+
+    assert _site_health(data, "removed") == _site_health(data)
+
+
+def test_optional_unknown_device_stays_in_attention() -> None:
+    """Only a known offline state is expected of an optional device."""
+    snapshot = _site_health(_mixed_site(ap="PENDING_ADOPTION"), "ap-1")
+
+    assert [(i["id"], i["state"]) for i in snapshot["attention_devices"]] == [
+        ("ap-1", "unknown")
+    ]
+    assert snapshot["optional_offline_count"] == 0
+    assert snapshot["health"] == {"level": "healthy", "reasons": []}
+
+
+@pytest.mark.parametrize("name", [None, "AA:BB:CC:00:00:01"])
+def test_card_device_ids_never_mac_shaped(name: str | None) -> None:
+    """A legacy device keyed and named by its MAC exposes it in neither list."""
+    data = _base_data()
+    devices = data["devices"]["site-1"]
+    for mac in ("aa:bb:cc:00:00:01", "aabbcc000002"):
+        devices[mac] = {"name": name, "type": "switch", "state": "OFFLINE"}
+    snapshot = _site_health(data, "aabbcc000002")
+
+    for key in ("attention_devices", "optional_offline_devices"):
+        assert [(item["id"], item["name"]) for item in snapshot[key]] == [
+            (None, "Unknown device")
+        ]
+    assert "aabbcc" not in json.dumps(snapshot).lower().replace(":", "")
+
+
+def test_unnamed_device_falls_back_to_its_opaque_id() -> None:
+    """A UUID is not sensitive, so it still identifies an unnamed device."""
+    data = _mixed_site(ap="OFFLINE")
+    data["devices"]["site-1"]["ap-1"]["name"] = None
+
+    assert _site_health(data)["attention_devices"][0]["name"] == "ap-1"
+
+
+def test_unavailable_site_health_is_v2_shape() -> None:
+    """Both payloads have the same keys, so the card needs one shape."""
+    unavailable = build_unavailable_site_health("entry-1", "site-1", "x")
+
+    assert unavailable["version"] == 2
+    assert unavailable["optional_offline_count"] == 0
+    assert unavailable["optional_offline_devices"] == []
+    assert unavailable.keys() == _site_health(_base_data()).keys()
+
+
 def test_internet_activity_unavailable_paths() -> None:
     data = _base_data()
     data["internet_activity_unavailable"] = {"site-1"}
@@ -1009,7 +1185,7 @@ def _published(data: dict[str, Any]) -> dict[str, Any]:
 
 def _all_snapshots(data: dict[str, Any]) -> dict[str, Any]:
     """Build every snapshot that reads network devices for site-1."""
-    common = {"entry_id": "entry-1", "site_id": "site-1"}
+    common: dict[str, Any] = {"entry_id": "entry-1", "site_id": "site-1"}
     return {
         "health": build_site_health_snapshot(
             data, ha_device_ids={}, devices_available=True, **common

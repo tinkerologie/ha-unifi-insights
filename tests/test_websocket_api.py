@@ -1116,6 +1116,8 @@ _SITE_HEALTH_KEYS = {
     "devices",
     "attention_devices",
     "attention_omitted",
+    "optional_offline_count",
+    "optional_offline_devices",
     "clients",
     "freshness",
     "revision",
@@ -1189,7 +1191,7 @@ async def test_performance_and_site_health_contract_locks(
     assert gateway["kind"] == "gateway"
 
     health = results["site_health"]
-    assert health["version"] == 1
+    assert health["version"] == 2
     assert set(health) == _SITE_HEALTH_KEYS
     assert set(health["gateway"]) == _SITE_HEALTH_GATEWAY_KEYS
     assert health["gateway"]["present"] is True
@@ -1203,7 +1205,7 @@ async def test_performance_and_site_health_contract_locks(
     assert unavailable_performance["version"] == 1
     assert set(unavailable_performance) == _PERFORMANCE_KEYS
     unavailable_health = build_unavailable_site_health("e", SITE, "x")
-    assert unavailable_health["version"] == 1
+    assert unavailable_health["version"] == 2
     assert set(unavailable_health) == _SITE_HEALTH_KEYS
     assert set(unavailable_health["gateway"]) == _SITE_HEALTH_GATEWAY_KEYS
     assert set(unavailable_health["devices"]) == _KIND_KEYS

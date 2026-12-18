@@ -326,7 +326,7 @@ def test_topology_without_the_site_devices_is_unavailable(variant: Variant) -> N
 # --- Payloads the builders produced before the lookups ----------------------
 
 SITE_HEALTH_GOLDEN: dict[str, Any] = {
-    "version": 1,
+    "version": 2,
     "entry_id": "entry1",
     "site_id": "site1",
     "site_name": "Home",
@@ -358,9 +358,11 @@ SITE_HEALTH_GOLDEN: dict[str, Any] = {
         }
     ],
     "attention_omitted": 0,
+    "optional_offline_count": 0,
+    "optional_offline_devices": [],
     "clients": {"total": 1, "wired": 0, "wireless": 1},
     "freshness": "fresh",
-    "revision": "c32c8fb51f775da5",
+    "revision": "84e49bc071bb4fa2",
 }
 
 INTERNET_ACTIVITY_GOLDEN: dict[str, Any] = {
