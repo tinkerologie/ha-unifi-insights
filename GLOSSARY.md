@@ -139,6 +139,28 @@ be in the process of applying its configuration.
 Use online Network device when its state shows that it has a network
 connection.
 
+#### Availability policy
+
+Whether the user expects a Network device to be online at all times. The
+policy is essential or optional. It changes how the dashboard cards show an
+offline device. It does not change entities.
+
+Use available entity for an entity that can give a reading.
+
+#### Essential Network device
+
+A Network device that needs attention when it is offline. Devices are
+essential by default, and gateways are always essential.
+
+Use essential, not critical. Critical is a Site Health level.
+
+#### Optional Network device
+
+A Network device that the user expects to be offline at times. An example is
+an access point that is switched off at night.
+
+Use optional, not critical or non-critical.
+
 #### Available entity
 
 A Home Assistant entity that can give a reading or accept a command. Its data

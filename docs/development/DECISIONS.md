@@ -41,6 +41,7 @@ Use a new ADR to change an accepted decision. Keep the previous ADR as a record.
 | [015](./adr/015-defer-unified-protect-updates-subscription.md)       | Defer unified Protect updates subscription                    | Accepted              | 2026-11-10 |
 | [016](./adr/016-integration-owned-device-groups-panel.md)            | An integration-owned panel for devices grouped by uplink      | Accepted              | 2026-11-20 |
 | [017](./adr/017-unifi-drive-readonly-api-key-v1.md)                  | UniFi Drive read-only monitoring via `X-API-Key` in v1        | Accepted              | 2026-12-03 |
+| [019](./adr/019-infrastructure-availability-policy.md)               | An availability policy for Network devices                    | Accepted              | 2026-12-18 |
 
 ### Record architecture decisions
 
@@ -230,6 +231,16 @@ degraded pools, and redacted diagnostics. See
 [unifi-official-api#106](https://github.com/tinkerologie/unifi-official-api/issues/106).
 
 [ADR-017](./adr/017-unifi-drive-readonly-api-key-v1.md)
+
+### An availability policy for Network devices
+
+A Network device is essential or optional. An offline optional device does not
+lower the Site Health level, and the cards show it neutrally. Gateways are
+always essential. The entry options store only the optional devices. A policy
+change is applied in place, without a reload, and entities do not change.
+See [#610](https://github.com/tinkerologie/ha-unifi-insights/issues/610).
+
+[ADR-019](./adr/019-infrastructure-availability-policy.md)
 
 ## Future considerations
 

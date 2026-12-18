@@ -176,6 +176,7 @@ To change these settings, open **Settings** → **Devices & services** →
 | Enable Client Control           | On      | Creates client allow/block switches, reconnect buttons and disabled-by-default Wake-on-LAN buttons for wired clients. Turn off for read-only monitoring.                                                                                                |
 | Sites                           | All     | Appears if the console lists sites and either condition applies. It lists more than one site, or the entry has a saved site filter. Select the sites to poll. Leave this field empty to poll all sites.                                                 |
 | Group devices by network uplink | Off     | Adds a **UniFi devices** sidebar panel for administrators. It lists each device under the switch, access point or gateway it is directly connected to. See [Grouped device panel](#grouped-device-panel). Not available for Carrier Fabric entries.     |
+| Optional devices                | None    | Select Network devices that you expect to be offline at times. The dashboard cards then show their offline state neutrally. Appears when the console lists devices that are not gateways. See [Optional devices](#optional-devices).                    |
 
 The integration enables new client trackers. This also applies to Home
 Assistant 2026.11 and later, which disable network-scanner trackers by default.
@@ -225,6 +226,32 @@ Turning the option on or off does not reload the integration. It does not
 change device or entity IDs, names, areas, labels or automations, and it does
 not change Home Assistant's own device list. The panel stays in the sidebar
 while at least one loaded UniFi Insights entry has the option on.
+
+#### Optional devices
+
+Some devices are offline on purpose, for example an access point that you
+switch off at night. Select them in **Optional devices**. All other devices are
+essential.
+
+When an optional device is offline:
+
+- The **UniFi Site Health** card lists it in an **Optional offline** tile. The
+  health level does not change.
+- The **UniFi Topology** card shows it in a neutral color with the text
+  **Offline (optional)**.
+
+Some rules apply:
+
+- Gateways are always essential, so the list does not contain them.
+- An optional device in the **Unknown** state still counts as a device that
+  needs attention.
+- If the entry has more than one site, the list shows the site name before each
+  device name.
+- If you remove a device from UniFi, the next save removes it from the option.
+
+The option changes only the cards. Device status sensors, other entities, and
+automations work as before. Open cards update when you save, and the
+integration does not reload.
 
 ## UniFi Network
 
@@ -1316,6 +1343,9 @@ entry_id: 01JABCDEFGHJKMNPQRSTVWXYZ0
 site_id: 88f7af54-98f8-306a-a1c7-c9349722b1f6
 ```
 
+An **Optional offline** tile appears when an [optional device](#optional-devices)
+is offline. It names up to five devices.
+
 **UniFi Internet Activity**
 
 ```yaml
@@ -1373,6 +1403,9 @@ settings. If you have more than one site, select one in the card editor.
 - A gateway's WANs appear above it with their names and states.
   A disconnected WAN is dim. It shows **Disconnected** and a red dashed line.
   The WANs disappear when you hide their gateway.
+- An offline device is dim and shows **Offline** in the error color. An offline
+  [optional device](#optional-devices) shows **Offline (optional)** in a neutral
+  color. The details of each device show its **Availability**.
 - Use the filters to hide WANs, gateways, switches, access points, clients,
   or other devices. Devices below a hidden device stay visible with a
   dashed line.

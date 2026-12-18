@@ -43,6 +43,7 @@ custom_components/unifi_insights/
 ├── client_wake.py              # Wake-on-LAN helpers shared by the facade and the button
 ├── services.py / services.yaml # Service actions registered in async_setup
 ├── websocket_api.py            # unifi_insights/topology/* and unifi_insights/protect/* commands
+├── availability_policy.py      # Essential/optional policy of Network devices (ADR-019)
 ├── topology.py                 # Topology frontend contract, per-entry HMAC node keys, graph builder
 ├── dashboard_snapshots.py      # Site health, performance, timeline, Protect status and internet
 │                               # activity snapshot builders, with their shared contract helpers
@@ -404,9 +405,16 @@ The admin-only **UniFi devices** panel is not a card. `frontend.py` registers
 it with `panel_custom` while at least one loaded entry has the
 `group_devices_by_uplink` option on, and removes it when none does.
 `device_grouping.py` builds its strict, read-only grouped model, and
-`unifi_insights/device_groups/{sources,subscribe}` serve it. A grouping-only
-option change is applied in place, without a reload. See
-[ADR-016](./adr/016-integration-owned-device-groups-panel.md).
+`unifi_insights/device_groups/{sources,subscribe}` serve it. See [ADR-016](./adr/016-integration-owned-device-groups-panel.md).
+
+`availability_policy.py` decides whether a Network device is essential or
+optional. The Site Health and topology builders use it to show an offline
+optional device as an expected absence. See
+[ADR-019](./adr/019-infrastructure-availability-policy.md).
+
+A change to only the grouping option or the optional devices is applied in
+place, without a reload. A policy change signals the open Site Health and
+topology streams through the dispatcher, because no poll announces it.
 
 ### Push channels
 
