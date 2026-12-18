@@ -358,11 +358,11 @@ def client_connection(client: Mapping[str, Any]) -> ClientConnection | None:
 
 
 # Strip address-shaped text from display labels. MACs come as six two-digit
-# groups, three four-digit groups ("aabb.ccdd.eeff", "aabb:ccdd:eeff") or
-# twelve bare digits.
+# groups, three four-digit groups ("aabb.ccdd.eeff", "aabb:ccdd:eeff",
+# "aabb-ccdd-eeff") or twelve bare digits.
 _MAC_RE: Final = re.compile(
     r"(?<![0-9a-f])(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}"
-    r"|[0-9a-f]{4}(?P<sep>[.:])[0-9a-f]{4}(?P=sep)[0-9a-f]{4}"
+    r"|[0-9a-f]{4}(?P<sep>[.:-])[0-9a-f]{4}(?P=sep)[0-9a-f]{4}"
     r"|[0-9a-f]{12})(?![0-9a-f])",
     re.IGNORECASE,
 )

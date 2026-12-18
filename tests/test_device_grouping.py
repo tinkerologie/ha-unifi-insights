@@ -321,6 +321,7 @@ async def test_address_shaped_source_ids_and_labels_are_private(rows: Rows) -> N
         # Mixed separators are a MAC only as the whole name.
         ("aabb-ccdd-eeff", "fallback"),
         ("Lab aabb:ccdd:eeff", "Lab"),
+        ("Lab aabb-ccdd-eeff", "Lab"),
         ("Lab [2001:db8:1:2:3:4:5::]", "Lab"),
         ("AP_fe80::1", "AP_"),
         ("Uplink 2001:db8:aabb:ccdd:eeff::1", "Uplink"),
