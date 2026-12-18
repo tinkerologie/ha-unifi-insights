@@ -80,7 +80,7 @@ import{A as e,C as t,D as n,E as r,M as i,O as a,S as o,T as s,b as c,j as l,k a
           @click=${()=>this.openDevice(t.ha_device_id)}
         >
           ${O(h)}${n(`detail.open_device`)}
-        </button>`:k;return D`${this.menu(t,n)}${this.rows([[`detail.kind`,n(Qe[t.kind])],[`detail.model`,t.model],[`detail.state`,n(mt(t,t.state))],[`detail.availability`,t.kind===`wan`?void 0:n(tt[t.availability_policy??`essential`])],...this.uplinkRows(e,t.id,n,!0),[`detail.clients`,r?n(`detail.clients_value`,{total:r.total,wired:r.wired,wireless:r.wireless}):void 0],[`detail.via_hidden`,i.length>0?i.map(e=>n(Qe[e])).join(`, `):void 0]])}
+        </button>`:k;return D`${this.menu(t,n)}${this.rows([[`detail.kind`,n(Qe[t.kind])],[`detail.model`,t.model],[`detail.state`,n(mt(t,t.state))],[`detail.availability`,t.kind!==`wan`&&t.availability_policy===`optional`?n(tt.optional):void 0],...this.uplinkRows(e,t.id,n,!0),[`detail.clients`,r?n(`detail.clients_value`,{total:r.total,wired:r.wired,wireless:r.wireless}):void 0],[`detail.via_hidden`,i.length>0?i.map(e=>n(Qe[e])).join(`, `):void 0]])}
     ${t.port_inventory===void 0?a:this.portBody(t.port_inventory,a,n)}`}portBody(e,t,n){let r=e?.status,i=r===`ok`?void 0:r===`stale`?`ports.stale`:r===`unavailable`?`ports.unavailable`:`ports.unknown`,a=(r===`ok`||r===`stale`)&&Array.isArray(e.ports)?e.ports.filter(e=>Number.isInteger(e?.idx)&&e.idx>0):[],o=n(`ports.summary`,{count:a.length,up:a.filter(e=>e.state===`UP`).length});return D`<div class="port-section">
       <div class="port-header">
         ${t}
@@ -192,7 +192,7 @@ import{A as e,C as t,D as n,E as r,M as i,O as a,S as o,T as s,b as c,j as l,k a
       .row {
         display: flex;
         gap: 12px;
-        padding: 2px 0;
+        padding: 4px 0;
       }
       dt {
         color: var(--secondary-text-color);

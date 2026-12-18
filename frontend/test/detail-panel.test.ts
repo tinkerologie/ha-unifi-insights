@@ -39,19 +39,17 @@ it("shows a device with its uplink and an Open device link", async () => {
   expect(location.pathname).toBe("/config/devices/device/reg-core");
 });
 
-it("shows the availability policy of a device, and of nothing else", async () => {
+it("shows an availability row only for optional devices", async () => {
   expect(rows(await panel("dev:uuid-flex"))).toMatchObject({
     State: "Offline (optional)",
     Availability: "Optional",
   });
-  expect(rows(await panel("dev:uuid-core"))).toMatchObject({
-    Availability: "Essential",
-  });
-  for (const id of ["wan:uuid-gw:wan", "cli:cli-tv"])
+  // Essential is the default: no extra row, so the panel keeps its height.
+  for (const id of ["dev:uuid-core", "wan:uuid-gw:wan", "cli:cli-tv"])
     expect(rows(await panel(id))).not.toHaveProperty("Availability");
 });
 
-it("reads a device without a policy as essential", async () => {
+it("reads a device without a policy as essential and adds no row", async () => {
   const snapshot = fixtureSnapshot();
   delete snapshot.nodes.find((n) => n.id === "dev:uuid-core")!
     .availability_policy;
@@ -60,7 +58,7 @@ it("reads a device without a policy as essential", async () => {
     localize,
     selectedId: "dev:uuid-core",
   });
-  expect(rows(el)).toMatchObject({ Availability: "Essential" });
+  expect(rows(el)).not.toHaveProperty("Availability");
 });
 
 it("discloses labelled official ports and resets when selection changes", async () => {

@@ -494,10 +494,12 @@ export class UitDetailPanel extends LitElement {
       ["detail.state", localize(stateKey(node, node.state))],
       [
         "detail.availability",
-        // A WAN connection has no policy; its gateway is always essential.
-        node.kind === "wan"
-          ? undefined
-          : localize(POLICY_KEYS[node.availability_policy ?? "essential"]),
+        // Only the non-default policy gets a row, so panels for essential
+        // devices (and WAN connections, which have no policy) keep their
+        // existing height and design.
+        node.kind !== "wan" && node.availability_policy === "optional"
+          ? localize(POLICY_KEYS.optional)
+          : undefined,
       ],
       ...this.uplinkRows(model, node.id, localize, true),
       [
@@ -758,7 +760,7 @@ export class UitDetailPanel extends LitElement {
       .row {
         display: flex;
         gap: 12px;
-        padding: 2px 0;
+        padding: 4px 0;
       }
       dt {
         color: var(--secondary-text-color);

@@ -1405,7 +1405,7 @@ settings. If you have more than one site, select one in the card editor.
   The WANs disappear when you hide their gateway.
 - An offline device is dim and shows **Offline** in the error color. An offline
   [optional device](#optional-devices) shows **Offline (optional)** in a neutral
-  color. The details of each device show its **Availability**.
+  color. The details of an optional device show **Availability: Optional**.
 - Use the filters to hide WANs, gateways, switches, access points, clients,
   or other devices. Devices below a hidden device stay visible with a
   dashed line.
