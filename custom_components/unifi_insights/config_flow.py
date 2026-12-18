@@ -127,7 +127,7 @@ from .probe import (
     is_malformed_response,
     is_transient_error,
 )
-from .topology import UNKNOWN_DEVICE, display_name
+from .topology import UNKNOWN_DEVICE, safe_name
 from .topology import normalize_mac as normalize_hardware_mac
 
 # Schemas are typed against probatio, the library HA 2026.10 annotates its schema
@@ -159,9 +159,9 @@ def _client_label_name(client: Mapping[str, Any]) -> str:
 
 
 def _device_label(device: Mapping[str, Any]) -> str:
-    """Return a Network device's name with its model, never its MAC."""
-    name = display_name(device.get("name"), "")
-    model = display_name(device.get("model"), "")
+    """Return a Network device's name with its model, never a MAC or IP."""
+    name = safe_name(device.get("name"), "")
+    model = safe_name(device.get("model"), "")
     if name and model:
         return f"{name} ({model})"
     return name or model or UNKNOWN_DEVICE
@@ -1651,7 +1651,10 @@ class UnifiInsightsOptionsFlow(OptionsFlow):
                     options[CONF_TRACKED_CLIENTS] = list(
                         dict.fromkeys(selected_clients)
                     )
-            if self._optional_devices_by_value:
+            # Any site with fresh device data prunes its stale choices, even
+            # one left with nothing to offer (a gateway-only site), where the
+            # picker itself is hidden.
+            if self._optional_devices_eligible:
                 optional_devices = self._submitted_optional_devices(user_input)
                 options.pop(CONF_OPTIONAL_DEVICES, None)
                 if optional_devices is not None:

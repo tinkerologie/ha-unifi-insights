@@ -747,6 +747,39 @@ def test_card_device_ids_never_mac_shaped(name: str | None) -> None:
     assert "aabbcc" not in json.dumps(snapshot).lower().replace(":", "")
 
 
+@pytest.mark.parametrize("device_id", ["192.168.1.20", "fe80::1"])
+def test_card_device_ids_never_ip_shaped(device_id: str) -> None:
+    """A synthetic IP-shaped id is not sent and is not used as a name."""
+    data = _base_data()
+    data["devices"]["site-1"][device_id] = {"type": "switch", "state": "OFFLINE"}
+
+    snapshot = _site_health(data)
+
+    assert [(item["id"], item["name"]) for item in snapshot["attention_devices"]] == [
+        (None, "Unknown device")
+    ]
+    assert device_id not in json.dumps(snapshot)
+
+
+def test_device_and_gateway_names_strip_addresses() -> None:
+    """Addresses inside a device or gateway name never reach the card."""
+    data = _mixed_site(ap="OFFLINE", sw="OFFLINE")
+    devices = data["devices"]["site-1"]
+    devices["ap-1"]["name"] = "Attic AP (192.168.1.20)"
+    devices["sw"]["name"] = "Rack aa:bb:cc:00:00:09 fe80::1"
+    gateway = next(d for d in devices.values() if d.get("type") == "gateway")
+    gateway["name"] = "Dream 10.0.0.1"
+
+    snapshot = _site_health(data, "sw")
+
+    assert snapshot["attention_devices"][0]["name"] == "Attic AP"
+    assert snapshot["optional_offline_devices"][0]["name"] == "Rack"
+    assert snapshot["gateway"]["name"] == "Dream"
+    text = json.dumps(snapshot)
+    for address in ("192.168.1.20", "aa:bb:cc:00:00:09", "fe80::1", "10.0.0.1"):
+        assert address not in text
+
+
 def test_unnamed_device_falls_back_to_its_opaque_id() -> None:
     """A UUID is not sensitive, so it still identifies an unnamed device."""
     data = _mixed_site(ap="OFFLINE")

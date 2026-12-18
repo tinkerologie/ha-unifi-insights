@@ -11,6 +11,7 @@ The shared contract helpers come first. The module does no I/O.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
@@ -35,8 +36,8 @@ from .data_transforms import (
 )
 from .topology import (
     UNKNOWN_DEVICE,
-    display_name,
     first_present,
+    safe_name,
     site_display_name,
 )
 
@@ -173,11 +174,18 @@ def _wan_state(gateway: dict[str, Any] | None) -> tuple[str, list[dict[str, str]
 
 def _card_device_id(device_id: str) -> str | None:
     """
-    Return a device id a card may see, or None for a MAC-shaped one.
+    Return a device id a card may see, or None for an address-shaped one.
 
-    The device coordinator keys a legacy device without an id on its MAC.
+    The device coordinator keys a legacy device without an id on its MAC, and
+    a synthetic id can be an IP address; neither may reach a card.
     """
-    return None if normalize_mac(device_id) is not None else device_id
+    if normalize_mac(device_id) is not None:
+        return None
+    try:
+        ipaddress.ip_address(device_id)
+    except ValueError:
+        return device_id
+    return None
 
 
 def build_site_health_snapshot(
@@ -240,7 +248,7 @@ def build_site_health_snapshot(
         card_id = _card_device_id(device_id)
         item = {
             "id": card_id,
-            "name": display_name(device.get("name"), card_id or UNKNOWN_DEVICE),
+            "name": safe_name(device.get("name"), card_id or UNKNOWN_DEVICE),
             "kind": kind,
             "state": state,
             "ha_device_id": ha_device_ids.get(device_id),
@@ -302,7 +310,7 @@ def build_site_health_snapshot(
         "health": {"level": level, "reasons": reasons},
         "gateway": {
             "present": gateway_facts is not None,
-            "name": str(gateway.get("name") or "Gateway") if gateway else None,
+            "name": safe_name(gateway.get("name"), "Gateway") if gateway else None,
             "state": gateway_facts.online_state if gateway_facts else "unknown",
             "uptime_s": gateway_facts.uptime_s if gateway_facts else None,
             "ha_device_id": ha_device_ids.get(gateway_id) if gateway_id else None,

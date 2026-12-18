@@ -52,8 +52,10 @@ Three constraints apply:
      `optional_offline_devices`. The list has at most five devices. The counts
      for each device kind still show physical states.
    - Site Health version 2 sends `id: null` for a device that is known only by
-     its MAC address. This applies to both device lists, so no MAC address
-     reaches a dashboard user.
+     its MAC address or an IP address. This applies to both device lists. The
+     device and gateway names drop any MAC or IP address they contain, as the
+     Optional devices picker labels and the device grouping panel already do
+     (`safe_name`), so no address reaches a dashboard user.
    - Topology schema 4 adds `availability_policy` to device nodes. Clients and
      WANs have no policy.
 

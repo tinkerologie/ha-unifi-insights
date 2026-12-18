@@ -130,10 +130,9 @@ async def test_picker_hidden_when_entry_not_loaded_and_value_kept(
     [
         ({}, True),
         ({"s1": {}}, True),
-        ({"s1": {"gw": GATEWAY}}, True),
         ({"s1": {"gw": GATEWAY, "ap": ACCESS_POINT}}, False),
     ],
-    ids=["no_section", "no_devices", "gateway_only", "stale_data"],
+    ids=["no_section", "no_devices", "stale_data"],
 )
 async def test_picker_hidden_without_eligible_devices(
     hass: HomeAssistant,
@@ -152,6 +151,59 @@ async def test_picker_hidden_without_eligible_devices(
         result["flow_id"], user_input=BASE_INPUT
     )
     assert result["data"][CONF_OPTIONAL_DEVICES] == {"s1": ["ap"]}
+
+
+async def test_gateway_only_site_prunes_removed_device(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Fresh data without the saved device prunes it, though nothing is offered."""
+    _attach(entry, {"s1": {"gw": GATEWAY}, "s2": {"gw": GATEWAY}})
+
+    result = await _open(hass, entry, {"s1": ["ap"], "s3": ["sw"]})
+    assert _picker(result) is None
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=BASE_INPUT
+    )
+    # s3 is not polled, so its saved choice is kept.
+    assert result["data"][CONF_OPTIONAL_DEVICES] == {"s3": ["sw"]}
+
+
+async def test_gateway_only_site_clears_option_when_nothing_left(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Pruning the last saved device removes the option entirely."""
+    _attach(entry, {"s1": {"gw": GATEWAY}})
+
+    result = await _open(hass, entry, {"s1": ["ap"]})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=BASE_INPUT
+    )
+    assert CONF_OPTIONAL_DEVICES not in result["data"]
+
+
+async def test_labels_strip_addresses(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Addresses inside a name or model never reach a picker label."""
+    _attach(
+        entry,
+        {
+            "s1": {
+                "a": {"name": "Lab 192.168.1.20", "model": "USW", "type": "switch"},
+                "b": {"name": "Rack fe80::1", "type": "switch"},
+                "c": {"name": "Shed (aa:bb:cc:00:00:09)", "type": "switch"},
+                "d": {"name": "10.0.0.9", "model": "U7 10.0.0.8", "type": "switch"},
+            }
+        },
+    )
+
+    assert list(_choices(await _open(hass, entry)).values()) == [
+        "Lab (USW)",
+        "Rack",
+        "Shed",
+        "U7",
+    ]
 
 
 async def test_single_site_labels_have_no_site_prefix(

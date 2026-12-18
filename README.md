@@ -245,9 +245,12 @@ Some rules apply:
 - Gateways are always essential, so the list does not contain them.
 - An optional device in the **Unknown** state still counts as a device that
   needs attention.
-- If the entry has more than one site, the list shows the site name before each
-  device name.
+- If more than one site has devices to choose from, the list shows the site
+  name before each device name.
 - If you remove a device from UniFi, the next save removes it from the option.
+  This happens only for sites with current device data. While a site's devices
+  are unavailable, or the site reports no devices at all, its saved choices are
+  kept.
 
 The option changes only the cards. Device status sensors, other entities, and
 automations work as before. Open cards update when you save, and the
