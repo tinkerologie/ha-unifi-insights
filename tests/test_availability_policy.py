@@ -123,6 +123,16 @@ def test_prune_drops_removed_and_gateway_ids_for_fresh_sites() -> None:
     ) == {SITE: ["ap-1"]}
 
 
+def test_prune_keeps_retained_ids_that_are_not_offered() -> None:
+    """A device the inventory still keeps survives a poll that left it out."""
+    assert prune_optional_devices(
+        {SITE: {"held", "gone", "ap-1", "sw-1"}},
+        {SITE: {"sw-1"}},
+        {SITE: {"ap-1", "sw-1"}},
+        {SITE: {"held", "ap-1", "sw-1"}},
+    ) == {SITE: ["held", "sw-1"]}
+
+
 def test_prune_keeps_sites_without_fresh_data() -> None:
     """A site whose device data is not current keeps what was stored."""
     assert prune_optional_devices(

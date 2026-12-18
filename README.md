@@ -247,10 +247,11 @@ Some rules apply:
   needs attention.
 - If more than one site has devices to choose from, the list shows the site
   name before each device name.
-- If you remove a device from UniFi, the next save removes it from the option.
-  This happens only for sites with current device data. While a site's devices
-  are unavailable, or the site reports no devices at all, its saved choices are
-  kept.
+- If you remove a device from UniFi, the next save after the integration has
+  removed that device from Home Assistant also removes it from the option. A
+  device that is missing from only a poll or two keeps its choice. While a
+  site's devices are unavailable, or the site reports no devices at all, its
+  saved choices are kept.
 
 The option changes only the cards. Device status sensors, other entities, and
 automations work as before. Open cards update when you save, and the

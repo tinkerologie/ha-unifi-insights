@@ -44,17 +44,23 @@ def _attach(
     *,
     device_available: bool = True,
     sites: dict[str, str] | None = None,
+    retained: dict[str, set[str]] | None = None,
 ) -> None:
     """Give a config entry the runtime data of a loaded entry."""
     names = sites or {"s1": "Home", "s2": "Cabin"}
+    coordinator = SimpleNamespace(
+        data={"devices": devices}, device_available=device_available
+    )
+    if retained is not None:
+        coordinator.device_coordinator = SimpleNamespace(
+            retained_device_ids=lambda site: frozenset(retained.get(site, ()))
+        )
     entry.runtime_data = SimpleNamespace(
         config_coordinator=SimpleNamespace(
             available_sites=names,
             get_site_ids=lambda: [site for site in names if site != "unpolled"],
         ),
-        coordinator=SimpleNamespace(
-            data={"devices": devices}, device_available=device_available
-        ),
+        coordinator=coordinator,
     )
 
 
@@ -167,6 +173,25 @@ async def test_gateway_only_site_prunes_removed_device(
     )
     # s3 is not polled, so its saved choice is kept.
     assert result["data"][CONF_OPTIONAL_DEVICES] == {"s3": ["sw"]}
+
+
+async def test_device_retained_by_inventory_survives_unrelated_save(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """A device one poll left out keeps its choice until it is retired."""
+    _attach(
+        entry,
+        {"s1": {"gw": GATEWAY, "sw": SWITCH}},
+        retained={"s1": {"gw", "sw", "ap"}},
+    )
+
+    result = await _open(hass, entry, {"s1": ["ap", "gone"]})
+    assert list(_choices(result).values()) == ["Garage (USW Flex)"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=BASE_INPUT
+    )
+    assert result["data"][CONF_OPTIONAL_DEVICES] == {"s1": ["ap"]}
 
 
 async def test_gateway_only_site_clears_option_when_nothing_left(

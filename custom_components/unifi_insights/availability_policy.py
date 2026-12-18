@@ -85,19 +85,24 @@ def prune_optional_devices(
     stored: Mapping[str, AbstractSet[str]],
     selected: Mapping[str, AbstractSet[str]],
     fresh_sites: Mapping[str, AbstractSet[str]],
+    retained: Mapping[str, AbstractSet[str]] | None = None,
 ) -> dict[str, list[str]]:
     """
     Merge a selection into the stored policy and drop ids that went stale.
 
     ``fresh_sites`` holds the eligible device ids of each site whose device
-    data is current. Those sites keep only the selected eligible ids, which
-    drops removed devices and gateways. Any other site keeps its stored ids:
-    missing data does not mean its devices are gone.
+    data is current. Those sites keep the selected eligible ids, which drops
+    gateways, plus any stored id the device inventory still ``retained``
+    without it being offered: one poll leaving a device out does not retire
+    it. Any other site keeps its stored ids: missing data does not mean its
+    devices are gone.
     """
+    retained = retained or {}
     merged = {
         **{site: ids for site, ids in stored.items() if site not in fresh_sites},
         **{
-            site: selected.get(site, frozenset()) & eligible
+            site: (selected.get(site, frozenset()) & eligible)
+            | (set(stored.get(site, ())) & (retained.get(site, frozenset()) - eligible))
             for site, eligible in fresh_sites.items()
         },
     }

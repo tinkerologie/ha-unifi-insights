@@ -1580,6 +1580,7 @@ class UnifiInsightsOptionsFlow(OptionsFlow):
     # eligible device ids of each site with current data, and the (site_id,
     # device_id) of each choice. Both are empty when it was not shown.
     _optional_devices_eligible: Mapping[str, frozenset[str]] = {}
+    _optional_devices_retained: Mapping[str, frozenset[str]] = {}
     _optional_devices_by_value: Mapping[str, tuple[str, str]] = {}
 
     async def async_step_init(
@@ -1791,6 +1792,12 @@ class UnifiInsightsOptionsFlow(OptionsFlow):
         self._optional_devices_eligible = {
             site_id: frozenset(devices) for site_id, devices in eligible.items()
         }
+        device_coordinator = getattr(facade, "device_coordinator", None)
+        self._optional_devices_retained = {
+            site_id: device_coordinator.retained_device_ids(site_id)
+            for site_id in eligible
+            if device_coordinator is not None
+        }
         site_names = self._available_sites()
         prefix_site = sum(1 for devices in eligible.values() if devices) > 1
         rows = sorted(
@@ -1825,6 +1832,7 @@ class UnifiInsightsOptionsFlow(OptionsFlow):
                 optional_devices_from_options(self.config_entry.options),
                 selected,
                 self._optional_devices_eligible,
+                self._optional_devices_retained,
             )
         )
 

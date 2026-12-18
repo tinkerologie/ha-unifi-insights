@@ -501,3 +501,26 @@ async def test_partial_site_failure_cannot_commit_a_pending_retirement(
         assert _registered(owners, SITE_B, SITE_B_SWITCH_ID)
     finally:
         await async_shutdown_owners(owners)
+
+
+async def test_retained_device_ids_follow_the_inventory(hass: HomeAssistant) -> None:
+    """A device one poll leaves out stays retained until it is retired."""
+    owners = build_seeded_owners(hass)
+    try:
+        await _seed_switch(owners)
+        devices = owners.network_client.devices
+        devices.get_all.return_value = _v1()
+
+        # v1 omits the switch but legacy still lists it: retained, unpublished.
+        await owners.device.async_refresh()
+        assert SWITCH_ID not in owners.device.data["devices"].get(SITE_ID, {})
+        assert SWITCH_ID in owners.device.retained_device_ids(SITE_ID)
+
+        # Both omit it until it is retired: no longer retained.
+        devices.get_legacy_site_devices.return_value = _legacy()
+        for _ in range(MAX_CONSECUTIVE_MISSING_POLLS):
+            await owners.device.async_refresh()
+        assert SWITCH_ID not in owners.device.retained_device_ids(SITE_ID)
+        assert owners.device.retained_device_ids("unknown-site") == frozenset()
+    finally:
+        await async_shutdown_owners(owners)
