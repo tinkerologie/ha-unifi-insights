@@ -45,6 +45,7 @@ import { nextGraphFocus } from "../model/navigation";
 import { themeTokens } from "../styles";
 import {
   describeVisual,
+  isOptionalVisual,
   linkLabel,
   truncate,
   visualState,
@@ -532,6 +533,7 @@ export class UitGraphView extends LitElement {
       visual.type,
       kind,
       state,
+      isOptionalVisual(visual) ? "optional" : "",
       id === this.selectedId ? "selected" : "",
       path.has(id) ? "on-path" : "",
       this.entering.has(id) ? "enter" : "",
@@ -675,6 +677,9 @@ export class UitGraphView extends LitElement {
       .offline .status {
         fill: var(--uit-offline);
       }
+      .optional.offline .status {
+        fill: var(--uit-optional);
+      }
       .unknown .status {
         fill: var(--uit-unknown);
       }
@@ -692,6 +697,9 @@ export class UitGraphView extends LitElement {
       .state-text {
         fill: var(--uit-offline);
         font-weight: 600;
+      }
+      .optional.offline .state-text {
+        fill: var(--uit-optional);
       }
       .link {
         fill: none;

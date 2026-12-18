@@ -36,6 +36,8 @@ from custom_components.unifi_insights.topology import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from homeassistant.core import HomeAssistant
     from pytest_homeassistant.common import MockConfigEntry
 
@@ -342,7 +344,7 @@ def test_live_layout_builds_the_tree() -> None:
     """Every switch/AP hangs off the core; the core hangs off the gateway."""
     snapshot = _build(_live_layout())
 
-    assert snapshot["schema_version"] == 3
+    assert snapshot["schema_version"] == 4
     assert snapshot["status"] == "ok"
     assert snapshot["issues"] == []
     assert snapshot["unresolved"] == []
@@ -792,6 +794,7 @@ def test_allowlist_never_emits_sensitive_values() -> None:
         "vlan_id",
         "network_name",
         "port_inventory",
+        "availability_policy",
     }
     edge_keys = {key for edge in snapshot["edges"] for key in edge}
     assert edge_keys <= {
@@ -814,6 +817,60 @@ def test_ha_device_ids_are_attached() -> None:
     assert not [
         n for n in snapshot["nodes"] if n["kind"] == "client" and "ha_device_id" in n
     ]
+
+
+def _policies(snapshot: Mapping[str, Any]) -> dict[str, str | None]:
+    """Return each node's availability policy, None when it has none."""
+    return {node["id"]: node.get("availability_policy") for node in snapshot["nodes"]}
+
+
+def test_device_nodes_default_to_essential_policy() -> None:
+    """Every infrastructure device carries a policy, essential by default."""
+    policies = _policies(_build(_live_layout()))
+
+    devices = {key: value for key, value in policies.items() if key.startswith("dev:")}
+    assert len(devices) == 8
+    assert set(devices.values()) == {"essential"}
+
+
+def test_optional_device_node_is_marked_optional() -> None:
+    """Only the listed device changes; its reported state does not."""
+    data = _live_layout()
+    data["devices"][SITE]["uuid-ap"]["state"] = "OFFLINE"
+    snapshot = _build(data, optional_device_ids={"uuid-ap", "removed"})
+
+    policies = _policies(snapshot)
+    assert [key for key, value in policies.items() if value == "optional"] == [
+        "dev:uuid-ap"
+    ]
+    states = {node["id"]: node["state"] for node in snapshot["nodes"]}
+    assert states["dev:uuid-ap"] == "offline"
+
+
+def test_gateway_node_is_essential_even_when_stored_optional() -> None:
+    """A stored gateway id changes nothing."""
+    data = _live_layout()
+
+    assert _build(data, optional_device_ids={"uuid-gw"}) == _build(data)
+
+
+def test_wan_and_client_nodes_have_no_policy() -> None:
+    """The policy is only about infrastructure devices."""
+    snapshot = _build(_with_wans(_live_layout()), optional_device_ids={"cli-tv"})
+
+    others = [n for n in snapshot["nodes"] if n["kind"] in {"wan", "client"}]
+    assert len(others) == 4
+    assert all("availability_policy" not in node for node in others)
+
+
+def test_policy_change_changes_revision() -> None:
+    """The streams push on revision, so a policy-only change must move it."""
+    data = _live_layout()
+
+    assert (
+        _build(data, optional_device_ids={"uuid-ap"})["revision"]
+        != _build(data)["revision"]
+    )
 
 
 def test_client_cap_prefers_wired_and_reports_truncation() -> None:
@@ -1110,7 +1167,12 @@ def test_frontend_contract_fixture_is_current() -> None:
             },
         },
     }
-    snapshot = _build(_with_wans(data), ha_device_ids=ha_device_ids)
+    data["devices"][SITE]["uuid-flex"]["state"] = "OFFLINE"
+    snapshot = _build(
+        _with_wans(data),
+        ha_device_ids=ha_device_ids,
+        optional_device_ids={"uuid-flex"},
+    )
     core = next(node for node in snapshot["nodes"] if node["id"] == "dev:uuid-core")
     assert (
         core["port_inventory"]["ports"]
@@ -1152,7 +1214,7 @@ def test_dual_wan_nodes_sit_above_the_gateway() -> None:
     """Each WAN is a node whose edge runs gateway -> WAN; WANs sort first."""
     snapshot = _build(_with_wans(_live_layout()), ha_device_ids={"uuid-gw": "reg-gw"})
 
-    assert snapshot["schema_version"] == 3
+    assert snapshot["schema_version"] == 4
     assert snapshot["status"] == "ok"
     assert snapshot["unresolved"] == []
     wans = [node for node in snapshot["nodes"] if node["kind"] == "wan"]

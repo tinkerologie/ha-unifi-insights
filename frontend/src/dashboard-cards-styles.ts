@@ -235,6 +235,18 @@ export const dashboardCardStyles = [
       font: inherit;
       color: inherit;
     }
+    /* Names devices, so it takes a full row and wraps instead of cutting off. */
+    .kpi-tile.optional {
+      grid-column: 1 / -1;
+    }
+    .kpi-tile.optional .icon,
+    .kpi-tile.optional .kpi-value {
+      color: var(--uit-optional);
+    }
+    .kpi-tile.optional .kpi-sub {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
     .kpi-tile:disabled {
       cursor: default;
       opacity: 1;

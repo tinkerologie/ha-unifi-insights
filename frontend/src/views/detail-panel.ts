@@ -36,6 +36,7 @@ import type { UitNodeMenu } from "./node-menu";
 import {
   KIND_KEYS,
   MEDIUM_KEYS,
+  POLICY_KEYS,
   PORT_CONNECTORS,
   STATE_KEYS,
   describePort,
@@ -491,6 +492,15 @@ export class UitDetailPanel extends LitElement {
       ["detail.kind", localize(KIND_KEYS[node.kind])],
       ["detail.model", node.model],
       ["detail.state", localize(stateKey(node, node.state))],
+      [
+        "detail.availability",
+        // Only the non-default policy gets a row, so panels for essential
+        // devices (and WAN connections, which have no policy) keep their
+        // existing height and design.
+        node.kind !== "wan" && node.availability_policy === "optional"
+          ? localize(POLICY_KEYS.optional)
+          : undefined,
+      ],
       ...this.uplinkRows(model, node.id, localize, true),
       [
         "detail.clients",
@@ -746,6 +756,7 @@ export class UitDetailPanel extends LitElement {
       dl {
         margin: 8px 0;
       }
+      /* Tight, so the details fit a default 8-row card without a dialog (#186). */
       .row {
         display: flex;
         gap: 12px;

@@ -18,8 +18,6 @@ from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_VERIFY_SSL
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import area_registry as ar
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
@@ -27,7 +25,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.unifi_insights import (
     UnifiInsightsData,
     _applied_options,
-    _async_apply_grouping_in_place,
+    _async_apply_options_in_place,
     async_reload_entry,
     frontend,
 )
@@ -42,6 +40,11 @@ from custom_components.unifi_insights.const import (
     DOMAIN,
 )
 from tests.fixtures.assertions import require_not_none
+from tests.fixtures.options_lifecycle import (
+    customise_registry_rows,
+    registry_state,
+    set_options,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -49,70 +52,6 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 GROUPING = CONF_GROUP_DEVICES_BY_UPLINK
-
-
-def _registry_state(hass: HomeAssistant, entry_id: str) -> dict[str, Any]:
-    """Snapshot every identity and customisation of the entry's registry rows."""
-    devices = {
-        device.id: (
-            frozenset(device.identifiers),
-            device.name,
-            device.name_by_user,
-            device.area_id,
-            device.disabled_by,
-        )
-        for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry_id)
-    }
-    entities = {
-        entity.entity_id: (
-            entity.unique_id,
-            entity.device_id,
-            entity.name,
-            entity.area_id,
-            entity.disabled_by,
-        )
-        for entity in er.async_entries_for_config_entry(er.async_get(hass), entry_id)
-    }
-    return {"devices": devices, "entities": entities}
-
-
-def _customise(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """
-    Customise a device and a client tracker row of the entry.
-
-    The tracker is for a client the coordinator does not report while client
-    tracking is off, so setup's tracker reconciliation would remove it: a
-    reload would fail the preservation check below.
-    """
-    area = ar.async_get(hass).async_create("Rack")
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, "default_device1")},
-        name="Test Device (192.168.1.10)",
-    )
-    dr.async_get(hass).async_update_device(
-        device.id, name_by_user="My switch", area_id=area.id
-    )
-    tracker = er.async_get(hass).async_get_or_create(
-        "device_tracker",
-        DOMAIN,
-        f"{DOMAIN}_aa:bb:cc:00:00:01",
-        config_entry=entry,
-        device_id=device.id,
-    )
-    er.async_get(hass).async_update_entity(
-        tracker.entity_id,
-        name="My phone",
-        area_id=area.id,
-        disabled_by=er.RegistryEntryDisabler.USER,
-    )
-
-
-async def _set_options(
-    hass: HomeAssistant, entry: MockConfigEntry, options: dict[str, Any]
-) -> None:
-    hass.config_entries.async_update_entry(entry, options=options)
-    await hass.async_block_till_done()
 
 
 async def test_option_defaults_to_off(
@@ -131,8 +70,8 @@ async def test_grouping_toggle_does_not_reload_and_keeps_registry_rows(
 ) -> None:
     """Both directions apply in place; IDs and customisations are untouched."""
     entry_id = init_integration.entry_id
-    _customise(hass, init_integration)
-    before = _registry_state(hass, entry_id)
+    customise_registry_rows(hass, init_integration)
+    before = registry_state(hass, entry_id)
     runtime = init_integration.runtime_data
     assert before["devices"]
     assert before["entities"]
@@ -140,17 +79,17 @@ async def test_grouping_toggle_does_not_reload_and_keeps_registry_rows(
     with patch.object(
         hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
     ) as reload:
-        await _set_options(hass, init_integration, {GROUPING: True})
+        await set_options(hass, init_integration, {GROUPING: True})
         assert runtime.group_devices_by_uplink is True
-        assert _registry_state(hass, entry_id) == before
+        assert registry_state(hass, entry_id) == before
 
-        await _set_options(hass, init_integration, {GROUPING: False})
+        await set_options(hass, init_integration, {GROUPING: False})
         assert runtime.group_devices_by_uplink is False
 
     reload.assert_not_called()
     assert init_integration.runtime_data is runtime
     assert init_integration.state is ConfigEntryState.LOADED
-    assert _registry_state(hass, entry_id) == before
+    assert registry_state(hass, entry_id) == before
 
 
 @pytest.mark.parametrize(
@@ -163,9 +102,9 @@ async def test_grouping_options_form_keeps_hidden_options_and_registry_rows(
 ) -> None:
     """A grouping-only form submission preserves options without a visible field."""
     entry = init_integration
-    await _set_options(hass, entry, {key: value})
-    _customise(hass, entry)
-    before = _registry_state(hass, entry.entry_id)
+    await set_options(hass, entry, {key: value})
+    customise_registry_rows(hass, entry)
+    before = registry_state(hass, entry.entry_id)
     runtime = entry.runtime_data
 
     form = await hass.config_entries.options.async_init(entry.entry_id)
@@ -181,7 +120,7 @@ async def test_grouping_options_form_keeps_hidden_options_and_registry_rows(
         await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert _registry_state(hass, entry.entry_id) == before
+    assert registry_state(hass, entry.entry_id) == before
     reload.assert_not_called()
     assert entry.options[key] == value
     assert entry.runtime_data is runtime
@@ -204,13 +143,13 @@ async def test_options_updated_during_setup_are_reconciled(
     hass.config_entries.async_update_entry(
         entry, options={CONF_TRACK_WIFI_CLIENTS: True}
     )
-    _customise(hass, entry)
+    customise_registry_rows(hass, entry)
     forward = hass.config_entries.async_forward_entry_setups
 
     async def forward_and_disable_tracking(*args: Any) -> None:
         await forward(*args)
         if entry.options[CONF_TRACK_WIFI_CLIENTS]:
-            assert _registry_state(hass, entry.entry_id)["entities"]
+            assert registry_state(hass, entry.entry_id)["entities"]
             hass.config_entries.async_update_entry(
                 entry, options={CONF_TRACK_WIFI_CLIENTS: False}
             )
@@ -339,13 +278,13 @@ async def test_reload_would_have_changed_the_customised_rows(
 ) -> None:
     """Control for the test above: a real reload does not keep these rows."""
     entry_id = init_integration.entry_id
-    _customise(hass, init_integration)
-    before = _registry_state(hass, entry_id)
+    customise_registry_rows(hass, init_integration)
+    before = registry_state(hass, entry_id)
 
     assert await hass.config_entries.async_reload(entry_id)
     await hass.async_block_till_done()
 
-    assert _registry_state(hass, entry_id) != before
+    assert registry_state(hass, entry_id) != before
 
 
 async def test_mixed_change_still_reloads(
@@ -355,7 +294,7 @@ async def test_mixed_change_still_reloads(
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
     ) as reload:
-        await _set_options(
+        await set_options(
             hass, init_integration, {GROUPING: True, CONF_TRACK_WIFI_CLIENTS: True}
         )
 
@@ -400,7 +339,7 @@ async def test_missing_and_explicit_defaults_compare_equal(
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
     ) as reload:
-        await _set_options(hass, init_integration, {**explicit, GROUPING: True})
+        await set_options(hass, init_integration, {**explicit, GROUPING: True})
 
     reload.assert_not_called()
     assert init_integration.runtime_data.group_devices_by_uplink is True
@@ -441,7 +380,7 @@ async def test_sibling_entry_is_not_affected(
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
     ) as reload:
-        await _set_options(hass, init_integration, {GROUPING: True})
+        await set_options(hass, init_integration, {GROUPING: True})
 
     reload.assert_not_called()
     assert sibling.runtime_data is sibling_runtime
@@ -456,11 +395,11 @@ async def test_in_place_requires_a_loaded_entry_with_applied_state(
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={GROUPING: True})
     entry.add_to_hass(hass)
 
-    assert not _async_apply_grouping_in_place(hass, entry)  # not loaded
+    assert not _async_apply_options_in_place(hass, entry)  # not loaded
 
     entry.mock_state(hass, ConfigEntryState.LOADED)
     entry.runtime_data = SimpleNamespace(group_devices_by_uplink=False)
-    assert not _async_apply_grouping_in_place(hass, entry)  # foreign runtime
+    assert not _async_apply_options_in_place(hass, entry)  # foreign runtime
 
     runtime = UnifiInsightsData(
         config_coordinator=MagicMock(),
@@ -470,14 +409,14 @@ async def test_in_place_requires_a_loaded_entry_with_applied_state(
         protect_client=None,
     )
     entry.runtime_data = runtime
-    assert not _async_apply_grouping_in_place(hass, entry)  # nothing applied yet
+    assert not _async_apply_options_in_place(hass, entry)  # nothing applied yet
 
     runtime.applied_data = {}
     runtime.applied_options = _applied_options({})
-    assert _async_apply_grouping_in_place(hass, entry)
+    assert _async_apply_options_in_place(hass, entry)
     assert runtime.group_devices_by_uplink is True
     # Unchanged again: still in place, nothing to do.
-    assert _async_apply_grouping_in_place(hass, entry)
+    assert _async_apply_options_in_place(hass, entry)
 
 
 async def test_reload_entry_falls_back_to_reload(hass: HomeAssistant) -> None:
@@ -541,10 +480,10 @@ async def test_panel_follows_option_setup_toggle_and_unload(
             "/unifi_insights/device-groups-panel.js?v="
         )
 
-        await _set_options(hass, entry, {GROUPING: False})
+        await set_options(hass, entry, {GROUPING: False})
         assert frontend.PANEL_URL_PATH not in hass.data[DATA_PANELS]
 
-        await _set_options(hass, entry, {GROUPING: True})
+        await set_options(hass, entry, {GROUPING: True})
         assert frontend.PANEL_URL_PATH in hass.data[DATA_PANELS]
 
         await hass.config_entries.async_unload(entry.entry_id)
@@ -685,7 +624,7 @@ async def test_failed_unload_keeps_panel_when_another_entry_turns_grouping_off(
     second.add_to_hass(hass)
     with patch.object(frontend, "FRONTEND_PATH", web):
         assert await hass.config_entries.async_setup(second.entry_id)
-        await _set_options(hass, first, {GROUPING: True})
+        await set_options(hass, first, {GROUPING: True})
         panel = hass.data[DATA_PANELS][frontend.PANEL_URL_PATH]
         unloading = asyncio.Event()
         finish = asyncio.Event()
@@ -703,7 +642,7 @@ async def test_failed_unload_keeps_panel_when_another_entry_turns_grouping_off(
             )
             try:
                 await unloading.wait()
-                await _set_options(hass, first, {GROUPING: False})
+                await set_options(hass, first, {GROUPING: False})
                 panel_during_unload = hass.data[DATA_PANELS].get(
                     frontend.PANEL_URL_PATH
                 )

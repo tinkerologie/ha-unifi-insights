@@ -9,7 +9,7 @@ import {
   visualStateKey,
   visualTitle,
 } from "../src/views/describe";
-import { fixtureModel } from "./helpers";
+import { fixtureModel, fixtureSnapshot } from "./helpers";
 
 const localize = makeLocalize("en");
 
@@ -59,6 +59,27 @@ it("describes nodes and groups for screen readers", () => {
     "1 client",
   );
 });
+
+it("says an offline optional device is optional", () => {
+  const model = fixtureModel();
+  const flex = model.visuals.get("dev:uuid-flex")!;
+  expect(describeVisual(model, flex, localize)).toContain(
+    ", offline (optional), ",
+  );
+  expect(visualStateKey(flex)).toBe("state.offline_optional");
+});
+
+it.each(["online", "unknown"] as const)(
+  "keeps the plain %s wording for an optional device",
+  (state) => {
+    const snapshot = fixtureSnapshot();
+    snapshot.nodes.find((n) => n.id === "dev:uuid-flex")!.state = state;
+    const model = fixtureModel({}, snapshot);
+    expect(visualStateKey(model.visuals.get("dev:uuid-flex")!)).toBe(
+      `state.${state}`,
+    );
+  },
+);
 
 it("describes a WAN as a connection of its gateway", () => {
   const model = fixtureModel();

@@ -24,6 +24,7 @@ import {
 import {
   NODE_KINDS,
   WS_SOURCES,
+  isOfflineEssential,
   type NodeKind,
   type SiteTopology,
   type TopologySource,
@@ -91,11 +92,8 @@ const PHASE_MESSAGES: Partial<
   reloading: { key: "state.reconnecting" },
 };
 
-/** Offline infrastructure devices; clients and WAN connections are not counted. */
 const offlineDevices = (snapshot: SiteTopology | undefined): number =>
-  snapshot?.nodes.filter(
-    (n) => n.kind !== "client" && n.kind !== "wan" && n.state === "offline",
-  ).length ?? 0;
+  snapshot?.nodes.filter(isOfflineEssential).length ?? 0;
 
 /** Lovelace card: one UniFi site's topology as an interactive graph or an accessible list. */
 export class UnifiInsightsTopologyCard extends LitElement {

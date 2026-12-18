@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add an **Optional devices** option that marks Network devices you expect to be offline at times (gateways are always essential): an offline optional device no longer degrades the **UniFi Site Health** card, which lists it in a neutral **Optional offline** tile, and the **UniFi Topology** card shows it neutrally as **Offline (optional)** with an **Availability: Optional** row in its details (essential devices, the default, keep their existing details panel). Open cards update on save without a reload, and entities, states, and registry rows do not change. [#610](https://github.com/tinkerologie/ha-unifi-insights/issues/610)
+
 ## [2026.12.5] - 2026-12-16
 
 ### Fixed

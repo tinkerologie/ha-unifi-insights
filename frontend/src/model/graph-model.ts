@@ -1,9 +1,10 @@
 import type { ClientsMode } from "../config";
-import type {
-  NodeKind,
-  SiteTopology,
-  TopologyEdge,
-  TopologyNode,
+import {
+  isOfflineEssential,
+  type NodeKind,
+  type SiteTopology,
+  type TopologyEdge,
+  type TopologyNode,
 } from "../contract";
 
 export const UNCONNECTED_GROUP = "group:unconnected";
@@ -76,7 +77,10 @@ export interface GraphModel {
   uplinkOwner: Map<string, string>;
   /** One link per visible WAN, from its owner (child) to the WAN (parent). */
   uplinkLinks: VisualLink[];
-  /** WAN nodes are connections, not devices, so they are not counted here. */
+  /**
+   * WAN nodes are connections, not devices, so they are not counted here.
+   * `offlineDevices` leaves out optional devices, which need no attention.
+   */
   stats: { devices: number; clients: number; offlineDevices: number };
 }
 
@@ -326,7 +330,7 @@ export function buildModel(snapshot: SiteTopology, ui: UiState): GraphModel {
     stats: {
       devices: devices.length,
       clients: clients.length,
-      offlineDevices: devices.filter((d) => d.state === "offline").length,
+      offlineDevices: devices.filter(isOfflineEssential).length,
     },
   };
 }

@@ -269,6 +269,18 @@ describe("interaction", () => {
     );
   });
 
+  it("never announces an offline optional device", async () => {
+    const { el, fake } = await card();
+    const snapshot = fixtureSnapshot();
+    expect(snapshot.nodes.find((n) => n.id === "dev:uuid-flex")).toMatchObject({
+      state: "offline",
+      availability_policy: "optional",
+    });
+    fake.push(snapshot);
+    await settle(el);
+    expect(q(el, '[role="status"]')!.textContent).not.toContain("offline");
+  });
+
   it("never counts a disconnected WAN as an offline device", async () => {
     const { el, fake } = await loaded();
     const snapshot = fixtureSnapshot();

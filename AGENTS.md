@@ -95,7 +95,7 @@ Reach for the matching reference whenever a task touches its area:
 - **Language & config style** (Python 3.14+, YAML, JSON, Markdown, `config/configuration.yaml`) → `.github/instructions/{python,yaml,json,markdown,configuration_yaml}.instructions.md`
 - **Frontend Lovelace cards** (`--ha-*` tokens, `getGridOptions()`, `hass.formatEntityName`, a11y, bundled chunks) → `frontend/` & `docs/development/adr/005-bundled-dashboard-cards-with-versioned-contracts.md`
 - **Domain terminology** → `GLOSSARY.md`
-- **Architecture Decision Records (ADR-001 through ADR-018)** → `docs/development/adr/`
+- **Architecture Decision Records (ADR-001 through ADR-019)** → `docs/development/adr/`
 - **Compact review checklist & other agent entry points** → `.github/copilot-instructions.md` (`CLAUDE.md` and `GEMINI.md` point here)
 
 ## Issue & PR Governance

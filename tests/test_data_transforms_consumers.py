@@ -496,7 +496,7 @@ def _snapshots(data: dict[str, Any]) -> dict[str, Any]:
     """Build the site-health, performance, activity and topology snapshots."""
     registry = MagicMock()
     registry.async_get_entity_id.return_value = None
-    common = {"entry_id": "entry", "site_id": SITE}
+    common: dict[str, Any] = {"entry_id": "entry", "site_id": SITE}
     return {
         "health": build_site_health_snapshot(
             data, ha_device_ids={}, devices_available=True, **common
