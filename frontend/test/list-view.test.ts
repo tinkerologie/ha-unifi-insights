@@ -104,6 +104,27 @@ describe("<uit-list-view>", () => {
     );
   });
 
+  it("marks an offline optional device neutrally and an essential one as offline", async () => {
+    const snapshot = fixtureSnapshot();
+    snapshot.nodes.find((n) => n.id === "dev:uuid-pdu")!.state = "offline";
+    const el = await mount<UitListView>("uit-list-view", {
+      ...props(),
+      model: fixtureModel({}, snapshot),
+    });
+    const row = (id: string) =>
+      rowsOf(el).find((r) => r.getAttribute("data-id") === id)!;
+    const optional = row("dev:uuid-flex");
+    expect(optional.classList.contains("offline")).toBe(true);
+    expect(optional.classList.contains("optional")).toBe(true);
+    expect(optional.querySelector(".state-text")!.textContent).toBe(
+      "Offline (optional)",
+    );
+    const essential = row("dev:uuid-pdu");
+    expect(essential.classList.contains("offline")).toBe(true);
+    expect(essential.classList.contains("optional")).toBe(false);
+    expect(essential.querySelector(".state-text")!.textContent).toBe("Offline");
+  });
+
   it("renders an ARIA tree with one tab stop", async () => {
     const el = await mount<UitListView>("uit-list-view", props());
     const rows = rowsOf(el);

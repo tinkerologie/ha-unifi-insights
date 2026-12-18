@@ -15,6 +15,7 @@ import type { GraphModel, Visual } from "../model/graph-model";
 import { controlStyles, themeTokens } from "../styles";
 import {
   describeVisual,
+  isOptionalVisual,
   visualState,
   visualStateKey,
   visualTitle,
@@ -177,8 +178,14 @@ export class UitListView extends LitElement {
     const visual = row.visual;
     const title = visualTitle(visual, localize);
     const state = visualState(visual);
+    const classes = [
+      "row",
+      state,
+      isOptionalVisual(visual) ? "optional" : "",
+      row.id === this.selectedId ? "selected" : "",
+    ];
     return html`<div
-      class="row ${state} ${row.id === this.selectedId ? "selected" : ""}"
+      class=${classes.join(" ")}
       role="treeitem"
       data-id=${row.id}
       aria-level=${row.level}
@@ -374,6 +381,9 @@ export class UitListView extends LitElement {
       .offline .dot {
         background: var(--uit-offline);
       }
+      .optional.offline .dot {
+        background: var(--uit-optional);
+      }
       .unknown .dot {
         background: var(--uit-unknown);
       }
@@ -381,6 +391,9 @@ export class UitListView extends LitElement {
         color: var(--uit-offline);
         font-weight: 600;
         font-size: 0.85em;
+      }
+      .optional.offline .state-text {
+        color: var(--uit-optional);
       }
       .count {
         color: var(--secondary-text-color);

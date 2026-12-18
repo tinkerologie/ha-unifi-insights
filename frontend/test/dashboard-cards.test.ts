@@ -12,6 +12,7 @@ import {
   UnifiInsightsSiteHealthCardEditor,
   UnifiInsightsTimelineCard,
 } from "../src/dashboard-cards";
+import fixtures from "./fixtures/dashboard-cards.json";
 import { cleanup, fakeHass, settle } from "./helpers";
 
 afterEach(cleanup);
@@ -544,6 +545,53 @@ describe("dashboard availability and accessible editors", () => {
     await settle(el);
     return el;
   }
+  const optionalTile = (el: HTMLElement) =>
+    el.shadowRoot!.querySelector<HTMLElement>(".kpi-tile.optional");
+
+  it("shows offline optional devices on their own neutral tile", async () => {
+    // The second device has a null id, which a MAC-keyed record gets.
+    const el = await companion("site-health", fixtures["site-health-optional"]);
+    const tile = optionalTile(el)!;
+    expect(tile.querySelector(".kpi-top")!.textContent!.trim()).toBe(
+      "Optional offline",
+    );
+    expect(tile.querySelector(".kpi-value")!.textContent).toBe("2");
+    expect(tile.querySelector(".kpi-sub")!.textContent!.trim()).toBe(
+      "Garden Access Point, Unknown device",
+    );
+    expect(el.shadowRoot!.querySelector(".header .chip")!.className).toBe(
+      "chip healthy",
+    );
+    // The device tile keeps counting what is physically online.
+    expect(el.shadowRoot!.textContent).toContain("8/10");
+  });
+
+  it("says how many offline optional devices are not named", async () => {
+    const el = await companion("site-health", {
+      ...fixtures["site-health-optional"],
+      optional_offline_count: 7,
+    });
+    expect(
+      optionalTile(el)!.querySelector(".kpi-sub")!.textContent!.trim(),
+    ).toBe("Garden Access Point, Unknown device and 5 more");
+  });
+
+  it.each([
+    ["a v1 snapshot", fixtures["site-health"]],
+    [
+      "nothing optional offline",
+      {
+        ...fixtures["site-health-optional"],
+        optional_offline_count: 0,
+        optional_offline_devices: [],
+      },
+    ],
+  ])("has no optional tile for %s", async (_case, snapshot) => {
+    const el = await companion("site-health", snapshot);
+    expect(optionalTile(el)).toBeNull();
+    expect(el.shadowRoot!.querySelectorAll(".kpi-tile")).toHaveLength(3);
+  });
+
   for (const name of names) {
     it(`${name} announces unavailable without healthy zero values`, async () => {
       const el = await companion(name, {

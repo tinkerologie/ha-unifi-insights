@@ -7,6 +7,11 @@ export const themeTokens = css`
     --uit-offline: var(--error-color, #db4437);
     --uit-warning: var(--warning-color, #ffa600);
     --uit-unknown: var(--disabled-text-color, #bdbdbd);
+    /* An expected absence: readable as text, and never an alert colour. */
+    --uit-optional: var(
+      --ha-color-text-secondary,
+      var(--secondary-text-color, #727272)
+    );
     --uit-focus: var(--ha-color-focus, var(--primary-color, #03a9f4));
     --uit-line: var(--divider-color, rgba(0, 0, 0, 0.12));
     color: var(--ha-color-text-primary, var(--primary-text-color));
@@ -18,6 +23,7 @@ export const themeTokens = css`
       --uit-offline: CanvasText;
       --uit-warning: CanvasText;
       --uit-unknown: GrayText;
+      --uit-optional: GrayText;
       --uit-focus: Highlight;
     }
   }

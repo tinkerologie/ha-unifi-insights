@@ -6,6 +6,7 @@ import type { MessageBase } from "../src/ha-types";
 import type { UnifiInsightsTopologyCard } from "../src/topology-card";
 import type { UitDetailPanel } from "../src/views/detail-panel";
 import type { UitNodeMenu } from "../src/views/node-menu";
+import fixtures from "./fixtures/dashboard-cards.json";
 import { cleanup, fakeHass, fixtureSnapshot, settle } from "./helpers";
 
 afterEach(cleanup);
@@ -48,6 +49,13 @@ describe("WCAG 2.2 AA (axe-core)", () => {
 
   it("list view", async () => {
     expect(await audit(await loadedCard({ view: "list" }))).toEqual([]);
+  });
+
+  it("detail panel of an offline optional device", async () => {
+    const el = await loadedCard();
+    el.selectedId = "dev:uuid-flex";
+    await settle(el);
+    expect(await audit(el)).toEqual([]);
   });
 
   it("partial snapshot banner with the detail panel open", async () => {
@@ -193,6 +201,25 @@ describe("WCAG 2.2 AA (axe-core)", () => {
 });
 
 describe("companion card accessibility", () => {
+  it("site-health: optional devices offline", async () => {
+    const fake = fakeHass();
+    const el = document.createElement(
+      "unifi-insights-site-health-card",
+    ) as import("../src/dashboard-cards-base").BaseDashboardCard;
+    el.setConfig({
+      type: "custom:unifi-insights-site-health-card",
+      entry_id: "entry-1",
+      site_id: "site-1",
+    });
+    el.hass = fake.hass;
+    document.body.append(el);
+    await settle(el);
+    fake.subs[0]!.callback(fixtures["site-health-optional"]);
+    await settle(el);
+    expect(el.shadowRoot!.querySelector(".kpi-tile.optional")).not.toBeNull();
+    expect(await audit(el)).toEqual([]);
+  });
+
   for (const name of [
     "site-health",
     "internet-activity",

@@ -275,6 +275,25 @@ describe("WAN uplinks", () => {
     });
   });
 
+  it("counts only essential devices as offline", () => {
+    const offline = { state: "offline" } as const;
+    const model = buildModel(
+      snap(
+        [
+          node("dev:gw", "gateway", "Gateway"),
+          node("dev:sw", "switch", "Switch", offline),
+          node("dev:ap", "access_point", "AP", {
+            ...offline,
+            availability_policy: "optional",
+          }),
+        ],
+        [],
+      ),
+      ui(),
+    );
+    expect(model.stats).toMatchObject({ devices: 3, offlineDevices: 1 });
+  });
+
   it("hides WANs with their kind or with their gateway", () => {
     const noWan = buildModel(
       wanSnap(),

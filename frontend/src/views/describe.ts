@@ -1,11 +1,13 @@
 import type { ViewMode } from "../config";
-import type {
-  LinkMedium,
-  NodeKind,
-  NodeState,
-  PortEntry,
-  TopologyEdge,
-  TopologyNode,
+import {
+  isOptional,
+  type AvailabilityPolicy,
+  type LinkMedium,
+  type NodeKind,
+  type NodeState,
+  type PortEntry,
+  type TopologyEdge,
+  type TopologyNode,
 } from "../contract";
 import type { LocalizeFunc, LocalizeKey } from "../localize";
 import {
@@ -32,6 +34,10 @@ const WAN_STATE_KEYS: Record<NodeState, LocalizeKey> = {
   online: "state.connected",
   offline: "state.disconnected",
   unknown: "state.unknown",
+};
+export const POLICY_KEYS: Record<AvailabilityPolicy, LocalizeKey> = {
+  essential: "policy.essential",
+  optional: "policy.optional",
 };
 export const VIEW_KEYS: Record<ViewMode, LocalizeKey> = {
   graph: "view.graph",
@@ -143,11 +149,16 @@ export function visualTitle(visual: Visual, localize: LocalizeFunc): string {
     : localize("group.clients", { count: visual.counts.total });
 }
 
-/** State wording: a WAN connection is connected or disconnected, not online or offline. */
+/**
+ * State wording: a WAN connection is connected or disconnected, not online or
+ * offline, and an offline optional device says that it is optional.
+ */
 export function stateKey(
   node: TopologyNode | undefined,
   state: NodeState,
 ): LocalizeKey {
+  if (node && isOptional(node) && state === "offline")
+    return "state.offline_optional";
   return node?.kind === "wan" ? WAN_STATE_KEYS[state] : STATE_KEYS[state];
 }
 
@@ -163,6 +174,11 @@ export function visualStateKey(visual: Visual): LocalizeKey {
 export function visualState(visual: Visual): NodeState {
   if (visual.type !== "group") return visual.node.state;
   return visual.counts.offline === visual.counts.total ? "offline" : "online";
+}
+
+/** A device whose absence is expected; its offline state is shown neutrally. */
+export function isOptionalVisual(visual: Visual): boolean {
+  return visual.type !== "group" && isOptional(visual.node);
 }
 
 /** Full spoken label: kind, name, state, client count, uplink. */

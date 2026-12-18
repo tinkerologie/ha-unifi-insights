@@ -125,7 +125,9 @@
         const snapshots = await fetch(
           "/test/fixtures/dashboard-cards.json",
         ).then((response) => response.json());
-        snapshot = structuredClone(snapshots[cardName]);
+        snapshot = structuredClone(
+          snapshots[params.get("snapshot") ?? cardName],
+        );
         if (!snapshot) throw new Error("Unknown fixture card");
         if (params.has("status")) snapshot.status = params.get("status");
       }

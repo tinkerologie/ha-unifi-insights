@@ -23,9 +23,10 @@ async function ready(
   height: number | "auto",
   theme: string,
   editor = false,
+  snapshot = "",
 ) {
   await page.goto(
-    `/test/browser/fixture.html?${new URLSearchParams({ card: name, width: String(width), height: String(height), theme, ...(editor ? { editor: "1" } : {}) })}`,
+    `/test/browser/fixture.html?${new URLSearchParams({ card: name, width: String(width), height: String(height), theme, ...(editor ? { editor: "1" } : {}), ...(snapshot ? { snapshot } : {}) })}`,
   );
   await page.waitForFunction(() => window.fixtureReady);
   const root = page.locator(
@@ -74,6 +75,47 @@ test("timeline built bundles show readable object classifications", async ({
   );
   await audit(page);
 });
+
+for (const theme of ["light", "dark"]) {
+  for (const width of [320, 800]) {
+    test(`site-health: ${theme}, ${width}px, names offline optional devices neutrally`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({
+        width: Math.max(width + 24, 390),
+        height: 900,
+      });
+      const root = await ready(
+        page,
+        "site-health",
+        width,
+        "auto",
+        theme,
+        false,
+        "site-health-optional",
+      );
+      const names = root.locator(".kpi-tile.optional .kpi-sub");
+      await expect(names).toHaveText("Garden Access Point, Unknown device");
+      // Every name is readable: the line wraps instead of being cut off.
+      expect(
+        await names.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      const optional = await root
+        .locator(".kpi-tile.optional .kpi-value")
+        .evaluate((el) => getComputedStyle(el).color);
+      const alert = await root.locator(".header").evaluate((el) => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--uit-offline)";
+        el.append(probe);
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
+      });
+      expect(optional).not.toBe(alert);
+      await audit(page);
+    });
+  }
+}
 
 for (const theme of ["light", "dark"]) {
   for (const width of [320, 800]) {

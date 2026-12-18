@@ -1,7 +1,11 @@
-import { mdiEarth, mdiShieldCheckOutline } from "@mdi/js";
+import {
+  mdiEarth,
+  mdiPowerPlugOffOutline,
+  mdiShieldCheckOutline,
+} from "@mdi/js";
 import { html, nothing, type TemplateResult } from "lit";
 
-import { WS_SOURCES } from "./contract";
+import { WS_SOURCES, type SiteHealthSnapshot } from "./contract";
 import {
   BaseDashboardCard,
   GenericEditor,
@@ -55,19 +59,37 @@ export class UnifiInsightsSiteHealthCard extends BaseDashboardCard {
     </span>`;
   }
 
+  /**
+   * Optional devices that are offline: an expected absence, so a neutral tile
+   * instead of a health problem. A v1 snapshot has no such section.
+   */
+  private renderOptionalOffline(
+    snapshot: SiteHealthSnapshot,
+  ): TemplateResult | typeof nothing {
+    const count = snapshot.optional_offline_count ?? 0;
+    if (count <= 0) return nothing;
+    const named = snapshot.optional_offline_devices ?? [];
+    const names = named.map((device) => device.name).join(", ");
+    const more = count - named.length;
+    return html`<div class="kpi-tile optional">
+      <div class="kpi-top">
+        <span>Optional offline</span>
+        ${iconTemplate(mdiPowerPlugOffOutline)}
+      </div>
+      <div class="kpi-value">${count}</div>
+      <div class="kpi-sub">${names}${more > 0 ? ` and ${more} more` : ""}</div>
+    </div>`;
+  }
+
   protected renderContent() {
-    const snapshot = this.snapshot;
+    const snapshot = this.snapshot as SiteHealthSnapshot | undefined;
     if (!snapshot) {
       return html`<div class="state">Choose site.</div>`;
     }
-    const health = (snapshot.health ?? {}) as Record<string, unknown>;
-    const gateway = (snapshot.gateway ?? {}) as Record<string, unknown>;
-    const clients = (snapshot.clients ?? {}) as Record<string, unknown>;
-    const devicesByKind = (snapshot.devices ?? {}) as Record<
-      string,
-      Record<string, number>
-    >;
-    const level = String(health.level ?? "unknown");
+    const gateway = snapshot.gateway ?? {};
+    const clients = snapshot.clients ?? {};
+    const devicesByKind = snapshot.devices ?? {};
+    const level = String(snapshot.health?.level ?? "unknown");
     const internet = String(gateway.internet ?? "unknown");
     const totalClients = Number(clients.total ?? 0);
     const wiredClients = Number(clients.wired ?? 0);
@@ -147,6 +169,7 @@ export class UnifiInsightsSiteHealthCard extends BaseDashboardCard {
               <div class="kpi-sub">Infrastructure online</div>
             </div>`
           : nothing}
+        ${this.renderOptionalOffline(snapshot)}
       </div>
     `;
   }

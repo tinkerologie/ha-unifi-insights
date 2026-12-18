@@ -36,6 +36,7 @@ import type { UitNodeMenu } from "./node-menu";
 import {
   KIND_KEYS,
   MEDIUM_KEYS,
+  POLICY_KEYS,
   PORT_CONNECTORS,
   STATE_KEYS,
   describePort,
@@ -491,6 +492,13 @@ export class UitDetailPanel extends LitElement {
       ["detail.kind", localize(KIND_KEYS[node.kind])],
       ["detail.model", node.model],
       ["detail.state", localize(stateKey(node, node.state))],
+      [
+        "detail.availability",
+        // A WAN connection has no policy; its gateway is always essential.
+        node.kind === "wan"
+          ? undefined
+          : localize(POLICY_KEYS[node.availability_policy ?? "essential"]),
+      ],
       ...this.uplinkRows(model, node.id, localize, true),
       [
         "detail.clients",
@@ -746,10 +754,11 @@ export class UitDetailPanel extends LitElement {
       dl {
         margin: 8px 0;
       }
+      /* Tight, so the details fit a default 8-row card without a dialog (#186). */
       .row {
         display: flex;
         gap: 12px;
-        padding: 4px 0;
+        padding: 2px 0;
       }
       dt {
         color: var(--secondary-text-color);

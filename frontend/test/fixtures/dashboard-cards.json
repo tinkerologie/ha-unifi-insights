@@ -28,6 +28,61 @@
     },
     "freshness": "fresh"
   },
+  "site-health-optional": {
+    "version": 2,
+    "status": "ok",
+    "issues": [],
+    "entry_id": "entry-1",
+    "site_id": "site-1",
+    "site_name": "Home",
+    "revision": "fixture-optional-1",
+    "health": {
+      "level": "healthy",
+      "reasons": []
+    },
+    "gateway": {
+      "name": "Home Gateway",
+      "internet": "online",
+      "uptime_s": 86400
+    },
+    "clients": {
+      "total": 28,
+      "wired": 12,
+      "wireless": 16
+    },
+    "devices": {
+      "switch": {
+        "online": 5,
+        "offline": 1,
+        "unknown": 0
+      },
+      "access_point": {
+        "online": 3,
+        "offline": 1,
+        "unknown": 0
+      }
+    },
+    "freshness": "fresh",
+    "attention_devices": [],
+    "attention_omitted": 0,
+    "optional_offline_count": 2,
+    "optional_offline_devices": [
+      {
+        "id": "uuid-garden",
+        "name": "Garden Access Point",
+        "kind": "access_point",
+        "state": "offline",
+        "ha_device_id": "reg-garden"
+      },
+      {
+        "id": null,
+        "name": "Unknown device",
+        "kind": "switch",
+        "state": "offline",
+        "ha_device_id": null
+      }
+    ]
+  },
   "internet-activity": {
     "status": "ok",
     "issues": [],

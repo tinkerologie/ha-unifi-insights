@@ -74,6 +74,24 @@ describe("<uit-graph-view> rendering", () => {
     ).toBeNull();
   });
 
+  it("marks an offline optional device neutrally and an essential one as offline", async () => {
+    const snapshot = fixtureSnapshot();
+    snapshot.nodes.find((n) => n.id === "dev:uuid-pdu")!.state = "offline";
+    const el = await graph({ model: fixtureModel({}, snapshot) });
+    const optional = byId(el, "dev:uuid-flex");
+    expect(optional.classList.contains("offline")).toBe(true);
+    expect(optional.classList.contains("optional")).toBe(true);
+    expect(optional.querySelector("text.state-text")!.textContent).toBe(
+      "Offline (optional)",
+    );
+    const essential = byId(el, "dev:uuid-pdu");
+    expect(essential.classList.contains("offline")).toBe(true);
+    expect(essential.classList.contains("optional")).toBe(false);
+    expect(essential.querySelector("text.state-text")!.textContent).toBe(
+      "Offline",
+    );
+  });
+
   it("renders hostile names as text", async () => {
     const snapshot = fixtureSnapshot();
     snapshot.nodes.find((n) => n.id === "dev:uuid-gw")!.name =
