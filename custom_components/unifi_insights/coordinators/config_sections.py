@@ -48,6 +48,7 @@ __all__ = [
     "async_fetch_site_vouchers",
     "async_fetch_site_vpn_clients",
     "async_fetch_site_vpns",
+    "async_fetch_site_wan_configs",
     "async_fetch_site_wifi_and_links",
     "async_update_site_internet_activity",
     "client_links",
@@ -529,6 +530,44 @@ async def async_fetch_site_vpns(
     if legacy_mapping_failed:
         return prior_site_vpns
     return {}
+
+
+async def async_fetch_site_wan_configs(
+    network_client: UniFiNetworkClient,
+    model_to_dict: Callable[[Any], dict[str, Any]],
+    site_id: str,
+    legacy_name: str | None,
+    *,
+    prior: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Fetch a site's allowlisted WAN load-balancing configs by config ID (#607).
+
+    The library strips every credential before validation, so only WAN
+    identity and balancing fields are published. A failed read keeps the
+    prior configs, so a transient error does not flap the multi-WAN sensors.
+    """
+    if not legacy_name:
+        return {}
+    try:
+        configs = await network_client.networks.get_legacy_wan_configs(legacy_name)
+    except UniFiAuthenticationError:
+        raise
+    except Exception as err:
+        _LOGGER.debug(
+            "Config coordinator: WAN load-balancing configs unavailable "
+            "for site %s: %s",
+            site_id,
+            type(err).__name__,
+        )
+        return prior
+    records: dict[str, Any] = {}
+    for config in configs:
+        record = model_to_dict(config)
+        config_id = record.get("id")
+        if isinstance(config_id, str) and config_id:
+            records[config_id] = record
+    return records
 
 
 # --- Internet activity reports -----------------------------------------------

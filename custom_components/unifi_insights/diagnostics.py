@@ -188,6 +188,14 @@ TO_REDACT = {
     # Protect alarm hub tamper events name the user involved
     "userName",
     "_lastTamperUser",
+    # Doorbell LCD defaults on a Protect NVR: personal messages and private
+    # image asset references (#609)
+    "defaultMessageText",
+    "default_message_text",
+    "customMessages",
+    "custom_messages",
+    "customImages",
+    "custom_images",
     # Thread network identity (the network key itself is never exposed)
     "networkName",
     "panId",

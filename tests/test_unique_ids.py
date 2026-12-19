@@ -185,6 +185,7 @@ EXPECTED_UNIQUE_IDS: list[tuple[str, str]] = [
     ("sensor", "unifi_insights_fob_fob_1_fob_keypad_night_indicator_interval"),
     ("sensor", "unifi_insights_link_station_link_station_thread_thread_joined_devices"),
     ("sensor", "unifi_insights_link_station_link_station_thread_thread_role"),
+    ("sensor", "unifi_insights_nvr_nvr_1_doorbell_message_reset_timeout"),
     ("sensor", "unifi_insights_sensor_test_sensor_usl_battery"),
     ("siren", "unifi_insights_siren_siren_1"),
     ("switch", "default_client_1_block_switch"),

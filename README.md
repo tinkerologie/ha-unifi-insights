@@ -312,6 +312,9 @@ Use the UniFi app to install firmware.
 | WAN Status                                                   | Binary sensor  | Gateway online state (for the link state, use the WAN connection)                                                                                                                      |
 | _WAN name_ Connection                                        | Binary sensor  | Internet connection state of each WAN (DHCP, static or PPPoE)                                                                                                                          |
 | Active WAN                                                   | Sensor         | Active WAN on the gateway (`WAN1`, `WAN3`), with `display_name` and `match_source` attributes. Shows `unknown` when uplink data is missing or when load balancing mixes uplink fields. |
+| Multi-WAN Mode                                               | Sensor         | Multi-WAN gateways: `load_balancing`, `failover` or `single_wan` from the site's WAN configuration. Read-only; `unknown` when the controller omits or contradicts the fields.          |
+| _WAN name_ Load-Balancing Weight, _WAN name_ Role            | Sensor         | Multi-WAN gateways: weight (%) in weighted mode, only when the weights add up to 100; role `load_balanced`, `primary` or `backup`                                                      |
+| _WAN name_ Failover Priority                                 | Sensor         | Multi-WAN gateways, diagnostic, disabled by default                                                                                                                                    |
 | _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                                                                                                                       |
 | WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                                                                                                                           |
 | LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.                                                                                                       |
@@ -648,6 +651,8 @@ It records a warning. The guest network uses the time and limits from UniFi.
 | Ring                                                                                                                 | Binary sensor         | Doorbells                                                                                                   |
 | Doorbell, Smart Detection, Door/Window, Digital input                                                                | Event                 | Doorbell rings, smart detections, sensor open/close and digital input events                                |
 | Status Light, High FPS Mode                                                                                          | Switch                | Camera settings                                                                                             |
+| Welcome LED, Flood LED                                                                                               | Switch                | Camera LED settings, only on cameras that report the flag; each switch changes only its own flag            |
+| Doorbell Message Reset Timeout                                                                                       | Sensor                | NVR, diagnostic: how long a temporary doorbell LCD message shows before the default returns                 |
 | HDR Mode, Video Mode, PTZ Preset                                                                                     | Select                | Camera settings                                                                                             |
 | Microphone Volume                                                                                                    | Number                | Camera microphone volume                                                                                    |
 | Start PTZ Patrol, Stop PTZ Patrol                                                                                    | Button                | PTZ cameras                                                                                                 |
@@ -809,6 +814,31 @@ Verified LCD-capable Protect doorbells (`UVC G4 Doorbell`, `UVC G4 Doorbell Pro`
   8601 datetime or Unix milliseconds).
 - `unifi_insights.list_lcd_images`: response-only action listing available
   Protect animation assets on the targeted console.
+- `unifi_insights.get_doorbell_settings`: response-only action returning one
+  console's doorbell LCD defaults: `default_message_text`,
+  `default_message_reset_timeout_ms`, and the saved `custom_messages` and
+  `custom_images` (`sprite` and `preview` references), in console order. A
+  missing collection is `null` and an empty one is `[]`; a console whose NVR
+  reports no doorbell settings returns `available: false`. Pass `console_id`
+  when more than one Protect console is configured. The data is read from the
+  console's NVR and only returned to the caller: it is not stored in entity
+  attributes, and diagnostics redact it.
+
+```yaml
+- action: unifi_insights.get_doorbell_settings
+  data:
+    console_id: Home
+  response_variable: doorbell
+- action: unifi_insights.set_lcd_message
+  data:
+    entity_id: camera.front_doorbell
+    message_type: custom_message
+    text: "{{ doorbell.custom_messages[0] }}"
+```
+
+The doorbell's normal screen (heading, layout, logo, background), brightness
+and greeting are not exposed: the public Protect API has no supported read or
+write for them, so they stay out of Home Assistant until it does.
 
 Hardware notes (verified on `UVC G6 Pro Entry` firmware 5.6.25, Protect 7.4.114):
 `custom_message` (up to 40 ASCII characters) and both built-in presets render on

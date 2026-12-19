@@ -2320,6 +2320,7 @@ async def test_affected_entities_retain_registry_identities_after_setup(
             "state": "CONNECTED",
             "storage_used_bytes": 1024**3,
             "storage_total_bytes": 2 * 1024**3,
+            "doorbellSettings": {"defaultMessageResetTimeoutMs": 60000},
         },
     )
     entry.runtime_data = SimpleNamespace(
