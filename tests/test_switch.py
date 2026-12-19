@@ -2955,8 +2955,8 @@ class TestUnifiProtectStatusLightSwitch:
         await switch.async_turn_on()
 
         protect = protect_owner(mock_coordinator)
-        protect.async_update_camera_settings.assert_awaited_once_with(
-            "camera1", ledSettings={"isEnabled": True}
+        protect.async_set_camera_leds.assert_awaited_once_with(
+            "camera1", is_enabled=True
         )
         # The owner publishes the written setting; the state follows from it.
         mock_coordinator.data = _with_camera_fields(
@@ -2972,7 +2972,7 @@ class TestUnifiProtectStatusLightSwitch:
         """Test turning status light on with error."""
         protect_owner(
             mock_coordinator
-        ).async_update_camera_settings.side_effect = HomeAssistantError(
+        ).async_set_camera_leds.side_effect = HomeAssistantError(
             "Unable to update camera camera1"
         )
         mock_coordinator.data = _with_camera_fields(
@@ -3004,8 +3004,8 @@ class TestUnifiProtectStatusLightSwitch:
         await switch.async_turn_off()
 
         protect = protect_owner(mock_coordinator)
-        protect.async_update_camera_settings.assert_awaited_once_with(
-            "camera1", ledSettings={"isEnabled": False}
+        protect.async_set_camera_leds.assert_awaited_once_with(
+            "camera1", is_enabled=False
         )
         # The owner publishes the written setting; the state follows from it.
         mock_coordinator.data = _with_camera_fields(
@@ -3019,7 +3019,7 @@ class TestUnifiProtectStatusLightSwitch:
         """Test turning status light off with error."""
         protect_owner(
             mock_coordinator
-        ).async_update_camera_settings.side_effect = HomeAssistantError(
+        ).async_set_camera_leds.side_effect = HomeAssistantError(
             "Unable to update camera camera1"
         )
 

@@ -2197,9 +2197,10 @@ class TestNVRSensorTypes:
 
     def test_nvr_sensor_types_defined(self):
         """Test that NVR sensor types are properly defined."""
-        assert len(NVR_SENSOR_TYPES) == 4
+        assert len(NVR_SENSOR_TYPES) == 5
 
         keys = [s.key for s in NVR_SENSOR_TYPES]
+        assert "doorbell_message_reset_timeout" in keys
         assert "storage_used" in keys
         assert "storage_total" in keys
         assert "storage_available" in keys
