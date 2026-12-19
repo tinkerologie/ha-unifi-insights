@@ -236,3 +236,14 @@ def test_wan_lookup_uses_canonical_wan_key() -> None:
     assert wan1.weight == 75
     assert state.for_wan("wan9") is None
     assert state.for_wan("eth0") is None
+
+
+def test_single_enabled_wan_without_type_is_single_wan() -> None:
+    """A sole enabled WAN needs no load-balancing type to be single-WAN."""
+    state = normalize_wan_load_balancing(
+        [
+            _wan("a", "WAN", None),
+            _wan("b", "WAN2", "weighted", weight=0, enabled=False),
+        ]
+    )
+    assert state.mode == MULTI_WAN_MODE_SINGLE_WAN

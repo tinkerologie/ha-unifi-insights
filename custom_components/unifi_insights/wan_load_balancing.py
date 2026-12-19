@@ -86,7 +86,7 @@ _UNKNOWN: Final = WanLoadBalancing()
 class _Record:
     """One enabled WAN config record, validated."""
 
-    lb_type: str
+    lb_type: str | None
     weight: int | None
     priority: int | None
 
@@ -109,9 +109,10 @@ def _enabled_records(configs: object) -> dict[str, _Record] | None:
     """
     Return the enabled WAN records by canonical ID, or None when contradictory.
 
-    A record whose WAN cannot be named, whose load-balancing type is missing or
+    A record whose WAN cannot be named, whose load-balancing type is
     unrecognized, or a second record for the same WAN, makes the whole view
-    unknown rather than partially guessed.
+    unknown rather than partially guessed. A missing type is allowed here: a
+    single enabled WAN needs none, and two or more without one are unknown.
     """
     if not isinstance(configs, list):
         return None
@@ -124,7 +125,7 @@ def _enabled_records(configs: object) -> dict[str, _Record] | None:
         if (
             wan_id is None
             or wan_id in records
-            or lb_type not in (_WEIGHTED, _FAILOVER_ONLY)
+            or lb_type not in (_WEIGHTED, _FAILOVER_ONLY, None)
         ):
             return None
         records[wan_id] = _Record(
@@ -202,6 +203,8 @@ def normalize_wan_load_balancing(configs: object) -> WanLoadBalancing:
             mode=MULTI_WAN_MODE_SINGLE_WAN,
             wans={wan_id: WanBalance() for wan_id in records},
         )
+    if any(record.lb_type is None for record in records.values()):
+        return _UNKNOWN
     weighted_count = sum(1 for r in records.values() if r.lb_type == _WEIGHTED)
     if weighted_count >= 2:  # noqa: PLR2004 - two WANs make a balance
         return _load_balancing(records)

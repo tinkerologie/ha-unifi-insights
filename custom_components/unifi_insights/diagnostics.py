@@ -407,6 +407,8 @@ def _redact_coordinator_data(data: Any) -> Any:
         ("wifi", WIFI_TO_REDACT),
         ("vouchers", VOUCHER_TO_REDACT),
         ("latest_vouchers", VOUCHER_TO_REDACT),
+        # WAN config names are user-authored (ISP, circuit or location labels)
+        ("wan_configs", TO_REDACT | {"name"}),
         *RULE_SECTION_TO_REDACT.items(),
     ):
         records = data.get(section)

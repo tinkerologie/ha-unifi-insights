@@ -823,6 +823,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
                     site_id,
                     legacy_name,
                     prior=self.data.get("wan_configs", {}).get(site_id, {}),
+                    legacy_mapping_failed=legacy_mapping_failed,
                 )
                 rule_site_name = verified_legacy_site_name(sites.get(site_id))
                 rule_fetchers: tuple[Callable[[str], Awaitable[list[Any]]], ...] = (

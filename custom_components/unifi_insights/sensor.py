@@ -473,6 +473,8 @@ NVR_SENSOR_TYPES: tuple[UnifiProtectSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         suggested_display_precision=0,
         value_fn=_doorbell_message_reset_timeout_s,
+        # Not the NVR storage attributes: they change with every recording.
+        attributes_fn=lambda _nvr: {},
         device_type=DEVICE_TYPE_NVR,
     ),
     # Storage Used
@@ -2551,6 +2553,11 @@ class UnifiInsightsMultiWanModeSensor(UnifiInsightsEntity, SensorEntity):
     _facade_owner = None  # Reads both the Config and Device coordinators.
 
     @property
+    def available(self) -> bool:
+        """Return False while the gateway or the WAN config owner is unavailable."""
+        return super().available and owner_available(self.coordinator.data, "config")
+
+    @property
     def native_value(self) -> StateType:
         """Return the normalized mode, or None when it is unknown."""
         return site_wan_load_balancing(self.coordinator.data, self._site_id).mode
@@ -2560,6 +2567,11 @@ class UnifiInsightsWanBalanceSensor(UnifiInsightsEntity, SensorEntity):
     """Per-WAN load-balancing weight, role or failover priority (#607)."""
 
     _facade_owner = None  # Reads both the Config and Device coordinators.
+
+    @property
+    def available(self) -> bool:
+        """Return False while the gateway or the WAN config owner is unavailable."""
+        return super().available and owner_available(self.coordinator.data, "config")
 
     entity_description: UnifiInsightsWanBalanceSensorEntityDescription
 

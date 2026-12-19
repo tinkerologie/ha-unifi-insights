@@ -275,6 +275,9 @@ async def test_nvr_timeout_sensor_and_diagnostics_redaction(
         )
         assert timeout.native_value == 60
         assert timeout.native_unit_of_measurement == "s"
+        # It does not carry the NVR storage attributes, which change constantly.
+        timeout._update_from_data()
+        assert timeout.extra_state_attributes == {}
 
         diag = await async_get_config_entry_diagnostics(hass, entry)
         text = str(diag)

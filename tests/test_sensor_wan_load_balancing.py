@@ -16,6 +16,9 @@ from custom_components.unifi_insights.const import DOMAIN
 from custom_components.unifi_insights.coordinators.config_sections import (
     async_fetch_site_wan_configs,
 )
+from custom_components.unifi_insights.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
 from custom_components.unifi_insights.wan_load_balancing import (
     site_wan_load_balancing,
 )
@@ -149,6 +152,29 @@ async def test_weighted_then_failover_then_transient_failure(
     assert _state(hass, mode) == "failover"
     assert _state(hass, role2) == "backup"
 
+    # Diagnostics redact the user-authored WAN names and IDs.
+    network.networks.get_legacy_wan_configs.side_effect = None
+    network.networks.get_legacy_wan_configs.return_value = _weighted(75, 25)
+    await config_coordinator.async_refresh()
+    await hass.async_block_till_done()
+    diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    redacted = diag["data"]["wan_configs"]["default"]
+    assert "Fiber" not in str(redacted)
+    for record in redacted.values():
+        assert record["name"] == "**REDACTED**"
+        assert record["id"] == "**REDACTED**"
+
+    # The sensors follow the WAN config owner's availability.
+    facade = mock_config_entry.runtime_data.coordinator
+    facade.data = {
+        **facade.data,
+        "availability": {**facade.data["availability"], "config": False},
+    }
+    facade.async_update_listeners()
+    await hass.async_block_till_done()
+    assert _state(hass, mode) == "unavailable"
+    assert _state(hass, role2) == "unavailable"
+
 
 async def test_invalid_weights_report_unknown(
     hass: HomeAssistant,
@@ -234,6 +260,23 @@ async def test_fetch_site_wan_configs_paths() -> None:
     )
     with pytest.raises(UniFiAuthenticationError):
         await async_fetch_site_wan_configs(client, dict, "s", "default", prior=prior)
+
+    # A failed classic site mapping keeps the prior configs.
+    assert (
+        await async_fetch_site_wan_configs(
+            client, dict, "s", None, prior=prior, legacy_mapping_failed=True
+        )
+        is prior
+    )
+
+    # HTTP 403 is an unsupported optional section, not a reauth.
+    client.networks.get_legacy_wan_configs = AsyncMock(
+        side_effect=UniFiAuthenticationError("forbidden", status_code=403)
+    )
+    assert (
+        await async_fetch_site_wan_configs(client, dict, "s", "default", prior=prior)
+        == {}
+    )
 
     client.networks.get_legacy_wan_configs = AsyncMock(side_effect=OSError("down"))
     assert (
