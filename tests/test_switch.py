@@ -2925,6 +2925,22 @@ class TestUnifiProtectStatusLightSwitch:
         # Default is True when ledSettings is missing
         assert switch._attr_is_on is True
 
+    @pytest.mark.parametrize("led_settings", [None, "on", []])
+    def test_update_from_data_non_mapping_led_settings(
+        self, mock_coordinator: MagicMock, led_settings: object
+    ) -> None:
+        """A null or malformed ledSettings defaults to on instead of raising (#618)."""
+        mock_coordinator.data = _with_camera_fields(
+            mock_coordinator.data, "camera1", ledSettings=led_settings
+        )
+
+        switch = UnifiProtectStatusLightSwitch(
+            coordinator=mock_coordinator,
+            camera_id="camera1",
+        )
+
+        assert switch._attr_is_on is True
+
     def test_extra_state_attributes(self, mock_coordinator) -> None:
         """Test extra state attributes."""
         switch = UnifiProtectStatusLightSwitch(

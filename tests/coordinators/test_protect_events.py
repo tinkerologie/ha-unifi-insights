@@ -1728,6 +1728,46 @@ def test_camera_normalization_shapes(
     assert normalized["isPtz"] is is_ptz
 
 
+_LEDS = {"isEnabled": True, "welcomeLed": False, "floodLed": False}
+
+
+@pytest.mark.parametrize(
+    ("stored", "frame_fields", "expected"),
+    [
+        pytest.param(
+            _LEDS,
+            {"ledSettings": {"welcomeLed": True}},
+            {"isEnabled": True, "welcomeLed": True, "floodLed": False},
+            id="partial-frame-keeps-siblings",
+        ),
+        pytest.param(
+            _LEDS,
+            {"ledSettings": {"floodLed": True, "isEnabled": False}},
+            {"isEnabled": False, "welcomeLed": False, "floodLed": True},
+            id="two-flag-frame-keeps-the-third",
+        ),
+        pytest.param(
+            None,
+            {"ledSettings": {"welcomeLed": True}},
+            {"welcomeLed": True},
+            id="null-stored-takes-the-frame",
+        ),
+        pytest.param(_LEDS, {"ledSettings": None}, None, id="explicit-null-clears"),
+        pytest.param(_LEDS, {"name": "Door"}, _LEDS, id="frame-without-leds"),
+    ],
+)
+def test_camera_frame_merges_led_settings(
+    stored: dict[str, Any] | None,
+    frame_fields: dict[str, Any],
+    expected: dict[str, Any] | None,
+) -> None:
+    """A partial ledSettings frame must not drop the other LED flags (#618)."""
+    seed = cache(cameras={"c1": {"id": "c1", "ledSettings": stored}})
+    result = run(seed, [(0.0, device("camera", "c1", **frame_fields))])
+    assert result.cache["cameras"]["c1"]["ledSettings"] == expected
+    assert seed["cameras"]["c1"]["ledSettings"] == stored
+
+
 @pytest.mark.parametrize(
     ("model_key", "collection"),
     [
