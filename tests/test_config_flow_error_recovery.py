@@ -491,6 +491,8 @@ async def test_reauth_remote_discovery_errors_and_recovery(
 ) -> None:
     """Test discovery errors in remote reauth and subsequent recovery."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -592,6 +594,8 @@ async def test_reauth_remote_validation_errors_and_recovery(
 ) -> None:
     """Test validation errors in remote reauth and subsequent recovery."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -694,6 +698,8 @@ async def test_reconfigure_remote_discovery_errors_and_recovery(
 ) -> None:
     """Test discovery errors in remote reconfigure and subsequent recovery."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -796,6 +802,8 @@ async def test_reconfigure_remote_validation_errors_and_recovery(
 ) -> None:
     """Test validation errors in remote reconfigure and subsequent recovery."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1075,6 +1083,8 @@ async def test_reauth_local_innerspace_only_success_and_failure(
     Retains data on failure.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="https://192.168.1.1",
@@ -1145,6 +1155,8 @@ async def test_reauth_remote_innerspace_only_success_and_failure(
 ) -> None:
     """Test remote reauth with InnerSpace-only console."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Remote)",
         unique_id="console123",
@@ -1223,6 +1235,8 @@ async def test_reconfigure_local_innerspace_only(
     Covers adoption, collision, unsafe host and failure.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="192.168.1.10",
@@ -1297,6 +1311,8 @@ async def test_reconfigure_local_innerspace_only(
 
     # 3. Collision and adoption when entry has no current ID
     no_id_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="old_credential_key",
@@ -1310,6 +1326,8 @@ async def test_reconfigure_local_innerspace_only(
     no_id_entry.add_to_hass(hass)
 
     other_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="192.168.1.50",
         data={
@@ -1367,6 +1385,8 @@ async def test_reconfigure_remote_innerspace_only(
 ) -> None:
     """Test remote reconfigure with InnerSpace errors and success."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Remote)",
         unique_id="console123",

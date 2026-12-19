@@ -508,7 +508,7 @@ def mock_config_entry() -> MockConfigEntry:
     """Return the default mocked config entry."""
     return MockConfigEntry(
         version=1,
-        minor_version=0,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         data={

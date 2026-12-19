@@ -309,7 +309,9 @@ async def test_other_entrys_trackers_are_not_offered(
 ) -> None:
     """Only this entry's tracker rows become choices."""
     mock_config_entry.add_to_hass(hass)
-    other = MockConfigEntry(domain=DOMAIN, data={}, entry_id="other_entry")
+    other = MockConfigEntry(
+        version=1, minor_version=2, domain=DOMAIN, data={}, entry_id="other_entry"
+    )
     other.add_to_hass(hass)
     er.async_get(hass).async_get_or_create(
         "device_tracker", DOMAIN, f"{DOMAIN}_{PHONE}", config_entry=other
@@ -323,6 +325,8 @@ async def test_other_entrys_trackers_are_not_offered(
 async def test_carrier_fabric_entry_has_no_selector(hass: HomeAssistant) -> None:
     """Carrier Fabric entries have no client trackers to filter."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC},
         options={CONF_TRACKED_CLIENTS: [PHONE]},

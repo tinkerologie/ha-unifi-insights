@@ -107,6 +107,8 @@ async def test_carrier_fabric_flow_success_fallback_unique_id(hass):
 async def test_carrier_fabric_flow_already_configured(hass):
     """Test already configured unique_id aborts the flow."""
     existing_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_already_here",
         data={
@@ -220,6 +222,8 @@ async def test_carrier_fabric_flow_unreachable_error(hass):
 async def test_carrier_fabric_reauth_success(hass):
     """Test successful reauth updates API key and reloads entry."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_999",
         data={
@@ -254,6 +258,8 @@ async def test_carrier_fabric_reauth_success(hass):
 async def test_carrier_fabric_reauth_org_mismatch(hass):
     """Test reauth aborts if new key belongs to a different organisation."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_999",
         data={
@@ -284,6 +290,8 @@ async def test_carrier_fabric_reauth_org_mismatch(hass):
 async def test_carrier_fabric_reauth_backfills_org_id_if_none(hass):
     """Test reauth backfills carrier_org_id if it was previously None."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_key_1234567890abcdef",
         data={
@@ -315,6 +323,8 @@ async def test_carrier_fabric_reauth_backfills_org_id_if_none(hass):
 async def test_carrier_fabric_reconfigure_success(hass):
     """Test successful reconfigure updates key."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_777",
         data={
@@ -349,6 +359,8 @@ async def test_carrier_fabric_reconfigure_success(hass):
 async def test_carrier_fabric_reconfigure_org_mismatch(hass):
     """Test reconfigure aborts if org IDs differ."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_777",
         data={
@@ -379,6 +391,8 @@ async def test_carrier_fabric_reconfigure_org_mismatch(hass):
 async def test_carrier_fabric_options_flow(hass):
     """Test options flow shows only track_subscribers and carrier_actions."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_opts",
         data={
@@ -429,6 +443,8 @@ async def test_carrier_fabric_reauth_error_branches(
 ):
     """Test Carrier Fabric reauth error branches redisplay form with proper errors."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_reauth_err",
         data={
@@ -464,6 +480,8 @@ async def test_carrier_fabric_reauth_error_branches(
 async def test_carrier_fabric_reauth_unexpected_exception(hass):
     """Test unexpected exception in Carrier Fabric reauth shows unknown error."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_reauth_err2",
         data={
@@ -503,6 +521,8 @@ async def test_carrier_fabric_reconfigure_error_branches(
 ):
     """Test Carrier Fabric reconfigure error branches redisplay form."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_reconfig_err",
         data={
@@ -538,6 +558,8 @@ async def test_carrier_fabric_reconfigure_error_branches(
 async def test_carrier_fabric_reconfigure_unexpected_exception(hass):
     """Test unexpected exception in Carrier Fabric reconfigure shows unknown error."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_reconfig_err2",
         data={
@@ -566,6 +588,8 @@ async def test_carrier_fabric_reconfigure_unexpected_exception(hass):
 async def test_carrier_fabric_reconfigure_loaded_entry_uses_update_listener(hass):
     """Reconfiguring a loaded entry uses its update listener without warning."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_loaded",
         data={
@@ -605,6 +629,8 @@ async def test_carrier_fabric_reconfigure_loaded_entry_uses_update_listener(hass
 async def test_carrier_fabric_reauth_loaded_entry_unchanged_key_schedules_reload(hass):
     """Reauthing a loaded entry with unchanged data reloads once without warning."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="carrier_org_same_key",
         data={

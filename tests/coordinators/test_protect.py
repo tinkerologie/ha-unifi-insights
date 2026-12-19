@@ -35,6 +35,7 @@ from unifi_official_api import (
     UniFiConnectionError,
     UniFiGlobalAlarmManagerError,
     UniFiNotFoundError,
+    UniFiRateLimitError,
     UniFiResponseError,
     UniFiTimeoutError,
 )
@@ -1339,6 +1340,70 @@ class TestActionCommands:
         await protect._fetch_external_arm_profiles()
 
         assert "external_arm_profiles" in protect._failed_families
+
+    async def test_fetch_external_arm_profiles_400_marks_unsupported(
+        self, seeded_owners: SeededOwners, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A first-read 400 refusal is unsupported: no warning, no retry (#616)."""
+        protect = seeded_owners.protect
+        protect._note_poll_backoff_error = MagicMock()  # type: ignore[method-assign]
+        endpoint = seeded_owners.protect_client.external_arm_profiles
+        endpoint.get_all_result.side_effect = UniFiResponseError(
+            "refused", 400, api_error_code="BAD_REQUEST"
+        )
+
+        with caplog.at_level(logging.INFO):
+            await protect._fetch_external_arm_profiles()
+            await protect._fetch_external_arm_profiles()
+
+        endpoint.get_all_result.assert_awaited_once()
+        assert "external_arm_profiles" in protect._unsupported_until
+        assert "external_arm_profiles" not in protect._failed_families
+        protect._note_poll_backoff_error.assert_not_called()
+        assert "external_arm_profiles (HTTP 400, BAD_REQUEST)" in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    async def test_fetch_external_arm_profiles_400_when_answered_logs_error(
+        self, seeded_owners: SeededOwners
+    ) -> None:
+        """A 400 after a successful answer is a failure that keeps the cache."""
+        protect = seeded_owners.protect
+        protect._answered_families.add("external_arm_profiles")
+        protect.data["external_arm_profiles"] = {
+            "profile_1": copy.deepcopy(SAMPLE_EXTERNAL_ARM_PROFILE)
+        }
+        protect._note_poll_backoff_error = MagicMock()  # type: ignore[method-assign]
+        endpoint = seeded_owners.protect_client.external_arm_profiles
+        endpoint.get_all_result.side_effect = UniFiResponseError("refused", 400)
+
+        await protect._fetch_external_arm_profiles()
+
+        assert "external_arm_profiles" not in protect._unsupported_until
+        assert "external_arm_profiles" in protect._failed_families
+        assert "profile_1" in protect.data["external_arm_profiles"]
+        protect._note_poll_backoff_error.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            UniFiRateLimitError("limited", status_code=429),
+            UniFiResponseError("timeout", 408),
+        ],
+    )
+    async def test_fetch_external_arm_profiles_transient_4xx_is_a_failure(
+        self, seeded_owners: SeededOwners, error: UniFiResponseError
+    ) -> None:
+        """Rate limiting and request timeouts never mark the family unsupported."""
+        protect = seeded_owners.protect
+        protect._note_poll_backoff_error = MagicMock()  # type: ignore[method-assign]
+        endpoint = seeded_owners.protect_client.external_arm_profiles
+        endpoint.get_all_result.side_effect = error
+
+        await protect._fetch_external_arm_profiles()
+
+        assert "external_arm_profiles" not in protect._unsupported_until
+        assert "external_arm_profiles" in protect._failed_families
+        protect._note_poll_backoff_error.assert_called_once_with(error, optional=True)
 
     async def test_fetch_external_arm_profiles_exception_logged(
         self, seeded_owners: SeededOwners

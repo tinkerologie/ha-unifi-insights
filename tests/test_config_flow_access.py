@@ -240,6 +240,8 @@ def _existing_entry(
             del data[CONF_ACCESS_WEBHOOK_ENDPOINT_ID]
             del data[CONF_ACCESS_WEBHOOK_SECRET]
     return MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id=_CONSOLE_MAC,
         title="UniFi Insights (Local)",
@@ -505,6 +507,8 @@ class TestReconfigureAccess:
         self, hass: HomeAssistant, network_cm, access_client_cls, remove_webhook
     ) -> None:
         legacy = MockConfigEntry(
+            version=1,
+            minor_version=2,
             domain=DOMAIN,
             unique_id="192.168.1.1",
             title="UniFi Insights (Local)",
@@ -517,6 +521,8 @@ class TestReconfigureAccess:
             },
         )
         owner = MockConfigEntry(
+            version=1,
+            minor_version=2,
             domain=DOMAIN,
             unique_id="11:22:33:44:55:66",
             title="Other site",

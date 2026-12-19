@@ -44,6 +44,7 @@ from custom_components.unifi_insights.coordinators.polling import (
     base_poll_interval,
     extract_retry_after_seconds,
     is_backoff_eligible_error,
+    unsupported_resource_reason,
 )
 from custom_components.unifi_insights.coordinators.protect import (
     UnifiInsightsProtectCoordinator,
@@ -89,6 +90,30 @@ def test_base_poll_interval_selects_by_connection_type() -> None:
         )
         == SCAN_INTERVAL_PROTECT
     )
+
+
+@pytest.mark.parametrize(
+    ("err", "expected"),
+    [
+        (UniFiResponseError("HTML", status_code=200), "non-JSON response"),
+        (
+            UniFiResponseError("refused", status_code=400, api_error_code="BAD_STATE"),
+            "HTTP 400, BAD_STATE",
+        ),
+        (UniFiResponseError("refused", status_code=400), "HTTP 400"),
+        (UniFiResponseError("conflict", status_code=409), "HTTP 409"),
+        (UniFiResponseError("redirect", status_code=302), None),
+        (UniFiResponseError("timeout", status_code=408), None),
+        (UniFiResponseError("too many", status_code=429), None),
+        (UniFiRateLimitError("limited", status_code=429), None),
+        (UniFiResponseError("server", status_code=500), None),
+    ],
+)
+def test_unsupported_resource_reason(
+    err: UniFiResponseError, expected: str | None
+) -> None:
+    """2xx and 4xx refusals read as unsupported; 3xx, 408, 429 and 5xx fail (#616)."""
+    assert unsupported_resource_reason(err) == expected
 
 
 def test_backoff_error_classification_and_retry_after() -> None:

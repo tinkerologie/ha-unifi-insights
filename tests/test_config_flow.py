@@ -1178,6 +1178,8 @@ async def test_reauth_flow_remote_success(hass: HomeAssistant) -> None:
     """Test successful reauth flow for remote connection."""
     # Create a remote config entry
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1341,6 +1343,8 @@ async def test_reauth_flow_remote_no_sites_found(
     """Test reauth flow for remote connection when no sites are found."""
     # Create remote config entry
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1424,6 +1428,8 @@ async def test_reconfigure_local_success(
 async def test_reconfigure_remote_success(hass: HomeAssistant) -> None:
     """Test successful reconfigure flow for remote connection."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1468,6 +1474,8 @@ async def test_reconfigure_remote_adopts_the_console_as_unique_id(
 ) -> None:
     """Test reconfigure moves a cloud entry's unique ID onto the console."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1522,6 +1530,8 @@ async def test_reconfigure_remote_console_rejects_the_key(
 ) -> None:
     """Test reconfigure re-shows the form when the console rejects the key."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1740,6 +1750,8 @@ async def test_reconfigure_remote_no_sites_found(
     """Test reconfigure flow for remote connection when no sites are found."""
     # Create remote config entry
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={
@@ -1842,6 +1854,8 @@ async def test_options_flow_offers_grouping_defaulting_to_stored_value(
 async def test_carrier_fabric_options_have_no_grouping(hass: HomeAssistant) -> None:
     """Carrier Fabric has no devices to group, so its form has no option."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC},
         options={},
@@ -2001,6 +2015,8 @@ async def test_options_flow_migrates_old_track_clients(
     """Test options flow migrates from old track_clients option."""
     # Create config entry with old track_clients option
     config_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         data={
@@ -2155,6 +2171,8 @@ async def test_local_flow_innerspace_only_duplicate_rejection(
 ) -> None:
     """Duplicate host for an InnerSpace-only console aborts with already_configured."""
     existing_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="https://192.168.1.1",
@@ -2474,6 +2492,8 @@ async def test_remote_flow_innerspace_only_duplicate_rejection(
 ) -> None:
     """Test remote duplicate console aborts with already_configured."""
     existing_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="console123",
         data={
@@ -2765,6 +2785,8 @@ async def test_remote_entry_discovery_response_error(
 ) -> None:
     """Reauth and reconfigure report discovery 5xx as temporary."""
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Cloud)",
         data={

@@ -365,6 +365,8 @@ async def test_sibling_entry_is_not_affected(
 ) -> None:
     """Toggling one entry neither reloads nor changes another loaded entry."""
     sibling = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="Sibling",
         data={**init_integration.data, "host": "https://192.168.1.2"},
@@ -392,7 +394,9 @@ async def test_in_place_requires_a_loaded_entry_with_applied_state(
     hass: HomeAssistant,
 ) -> None:
     """Without a loaded entry and a recorded applied state, reload is chosen."""
-    entry = MockConfigEntry(domain=DOMAIN, data={}, options={GROUPING: True})
+    entry = MockConfigEntry(
+        version=1, minor_version=2, domain=DOMAIN, data={}, options={GROUPING: True}
+    )
     entry.add_to_hass(hass)
 
     assert not _async_apply_options_in_place(hass, entry)  # not loaded
@@ -421,7 +425,9 @@ async def test_in_place_requires_a_loaded_entry_with_applied_state(
 
 async def test_reload_entry_falls_back_to_reload(hass: HomeAssistant) -> None:
     """async_reload_entry reloads whenever the in-place path declines."""
-    entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
+    entry = MockConfigEntry(
+        version=1, minor_version=2, domain=DOMAIN, data={}, options={}
+    )
     entry.add_to_hass(hass)
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
@@ -459,6 +465,8 @@ async def test_panel_follows_option_setup_toggle_and_unload(
 ) -> None:
     """Setup with the option on registers it; off and unload remove it."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title=mock_config_entry.title,
         data=dict(mock_config_entry.data),
@@ -615,6 +623,8 @@ async def test_failed_unload_keeps_panel_when_another_entry_turns_grouping_off(
     """A pending unload retains its panel ownership if the unload fails."""
     first = init_integration
     second = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="Sibling",
         data={**first.data, "host": "https://192.168.1.2"},
