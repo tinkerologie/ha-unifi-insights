@@ -80,6 +80,8 @@ async def test_generate_flow_updates_inventory_and_latest_voucher(
     # Inside the fixture voucher's 12:00-20:00 window, so it counts as active.
     freezer.move_to("2026-10-09T13:00:00Z")
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         data={CONF_API_KEY: "test_api_key"},
         options={},
@@ -202,6 +204,8 @@ async def test_slower_full_poll_does_not_regress_newer_targeted_refresh_state(
     """A slower full config poll must not regress newer targeted voucher state."""
 
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         data={CONF_API_KEY: "test_api_key"},
         options={"site_ids": ["site1"]},
@@ -329,7 +333,9 @@ async def voucher_flow(
     tuple[UnifiInsightsConfigCoordinator, UnifiInsightsFacadeCoordinator]
 ]:
     """Build real coordinators with unrelated API sections mocked locally."""
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_API_KEY: "test-key"})
+    entry = MockConfigEntry(
+        version=1, minor_version=2, domain=DOMAIN, data={CONF_API_KEY: "test-key"}
+    )
     client = MagicMock()
     client.base_url = "https://192.168.1.1"
     client.sites.get_all = AsyncMock(
@@ -760,6 +766,8 @@ class TestConfigCoordinatorVouchers:
     ) -> None:
         """Vouchers are polled for each selected site and stored keyed by voucher ID."""
         entry = MockConfigEntry(
+            version=1,
+            minor_version=2,
             domain=DOMAIN,
             data={CONF_API_KEY: "test_api_key"},
             options={CONF_SITE_IDS: ["default", "site2"]},
@@ -901,6 +909,8 @@ class TestConfigCoordinatorVouchers:
     ) -> None:
         """Vouchers dict is cleared when no sites exist / match selection."""
         entry = MockConfigEntry(
+            version=1,
+            minor_version=2,
             domain=DOMAIN,
             data={CONF_API_KEY: "test_api_key"},
             options={CONF_SITE_IDS: ["nonexistent"]},

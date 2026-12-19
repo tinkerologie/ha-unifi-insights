@@ -307,6 +307,8 @@ async def test_local_reauth_and_reconfigure_drive_only_console(
 ) -> None:
     """Reauth and reconfigure work on a Drive-only UNAS console."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi - Studio UNAS Pro",
         unique_id="aa:bb:cc:dd:ee:55",
