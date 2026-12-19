@@ -377,7 +377,10 @@ async def test_form_as_shown_decides_what_a_save_means(
 async def test_carrier_fabric_has_no_picker(hass: HomeAssistant) -> None:
     """A Carrier Fabric entry has no Network devices."""
     entry = MockConfigEntry(
-        domain=DOMAIN, data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC}
+        version=1,
+        minor_version=2,
+        domain=DOMAIN,
+        data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC},
     )
     entry.add_to_hass(hass)
     _attach(entry, {"s1": {"sw": SWITCH}})

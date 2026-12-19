@@ -1149,6 +1149,9 @@
       },
       "drive_disk_problem": {
         "name": "Disk problem"
+      },
+      "mobility_connectivity": {
+        "name": "Connectivity"
       }
     },
     "button": {

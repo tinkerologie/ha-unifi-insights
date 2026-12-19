@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add an **Optional devices** option that marks Network devices you expect to be offline at times (gateways are always essential): an offline optional device no longer degrades the **UniFi Site Health** card, which lists it in a neutral **Optional offline** tile, and the **UniFi Topology** card shows it neutrally as **Offline (optional)** with an **Availability: Optional** row in its details (essential devices, the default, keep their existing details panel). Open cards update on save without a reload, and entities, states, and registry rows do not change. [#610](https://github.com/tinkerologie/ha-unifi-insights/issues/610)
 
+### Fixed
+
+- Stop retrying and warning about Protect **External arm profiles** on every poll when a console refuses them with an HTTP 4xx (other than 408 or 429) before it has ever answered: the refusal is now treated like a missing endpoint, logged once at INFO with its status and API error code, and checked again on the usual unsupported-resource schedule. A refusal after the console has answered still logs a warning and keeps the cached profiles. [#616](https://github.com/tinkerologie/ha-unifi-insights/issues/616)
+- Keep the **Connectivity** name on UniFi Mobility router connectivity sensors under Home Assistant 2027.1, which no longer names unnamed binary sensors after their device class, and build test config entries at the current entry version so config, reconfigure, reauth and options flow tests pass on the Home Assistant dev channel. [#615](https://github.com/tinkerologie/ha-unifi-insights/issues/615)
+
 ## [2026.12.5] - 2026-12-16
 
 ### Fixed

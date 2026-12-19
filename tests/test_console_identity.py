@@ -115,6 +115,8 @@ async def test_duplicate_remote_console_prevented(
     must abort with already_configured.
     """
     existing_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="console123",
         title="UniFi - Dream Machine Pro",
@@ -246,6 +248,8 @@ async def test_reconfiguring_host_preserves_unique_id_and_options(
 ) -> None:
     """Test reconfiguring host preserves entry unique ID, title, and options."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="11:22:33:44:55:66",
         title="UniFi - UDM Pro",
@@ -316,6 +320,8 @@ async def test_reauth_preserves_unique_id_and_options(
 ) -> None:
     """Test re-authenticating preserves entry unique ID and options."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="console123",
         title="UniFi - Dream Router",
@@ -431,6 +437,8 @@ async def test_transport_change_preserves_device_and_entity_registry(
 ) -> None:
     """Test that entities and device links survive a host reconfiguration."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="console_abc_123",
         title="UniFi - Console",
@@ -517,6 +525,8 @@ async def test_duplicate_local_console_prevented(
 ) -> None:
     """Test duplicate local configuration entries for the same console are prevented."""
     existing_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="11:22:33:44:55:66",
         title="UniFi - UDM Pro",
@@ -566,6 +576,8 @@ async def test_reconfigure_local_account_mismatch(
 ) -> None:
     """Test reconfiguring local console to an IP on a different console aborts."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="11:22:33:44:55:66",
         title="UniFi - UDM Pro",
@@ -623,6 +635,8 @@ async def test_reconfigure_without_any_prior_identity_writes_no_console_id(
     gaining an empty one.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id=None,
         title="UniFi - Legacy",
@@ -696,6 +710,8 @@ async def test_reconfigure_transient_device_error_preserves_console_mac(
     so a later reconfigure aimed at a different console would be accepted.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="11:22:33:44:55:66",
         title="UniFi - UDM Pro",
@@ -762,6 +778,8 @@ async def test_reconfigure_rejects_a_unique_id_another_entry_owns(
     unique_id, which is why setup and the migration both look first.
     """
     legacy = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="site-a",
         title="UniFi - Legacy",
@@ -776,6 +794,8 @@ async def test_reconfigure_rejects_a_unique_id_another_entry_owns(
 
     # A second entry already owns the console this reconfigure would resolve to.
     owner = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="aa:bb:cc:dd:ee:ff",
         title="UniFi - Console",
@@ -844,6 +864,8 @@ async def test_reconfigure_detects_gateway_with_unknown_model(
     kept the stored id and succeeded.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="11:22:33:44:55:66",
         title="UniFi - Console",
@@ -902,6 +924,8 @@ async def test_flow_finds_console_in_a_later_site(hass: HomeAssistant) -> None:
     disagreed and re-adding the console produced a second config entry.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="site-a",
         title="UniFi - Console",
@@ -978,6 +1002,8 @@ async def test_flow_stops_scanning_once_the_console_is_found(
     it, so the loop must stop at the first site that yields a console.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="aa:bb:cc:dd:ee:ff",
         title="UniFi - Console",
@@ -1046,6 +1072,8 @@ async def test_no_mac_flow_uses_host_when_default_site_comes_first(
     # No stored identity: a stored one would rightly take precedence over a
     # freshly derived host, which would hide what the flow derived.
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id=None,
         title="UniFi - Console",
@@ -1181,6 +1209,8 @@ async def test_async_setup_entry_discovers_console_identity_from_nvr(
     """Update the local entry with the NVR's console MAC, name, and title."""
 
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="local_api_key_123",
@@ -1263,6 +1293,8 @@ async def test_async_setup_entry_discovers_console_identity_from_device_gateway(
     """Update the local entry with the gateway's console MAC and name."""
 
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="local_api_key_456",
@@ -1334,6 +1366,8 @@ async def test_console_identity_extra_coverage_branches(
 
     # 1. Local setup uses the host, with non-dict site devices handled defensively.
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="local_api_key_fallback",
@@ -1471,6 +1505,8 @@ async def test_config_flow_local_probe_protect_nvr_and_reconfigure_mismatch(
 
     # 2. Remote reconfigure aborts on mismatched console_id
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="existing_console_111",
         title="UniFi - Remote Console",
@@ -1522,7 +1558,7 @@ async def test_console_identity_final_branch_coverage(
 ) -> None:
     """Cover remaining edge cases in config flow and protect coordinator."""
     # 1. Protect coordinator _start_sensor_reconcile_timer when timer already active
-    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry = MockConfigEntry(version=1, minor_version=2, domain=DOMAIN, data={})
     entry.add_to_hass(hass)
     p_coord = UnifiInsightsProtectCoordinator(
         hass, network_client=MagicMock(), protect_client=MagicMock(), entry=entry
@@ -1606,6 +1642,8 @@ async def test_console_identity_final_branch_coverage(
 
     # 4. Remote reconfigure console validation raises UniFiAuthenticationError
     remote_entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="auth_fail_console",
         data={
@@ -1674,6 +1712,8 @@ async def test_async_setup_entry_handles_malformed_coordinator_data(
     ``devices`` value that isn't a dict at all.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi Insights (Local)",
         unique_id="local_api_key_malformed",
@@ -1749,6 +1789,8 @@ async def test_async_setup_entry_keeps_preset_console_name_from_nvr(
 ) -> None:
     """An already-known console name is not clobbered by the NVR's name."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi - Preset Name",
         unique_id="local_api_key_preset_name",
@@ -1824,6 +1866,8 @@ async def test_async_setup_entry_keeps_preset_console_name_from_device(
 ) -> None:
     """An already-known console name is not clobbered by a discovered gateway's name."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         title="UniFi - Preset Device Name",
         unique_id="local_api_key_preset_device",
@@ -1892,6 +1936,8 @@ async def test_async_setup_entry_backfills_credential_identity_when_no_mac_found
 ) -> None:
     """Backfill a legacy credential identity with the host when no MAC is found."""
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="local_api_key_unstable",
         data={
@@ -1956,6 +2002,8 @@ async def test_local_no_mac_flow_keeps_shared_site_consoles_distinct(
         if source == "reconfigure":
             stored_key = f"synthetic_old_key_{index}"
             entry = MockConfigEntry(
+                version=1,
+                minor_version=2,
                 domain=DOMAIN,
                 data={
                     CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL,
@@ -2265,6 +2313,8 @@ async def test_local_reconfigure_with_blank_host_preserves_console_id(
     nothing better to store than what the entry already had.
     """
     entry = MockConfigEntry(
+        version=1,
+        minor_version=2,
         domain=DOMAIN,
         unique_id="existing_console_id_777",
         title="UniFi - Existing Console",

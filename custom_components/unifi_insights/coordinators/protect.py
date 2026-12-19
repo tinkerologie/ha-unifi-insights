@@ -52,6 +52,7 @@ from .polling import (
     PollOutcome,
     base_poll_interval,
     is_backoff_eligible_error,
+    unsupported_resource_reason,
 )
 from .protect_events import (
     MAX_CONSECUTIVE_EMPTY_FETCHES,
@@ -1416,18 +1417,16 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
                 self._mark_family_unsupported("external_arm_profiles", "HTTP 404")
             return
         except UniFiResponseError as err:
-            self._note_poll_backoff_error(err, optional=True)
+            reason = unsupported_resource_reason(err)
+            answered = "external_arm_profiles" in self._answered_families
+            if reason is None or answered:
+                self._note_poll_backoff_error(err, optional=True)
             if is_stale_profile_read(self._events, stamp):
                 return
-            if (
-                err.status_code >= HTTPStatus.MULTIPLE_CHOICES
-                or "external_arm_profiles" in self._answered_families
-            ):
+            if reason is None or answered:
                 self._log_family_fetch_error("external_arm_profiles", err)
             else:
-                self._mark_family_unsupported(
-                    "external_arm_profiles", "non-JSON response"
-                )
+                self._mark_family_unsupported("external_arm_profiles", reason)
             return
         except Exception as err:
             self._note_poll_backoff_error(err, optional=True)
