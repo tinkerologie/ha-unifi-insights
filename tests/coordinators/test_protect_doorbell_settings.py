@@ -211,6 +211,8 @@ async def test_led_switches_follow_reported_capability(hass: HomeAssistant) -> N
         flood = led_switches["doorbell", "flood_led"]
         assert welcome.unique_id == "unifi_insights_camera_doorbell_welcome_led"
         assert welcome.is_on is True
+        assert welcome.entity_description.entity_registry_enabled_default is False
+        assert flood.entity_description.entity_registry_enabled_default is False
         assert flood.is_on is False
 
         protect_owner = MagicMock()

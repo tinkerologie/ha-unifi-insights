@@ -645,17 +645,23 @@ class UnifiProtectCameraLedSwitchEntityDescription(SwitchEntityDescription):
     led_field: Literal["welcomeLed", "floodLed"]
 
 
+# Protect 7.4 reports welcomeLed and floodLed on every camera and has no feature
+# flag for the physical LEDs, so the switches are created where the flag is
+# reported but disabled by default: a bullet camera would otherwise get two
+# switches with no effect.
 CAMERA_LED_SWITCHES: Final[tuple[UnifiProtectCameraLedSwitchEntityDescription, ...]] = (
     UnifiProtectCameraLedSwitchEntityDescription(
         key="welcome_led",
         translation_key="welcome_led",
         entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
         led_field="welcomeLed",
     ),
     UnifiProtectCameraLedSwitchEntityDescription(
         key="flood_led",
         translation_key="flood_led",
         entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
         led_field="floodLed",
     ),
 )
