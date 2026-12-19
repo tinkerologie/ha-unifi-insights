@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.6] - 2026-12-19
+
 ### Added
 
 - Add read-only multi-WAN sensors on multi-WAN gateways: **Multi-WAN Mode** (`load_balancing`, `failover`, `single_wan`), and per WAN a **Load-Balancing Weight** (%), **Role** (`load_balanced`, `primary`, `backup`) and a diagnostic **Failover Priority**, read from the site's allowlisted WAN configuration. Weights show only in weighted mode when they add up to 100 percent; missing, contradictory or unsupported data reads as `unknown`, a transient read failure keeps the last values, and there is no write, routing or controller change. Existing WAN connection and Active WAN entities are unchanged. [#607](https://github.com/tinkerologie/ha-unifi-insights/issues/607)
