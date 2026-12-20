@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-21
+
 ### Fixed
 
 - Keep the other Protect camera LED flags when a WebSocket update changes only one of them: a partial `ledSettings` update is now merged into the stored settings, so turning on the **Welcome LED** no longer leaves the **Flood LED** switch unknown (and the **Status Light** at its default) until the next full poll. The **Status Light** switch also no longer fails to set up when a camera reports `ledSettings` as `null`. [#618](https://github.com/tinkerologie/ha-unifi-insights/issues/618)
