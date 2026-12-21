@@ -143,7 +143,7 @@ HA_VERSION="$(sed -n 's/^TEST_HOME_ASSISTANT_VERSION="\(.*\)"$/\1/p' script/test
 # the new plugin. Reinstall it so its files are always restored.
 uv pip uninstall pytest-homeassistant-custom-component pytest-home-assistant 2>/dev/null || true
 uv pip install --upgrade --reinstall-package pytest-homeassistant ".[dev]" "homeassistant==${HA_VERSION}" \
-    "pytest-homeassistant==${HA_VERSION}"
+    "pytest-homeassistant[bluetooth]==${HA_VERSION}"
 
 # Only install pre-commit hooks in local development, not in CI
 # GITHUB_ACTIONS is always set to "true" in GitHub Actions environments

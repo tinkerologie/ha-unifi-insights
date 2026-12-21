@@ -109,7 +109,7 @@ jobs:
             {
               echo "ha_version=dev@${revision:0:12}"
               echo "requirement=homeassistant @ file://$core_dir"
-              echo "plugin_requirement=pytest-homeassistant @ file://$core_dir/packages/pytest-homeassistant"
+              echo "plugin_requirement=pytest-homeassistant[bluetooth] @ file://$core_dir/packages/pytest-homeassistant"
               echo "hassfest_ref=$revision"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -139,7 +139,7 @@ jobs:
           {
             echo "ha_version=$ha_version"
             echo "requirement=homeassistant==$ha_version"
-            echo "plugin_requirement=pytest-homeassistant==$ha_version"
+            echo "plugin_requirement=pytest-homeassistant[bluetooth]==$ha_version"
             echo "hassfest_ref=$ha_version"
           } >> "$GITHUB_OUTPUT"
 

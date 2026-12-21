@@ -69,10 +69,11 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
           # pytest-homeassistant must match Home Assistant exactly. Keep HA_VERSION
           # equal to TEST_HOME_ASSISTANT_VERSION in script/test (bootstrap reads
-          # it from there).
+          # it from there). The [bluetooth] extra pins habluetooth to match
+          # pytest-homeassistant's autouse mock_bluetooth_adapters fixture.
           HA_VERSION=2026.11.0b4
           uv pip install . ".[dev]" "homeassistant==$HA_VERSION" \
-            "pytest-homeassistant==$HA_VERSION"
+            "pytest-homeassistant[bluetooth]==$HA_VERSION"
 
       - name: Check Python types without errors or warnings
         run: ./script/type-check

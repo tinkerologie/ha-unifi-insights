@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Install `pytest-homeassistant[bluetooth]` across CI, `ha-next`, local test/bootstrap scripts, and `pyproject.toml` so `habluetooth` stays pinned to the version patched by `pytest-homeassistant`'s `mock_bluetooth_adapters` fixture instead of pulling `habluetooth` 10.0.0+.
+
 ## [2026.12.7] - 2026-12-21
 
 ### Fixed
