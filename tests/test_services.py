@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 from unittest.mock import AsyncMock, MagicMock, call, create_autospec, patch
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 import yaml
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context

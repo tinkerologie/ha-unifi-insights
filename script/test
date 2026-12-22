@@ -29,7 +29,7 @@ cd "$SCRIPT_DIR/.."
 TEST_PYTHON_VERSION="3.14.2"
 # Keep equal to HA_VERSION in .github/workflows/ci.yml; script/setup/bootstrap
 # reads this line.
-TEST_HOME_ASSISTANT_VERSION="2026.11.0b4"
+TEST_HOME_ASSISTANT_VERSION="2026.12.3"
 TEST_PLUGIN="pytest-homeassistant[bluetooth]==${TEST_HOME_ASSISTANT_VERSION}"
 
 # shellcheck source=script/.lib/output.sh

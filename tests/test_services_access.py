@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 from homeassistant.core import Context
 from homeassistant.exceptions import (
     HomeAssistantError,

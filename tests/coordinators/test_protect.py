@@ -1790,7 +1790,7 @@ class TestTalkback:
         assert stream is stream_cls.return_value
         create.assert_awaited_once_with(CAMERA_ID)
         stream_cls.assert_called_once_with(
-            SESSION, "media.mp3", loop=seeded_owners.facade.hass.loop
+            SESSION, "media.mp3", loop=asyncio.get_running_loop()
         )
         require_mock(stream.start).assert_awaited_once_with()
 

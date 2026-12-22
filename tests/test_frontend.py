@@ -15,13 +15,25 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.components.lovelace.const import LOVELACE_DATA
+from homeassistant.config_entries import ConfigEntryState
+from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.unifi_insights import async_setup, frontend
+from custom_components.unifi_insights import (
+    async_setup,
+    async_unload_entry,
+    frontend,
+)
+from custom_components.unifi_insights.const import (
+    CONF_CONNECTION_TYPE,
+    CONNECTION_TYPE_CARRIER_FABRIC,
+    DOMAIN,
+)
 from custom_components.unifi_insights.frontend import (
     CARD_FILES,
     FRONTEND_PATH,
     FRONTEND_URL_BASE,
     async_register_frontend,
+    async_unregister_frontend,
 )
 
 MANIFEST = Path(frontend.__file__).parent / "manifest.json"
@@ -162,6 +174,121 @@ async def test_yaml_resources_use_frontend_fallback(
         await async_register_frontend(hass)
 
     assert add_js.call_count == len(CARD_FILES)
+    assert hass.data[frontend._EXTRA_JS_URLS] == set(_expected_urls().values())
+
+
+async def test_unregister_frontend_removes_extra_js_urls_and_allows_reregister(
+    hass, http, enable_custom_integrations
+) -> None:
+    """Unregistering removes YAML extra JS URLs and lets a reload register again."""
+    hass.data[LOVELACE_DATA].resources = MagicMock()
+    with patch.object(frontend, "add_extra_js_url"):
+        await async_register_frontend(hass)
+
+    expected = set(_expected_urls().values())
+    with patch.object(frontend, "remove_extra_js_url") as remove_js:
+        async_unregister_frontend(hass)
+        # Calling again when nothing is tracked is a safe no-op.
+        async_unregister_frontend(hass)
+
+    assert {call.args[1] for call in remove_js.call_args_list} == expected
+    assert frontend._EXTRA_JS_URLS not in hass.data
+    assert frontend._REGISTERED not in hass.data
+
+    with patch.object(frontend, "add_extra_js_url") as add_js_again:
+        await async_register_frontend(hass)
+    assert add_js_again.call_count == len(CARD_FILES)
+
+
+async def test_unregister_frontend_suppresses_missing_key_error(
+    hass, http, enable_custom_integrations
+) -> None:
+    """Removing an already-gone extra JS URL does not raise."""
+    hass.data[LOVELACE_DATA].resources = MagicMock()
+    with patch.object(frontend, "add_extra_js_url"):
+        await async_register_frontend(hass)
+
+    with patch.object(
+        frontend, "remove_extra_js_url", side_effect=KeyError("already removed")
+    ) as remove_js:
+        async_unregister_frontend(hass)
+
+    assert remove_js.call_count == len(CARD_FILES)
+    assert frontend._REGISTERED not in hass.data
+
+
+async def test_unload_entry_unregisters_frontend_only_on_last_loaded_entry(
+    hass,
+) -> None:
+    """YAML extra JS URLs stay registered while another config entry is loaded."""
+    entry_a = MockConfigEntry(domain=DOMAIN, entry_id="entry_a", data={})
+    entry_b = MockConfigEntry(domain=DOMAIN, entry_id="entry_b", data={})
+    entry_a.add_to_hass(hass)
+    entry_b.add_to_hass(hass)
+    entry_a.mock_state(hass, ConfigEntryState.LOADED)
+    entry_b.mock_state(hass, ConfigEntryState.LOADED)
+    entry_a.runtime_data = None
+    entry_b.runtime_data = None
+
+    with (
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch(
+            "custom_components.unifi_insights.async_unregister_frontend"
+        ) as unregister,
+    ):
+        assert await async_unload_entry(hass, entry_a)
+        unregister.assert_not_called()
+
+        entry_a.mock_state(hass, ConfigEntryState.NOT_LOADED)
+        assert await async_unload_entry(hass, entry_b)
+        unregister.assert_called_once_with(hass)
+
+
+async def test_unload_carrier_fabric_entry_unregisters_frontend_on_last_entry(
+    hass,
+) -> None:
+    """Unloading the final Carrier Fabric entry also cleans up YAML extra JS URLs."""
+    carrier_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="carrier_a",
+        data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC},
+    )
+    other_entry = MockConfigEntry(domain=DOMAIN, entry_id="unifi_b", data={})
+    carrier_entry.add_to_hass(hass)
+    other_entry.add_to_hass(hass)
+    carrier_entry.mock_state(hass, ConfigEntryState.LOADED)
+    other_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    carrier_entry.runtime_data = None
+    other_entry.runtime_data = None
+
+    with (
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            new_callable=AsyncMock,
+            side_effect=[True, False, True],
+        ),
+        patch(
+            "custom_components.unifi_insights.async_unregister_frontend"
+        ) as unregister,
+    ):
+        # Another entry is setting up -> keep frontend registered.
+        assert await async_unload_entry(hass, carrier_entry)
+        unregister.assert_not_called()
+
+        # Last entry, but platform unload failed -> keep frontend registered.
+        other_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+        assert not await async_unload_entry(hass, carrier_entry)
+        unregister.assert_not_called()
+
+        # Last entry, platform unload succeeded -> unregister frontend.
+        assert await async_unload_entry(hass, carrier_entry)
+        unregister.assert_called_once_with(hass)
 
 
 @pytest.mark.parametrize("missing", ["http", "frontend"])

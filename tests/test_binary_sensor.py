@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.const import EntityCategory
+from homeassistant.helpers.typing import Undefined
 
 from custom_components.unifi_insights.binary_sensor import (
     BINARY_SENSOR_TYPES,
@@ -30,7 +31,6 @@ from custom_components.unifi_insights.const import (
     DEVICE_TYPE_SENSOR,
 )
 from custom_components.unifi_insights.data_transforms import NetworkPortFacts
-from tests.conftest import HA_UNDEFINED
 from tests.fixtures.entities import EntityCollector
 from tests.fixtures.facade_data import (
     with_camera,
@@ -1904,7 +1904,7 @@ class TestUnifiPortBinarySensor:
         assert sensor.translation_placeholders == {"port_label": "SFP+ 1"}
         assert getattr(sensor, "_attr_name", None) is None
 
-        assert sensor.entity_description.name in (None, HA_UNDEFINED)
+        assert sensor.entity_description.name in (None, Undefined)
 
         sensor_fallback = UnifiPortBinarySensor(
             coordinator=mock_coordinator,

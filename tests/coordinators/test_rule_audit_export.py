@@ -12,8 +12,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 from homeassistant.components.diagnostics.const import REDACTED
 from homeassistant.core import Context, SupportsResponse
 from homeassistant.exceptions import (

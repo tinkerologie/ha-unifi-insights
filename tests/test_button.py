@@ -11,6 +11,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.typing import Undefined
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api import (
     ApiKeyAuth,
@@ -53,7 +54,6 @@ from custom_components.unifi_insights.data_transforms import (
     device_ports,
     get_port_label,
 )
-from tests.conftest import HA_UNDEFINED
 from tests.fixtures.assertions import require_not_none
 from tests.fixtures.command_owners import autospec_command_owners, protect_owner
 from tests.fixtures.entities import EntityCollector
@@ -82,9 +82,9 @@ class TestButtonTypes:
         restart = next((b for b in BUTTON_TYPES if b.key == "device_restart"), None)
         assert restart is not None
 
-        assert restart.name in (None, HA_UNDEFINED)
+        assert restart.name in (None, Undefined)
         assert restart.translation_key == "device_restart"
-        assert restart.icon in (None, HA_UNDEFINED)
+        assert restart.icon in (None, Undefined)
 
 
 class TestUnifiInsightsButton:

@@ -3,8 +3,8 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
