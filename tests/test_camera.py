@@ -36,7 +36,7 @@ from tests.fixtures.facade_data import (
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.unifi_insights.coordinators.protect import StreamQuality
 

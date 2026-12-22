@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Raise the minimum Home Assistant version in `hacs.json` to `2026.12.0`, add `"connectivity": ["cloud", "network"]` and remove empty discovery keys (`bluetooth`, `dhcp`, `usb`, `zeroconf`) in `manifest.json`, import `probatio` directly instead of `voluptuous` fallbacks, and align CI, local test, and Hassfest pins to Home Assistant `2026.12.3`. [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
+
 ### Fixed
 
+- Ensure Home Assistant 2027.1.x+ readiness: replace `self.hass.loop` in Protect talkback startup with `asyncio.get_running_loop()`, remove YAML-mode extra frontend JS URLs via `remove_extra_js_url` when the last config entry unloads, and update tests to use `ButtonService`, `UpdateEntityStateAttribute`, `UpdateService`, `homeassistant.helpers.typing.Undefined`, and `pytest_homeassistant.common.MockConfigEntry`. [#620](https://github.com/tinkerologie/ha-unifi-insights/issues/620), [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
 - Install `pytest-homeassistant[bluetooth]` across CI, `ha-next`, local test/bootstrap scripts, and `pyproject.toml` so `habluetooth` stays pinned to the version patched by `pytest-homeassistant`'s `mock_bluetooth_adapters` fixture instead of pulling `habluetooth` 10.0.0+.
 
 ## [2026.12.7] - 2026-12-21

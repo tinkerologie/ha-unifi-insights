@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN
-from homeassistant.components.button import SERVICE_PRESS
+from homeassistant.components.button import ButtonService
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -647,7 +647,7 @@ async def test_speedtest_buttons_single_wan_vs_multi_wan_and_press(
     ):
         await hass.services.async_call(
             BUTTON_DOMAIN,
-            SERVICE_PRESS,
+            ButtonService.PRESS,
             {ATTR_ENTITY_ID: wan2_btn_id},
             blocking=True,
         )
@@ -670,7 +670,7 @@ async def test_speedtest_buttons_single_wan_vs_multi_wan_and_press(
     ):
         await hass.services.async_call(
             BUTTON_DOMAIN,
-            SERVICE_PRESS,
+            ButtonService.PRESS,
             {ATTR_ENTITY_ID: gw_btn_id},
             blocking=True,
         )

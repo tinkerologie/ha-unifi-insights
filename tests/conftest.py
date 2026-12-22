@@ -15,7 +15,6 @@ from unittest.mock import (
 import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_VERIFY_SSL
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import typing as ha_typing
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api.drive import (
     DriveDeviceInfo,
@@ -594,28 +593,14 @@ def get_device_by_identifier(
     identifier: tuple[str, str],
     config_entry_id: str,
 ) -> dr.DeviceEntry | None:
-    """Look up a device in a real registry across Home Assistant releases."""
-    if hasattr(device_registry, "async_get_device_by_identifier"):
-        return device_registry.async_get_device_by_identifier(
-            identifier, config_entry_id
-        )
-    return device_registry.async_get_device(identifiers={identifier})
+    """Look up a device in a real registry by identifier and config entry."""
+    return device_registry.async_get_device_by_identifier(identifier, config_entry_id)
 
 
 def device_config_entry_ids(device: dr.DeviceEntry) -> set[str]:
-    """Return the set of config entry IDs owning this device.
-
-    Normalizes ownership across Home Assistant releases where devices moved
-    from config_entries: set[str] to a single config_entry_id: str | None.
-    """
-    if hasattr(device, "config_entry_id"):
-        entry_id = device.config_entry_id
-        return {entry_id} if entry_id else set()
-    return set(device.config_entries)
-
-
-# Home Assistant 2026.12 deprecated UNDEFINED in favor of Undefined.
-HA_UNDEFINED = getattr(ha_typing, "Undefined", ha_typing.UNDEFINED)
+    """Return the set of config entry IDs owning this device."""
+    entry_id = device.config_entry_id
+    return {entry_id} if entry_id else set()
 
 
 @pytest.fixture

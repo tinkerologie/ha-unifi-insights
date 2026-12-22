@@ -71,7 +71,7 @@ jobs:
           # equal to TEST_HOME_ASSISTANT_VERSION in script/test (bootstrap reads
           # it from there). The [bluetooth] extra pins habluetooth to match
           # pytest-homeassistant's autouse mock_bluetooth_adapters fixture.
-          HA_VERSION=2026.11.0b4
+          HA_VERSION=2026.12.3
           uv pip install . ".[dev]" "homeassistant==$HA_VERSION" \
             "pytest-homeassistant[bluetooth]==$HA_VERSION"
 

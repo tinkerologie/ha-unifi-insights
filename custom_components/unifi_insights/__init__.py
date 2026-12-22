@@ -121,7 +121,11 @@ from .coordinators.site_manager import (
 )
 from .data_transforms import nested_dict, tracked_client_macs
 from .data_transforms import normalize_mac as canonical_mac
-from .frontend import async_reconcile_device_groups_panel, async_register_frontend
+from .frontend import (
+    async_reconcile_device_groups_panel,
+    async_register_frontend,
+    async_unregister_frontend,
+)
 from .probe import (
     ProbeResult,
     ProbeStatus,
@@ -623,6 +627,7 @@ async def async_setup_entry(
 ) -> bool:
     """Set up UniFi Insights from a config entry."""
     _LOGGER.info("Setting up UniFi Insights integration")
+    await async_register_frontend(hass)
 
     # Determine connection type (default to local for backward compatibility)
     connection_type = entry.data.get(CONF_CONNECTION_TYPE, CONNECTION_TYPE_LOCAL)
@@ -1289,6 +1294,11 @@ async def async_unload_entry(
 
     if unload_ok:
         await async_reconcile_device_groups_panel(hass, entry.entry_id, enabled=False)
+        if not any(
+            other.entry_id != entry.entry_id and other.state is ConfigEntryState.LOADED
+            for other in hass.config_entries.async_entries(DOMAIN)
+        ):
+            async_unregister_frontend(hass)
     return unload_ok
 
 

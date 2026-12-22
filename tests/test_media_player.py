@@ -892,7 +892,7 @@ class TestUnifiProtectCameraSpeaker:
             bitsPerSample=16,
         )
         stream = TalkbackStream(
-            session, "http://processed.local/test.mp3", loop=hass.loop
+            session, "http://processed.local/test.mp3", loop=asyncio.get_running_loop()
         )
 
         transcoder_started = threading.Event()

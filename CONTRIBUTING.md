@@ -125,7 +125,7 @@ matching test plugin. The plugin names can supply the same fixtures and
 share files.
 
 1. Remove existing test plugins with `pip uninstall -y pytest-homeassistant-custom-component pytest-home-assistant pytest-homeassistant`.
-2. Install the dependencies with `pip install ".[dev]" "homeassistant==2026.11.0b4" "pytest-homeassistant[bluetooth]==2026.11.0b4"`.
+2. Install the dependencies with `pip install ".[dev]" "homeassistant==2026.12.3" "pytest-homeassistant[bluetooth]==2026.12.3"`.
 
 ### Validation Commands
 
