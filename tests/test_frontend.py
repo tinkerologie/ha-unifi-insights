@@ -23,7 +23,11 @@ from custom_components.unifi_insights import (
     async_unload_entry,
     frontend,
 )
-from custom_components.unifi_insights.const import DOMAIN
+from custom_components.unifi_insights.const import (
+    CONF_CONNECTION_TYPE,
+    CONNECTION_TYPE_CARRIER_FABRIC,
+    DOMAIN,
+)
 from custom_components.unifi_insights.frontend import (
     CARD_FILES,
     FRONTEND_PATH,
@@ -242,6 +246,48 @@ async def test_unload_entry_unregisters_frontend_only_on_last_loaded_entry(
 
         entry_a.mock_state(hass, ConfigEntryState.NOT_LOADED)
         assert await async_unload_entry(hass, entry_b)
+        unregister.assert_called_once_with(hass)
+
+
+async def test_unload_carrier_fabric_entry_unregisters_frontend_on_last_entry(
+    hass,
+) -> None:
+    """Unloading the final Carrier Fabric entry also cleans up YAML extra JS URLs."""
+    carrier_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="carrier_a",
+        data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_CARRIER_FABRIC},
+    )
+    other_entry = MockConfigEntry(domain=DOMAIN, entry_id="unifi_b", data={})
+    carrier_entry.add_to_hass(hass)
+    other_entry.add_to_hass(hass)
+    carrier_entry.mock_state(hass, ConfigEntryState.LOADED)
+    other_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    carrier_entry.runtime_data = None
+    other_entry.runtime_data = None
+
+    with (
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            new_callable=AsyncMock,
+            side_effect=[True, False, True],
+        ),
+        patch(
+            "custom_components.unifi_insights.async_unregister_frontend"
+        ) as unregister,
+    ):
+        # Another entry is setting up -> keep frontend registered.
+        assert await async_unload_entry(hass, carrier_entry)
+        unregister.assert_not_called()
+
+        # Last entry, but platform unload failed -> keep frontend registered.
+        other_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+        assert not await async_unload_entry(hass, carrier_entry)
+        unregister.assert_not_called()
+
+        # Last entry, platform unload succeeded -> unregister frontend.
+        assert await async_unload_entry(hass, carrier_entry)
         unregister.assert_called_once_with(hass)
 
 

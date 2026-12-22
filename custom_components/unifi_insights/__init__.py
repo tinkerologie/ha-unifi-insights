@@ -1217,6 +1217,19 @@ async def _async_close_drive(client: UniFiDriveClient) -> None:
         _LOGGER.debug("Error closing Drive client (%s)", type(err).__name__)
 
 
+def _async_unregister_frontend_if_last(
+    hass: HomeAssistant,
+    entry: UnifiInsightsConfigEntry | CarrierFabricConfigEntry,
+) -> None:
+    """Remove YAML-mode extra JS URLs when no other entry remains active."""
+    if not any(
+        other.entry_id != entry.entry_id
+        and other.state in {ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS}
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        async_unregister_frontend(hass)
+
+
 async def async_unload_entry(
     hass: HomeAssistant, entry: UnifiInsightsConfigEntry | CarrierFabricConfigEntry
 ) -> bool:
@@ -1228,9 +1241,12 @@ async def async_unload_entry(
         entry.data.get(CONF_CONNECTION_TYPE) == CONNECTION_TYPE_CARRIER_FABRIC
     )
     if is_carrier_fabric or isinstance(entry.runtime_data, CarrierFabricData):
-        return await hass.config_entries.async_unload_platforms(
+        unload_ok = await hass.config_entries.async_unload_platforms(
             entry, CARRIER_FABRIC_PLATFORMS
         )
+        if unload_ok:
+            _async_unregister_frontend_if_last(hass, entry)
+        return unload_ok
 
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
@@ -1294,13 +1310,7 @@ async def async_unload_entry(
 
     if unload_ok:
         await async_reconcile_device_groups_panel(hass, entry.entry_id, enabled=False)
-        if not any(
-            other.entry_id != entry.entry_id
-            and other.state
-            in {ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS}
-            for other in hass.config_entries.async_entries(DOMAIN)
-        ):
-            async_unregister_frontend(hass)
+        _async_unregister_frontend_if_last(hass, entry)
     return unload_ok
 
 
