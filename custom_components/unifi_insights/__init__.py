@@ -1295,7 +1295,9 @@ async def async_unload_entry(
     if unload_ok:
         await async_reconcile_device_groups_panel(hass, entry.entry_id, enabled=False)
         if not any(
-            other.entry_id != entry.entry_id and other.state is ConfigEntryState.LOADED
+            other.entry_id != entry.entry_id
+            and other.state
+            in {ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS}
             for other in hass.config_entries.async_entries(DOMAIN)
         ):
             async_unregister_frontend(hass)
