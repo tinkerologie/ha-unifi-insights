@@ -532,13 +532,13 @@ Each gateway exposes default-enabled **Speedtest download**, **Speedtest upload*
 and **Speedtest ping** sensors. The diagnostic **Speedtest last run**,
 test-server metadata, and **Speedtest in progress** entities start disabled.
 
-The integration reads results during normal gateway polls and v2 speedtest
-history polls. If you already use UniFi's **Automatic Speed Test** schedule,
+The integration reads results from normal gateway polls and v2 speedtest
+history. If you already use UniFi's **Automatic Speed Test** schedule,
 Home Assistant picks up those results automatically without extra automations.
 
 #### Trigger buttons and completion tracking
 
-To start a speedtest manually, open the gateway device page and look under
+To start a speedtest manually, open the gateway device page. Look under
 **Diagnostic** (not **Controls**). Each gateway has an enabled **Run speedtest**
 diagnostic button. Multi-WAN gateways also add a **Run speedtest _WAN name_**
 diagnostic button for each WAN.
@@ -555,7 +555,7 @@ integration falls back once to a whole-gateway speedtest for that session.
 On multi-WAN gateways, the gateway-wide speedtest sensors follow the
 **Active WAN**, and each WAN gets its own speedtest sensors. The integration
 attributes a result to a WAN only when controller evidence identifies that WAN
-(v2 history WAN group or a unique interface match).
+(v2 WAN group or a unique interface match).
 
 Per-WAN speedtest history uses canonical WAN groups (`WAN1`, `WAN2`, `WAN3`,
 `WAN4`) instead of transient interface names. If your ISP connection changes

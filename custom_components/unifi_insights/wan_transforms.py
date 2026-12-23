@@ -1091,10 +1091,10 @@ def _build_speedtest_record(
     server: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble one atomic gateway speedtest record, dropping zero stubs."""
-    is_zero_stub = not any(
+    lacks_valid_metrics = not any(
         val is not None and val > 0 for val in (download_mbps, upload_mbps, ping_ms)
     ) or (download_mbps == 0.0 and upload_mbps == 0.0)
-    if is_zero_stub:
+    if lacks_valid_metrics:
         if source == "v2_history":
             return None
         if last_run is None:

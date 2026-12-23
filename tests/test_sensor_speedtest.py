@@ -130,6 +130,19 @@ def _network_client_with_legacy(
     return client
 
 
+def _dual_wan_legacy() -> dict[str, Any]:
+    """Return a dual-WAN Classic API gateway payload (eth4 / eth9, both online)."""
+    return {
+        "wan1": {"ifname": "eth4", "up": True, "ip": "198.51.100.10"},
+        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.20"},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+    }
+
+
 def _protect_client() -> NonCallableMagicMock:
     """Return a seeded Protect client mock."""
     protect = autospec_client(UniFiProtectClient)
@@ -2779,15 +2792,7 @@ def test_reconcile_gateway_speedtest_failed_v2_preserves_latched_and_watcher() -
     t_valid_w2 = datetime(2026, 12, 14, 1, 30, tzinfo=UTC)
     t_failed = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
 
-    dual_legacy = {
-        "wan1": {"ifname": "eth4", "up": True, "ip": "198.51.100.10"},
-        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.20"},
-        "last_wan_status": {"WAN": "online", "WAN2": "online"},
-        "last_wan_interfaces": {
-            "WAN": {"ip": "198.51.100.10", "alive": True},
-            "WAN2": {"ip": "203.0.113.20", "alive": True},
-        },
-    }
+    dual_legacy = _dual_wan_legacy()
 
     # Initial valid reconciliation latches WAN1 (active) and WAN2.
     prev_gw, prev_by_wan = reconcile_gateway_speedtest(
@@ -3083,15 +3088,7 @@ def test_speedtest_result_model_validate_numeric_strings_end_to_end() -> None:
 
     # Seam 2: reconcile_gateway_speedtest() latches valid string-coerced runs,
     # ignores newer failed "0" runs on eth4, and advances on a valid eth4 run.
-    dual_legacy = {
-        "wan1": {"ifname": "eth4", "up": True, "ip": "198.51.100.10"},
-        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.20"},
-        "last_wan_status": {"WAN": "online", "WAN2": "online"},
-        "last_wan_interfaces": {
-            "WAN": {"ip": "198.51.100.10", "alive": True},
-            "WAN2": {"ip": "203.0.113.20", "alive": True},
-        },
-    }
+    dual_legacy = _dual_wan_legacy()
 
     gw_poll1, by_wan_poll1 = reconcile_gateway_speedtest(
         dual_legacy,
