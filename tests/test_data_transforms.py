@@ -19,6 +19,7 @@ from unifi_official_api.network.models.voucher import Voucher
 from custom_components.unifi_insights import (
     data_transforms,
     entity,
+    speedtest_transforms,
     topology,
     wan_transforms,
 )
@@ -1384,7 +1385,7 @@ MALFORMED_STATS: dict[str, Any] = {
 # and the pure integration modules only, so coordinators and builders can use it
 # without an import cycle.
 _TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset(
-    {"const", "innerspace_transforms", "wan_transforms"}
+    {"const", "innerspace_transforms", "speedtest_transforms", "wan_transforms"}
 )
 
 
@@ -1422,11 +1423,31 @@ def test_wan_transforms_imports_only_pure_modules() -> None:
             assert not module.startswith("custom_components"), module
 
 
-def test_wan_transforms_all_and_data_transforms_reexports() -> None:
-    """Every public def/class in wan_transforms is exported via both __all__ lists."""
-    path = (
-        Path(__file__).parents[1] / "custom_components/unifi_insights/wan_transforms.py"
-    )
+def test_speedtest_transforms_imports_only_pure_modules() -> None:
+    """speedtest_transforms imports stdlib, homeassistant.util.*, and wan_transforms."""
+    for module, level in _module_imports("speedtest_transforms.py"):
+        if level:
+            assert level == 1, module
+            assert module == "wan_transforms", module
+        elif module.startswith("homeassistant"):
+            assert module.startswith("homeassistant.util"), module
+        else:
+            assert not module.startswith("custom_components"), module
+
+
+@pytest.mark.parametrize(
+    ("module", "filename"),
+    [
+        (wan_transforms, "wan_transforms.py"),
+        (speedtest_transforms, "speedtest_transforms.py"),
+    ],
+)
+def test_transform_submodules_all_and_data_transforms_reexports(
+    module: Any,
+    filename: str,
+) -> None:
+    """Every public def/class in transform submodules is exported via both __all__."""
+    path = Path(__file__).parents[1] / "custom_components/unifi_insights" / filename
     tree = ast.parse(path.read_text(encoding="utf-8"))
     public_defs = {
         node.name
@@ -1434,14 +1455,14 @@ def test_wan_transforms_all_and_data_transforms_reexports() -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         and not node.name.startswith("_")
     }
-    wan_all = set(wan_transforms.__all__)
+    module_all = set(module.__all__)
     dt_all = set(data_transforms.__all__)
 
-    assert len(wan_transforms.__all__) == len(wan_all)
-    assert public_defs <= wan_all, sorted(public_defs - wan_all)
-    assert wan_all <= dt_all, sorted(wan_all - dt_all)
-    for name in wan_all:
-        assert hasattr(wan_transforms, name), name
+    assert len(module.__all__) == len(module_all)
+    assert public_defs <= module_all, sorted(public_defs - module_all)
+    assert module_all <= dt_all, sorted(module_all - dt_all)
+    for name in module_all:
+        assert hasattr(module, name), name
         assert hasattr(data_transforms, name), name
 
 

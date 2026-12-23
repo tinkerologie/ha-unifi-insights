@@ -11,11 +11,26 @@ select_project_python() {
         fi
         PROJECT_PYTHON="$candidate"
     else
+        local -a candidates=(
+            "$project_root/.local/ha-venv/bin/python"
+            "$project_root/.venv/bin/python"
+        )
+        local git_common_dir=""
+        if git_common_dir="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+            && [[ -n "$git_common_dir" ]] \
+            && [[ "$(basename "$git_common_dir")" == ".git" ]]; then
+            local common_repo_root
+            common_repo_root="$(dirname "$git_common_dir")"
+            if [[ "$common_repo_root" != "$project_root" ]]; then
+                candidates+=(
+                    "$common_repo_root/.local/ha-venv/bin/python"
+                    "$common_repo_root/.venv/bin/python"
+                )
+            fi
+        fi
+        candidates+=("$HOME/.local/ha-venv/bin/python")
         PROJECT_PYTHON=""
-        for candidate in \
-            "$project_root/.local/ha-venv/bin/python" \
-            "$project_root/.venv/bin/python" \
-            "$HOME/.local/ha-venv/bin/python"; do
+        for candidate in "${candidates[@]}"; do
             if [[ -x "$candidate" ]]; then
                 PROJECT_PYTHON="$candidate"
                 break
@@ -30,4 +45,8 @@ select_project_python() {
     VIRTUAL_ENV="$(dirname "$(dirname "$PROJECT_PYTHON")")"
     export PROJECT_PYTHON VIRTUAL_ENV
     export PATH="$VIRTUAL_ENV/bin:$PATH"
+    case "${PYTHONPATH:-}" in
+        "$project_root"|"$project_root":*) ;;
+        *) export PYTHONPATH="${project_root}${PYTHONPATH:+:$PYTHONPATH}" ;;
+    esac
 }

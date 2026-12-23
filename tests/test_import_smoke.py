@@ -6,11 +6,13 @@ from __future__ import annotations
 import ast
 import importlib.util
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import yaml
 
 from .fixtures.deprecations import HANDLER as DEPRECATION_REPORTS
 from .fixtures.deprecations import DeprecationReportHandler
@@ -235,4 +237,24 @@ def test_entity_and_description_classes_use_unifi_prefix() -> None:
     assert not violations, (
         "Entity/EntityDescription classes must start with 'Unifi': "
         + ", ".join(violations)
+    )
+
+
+def test_readme_documents_every_service_action() -> None:
+    """Every service key in services.yaml is documented in README.md."""
+    repo_root = Path(__file__).resolve().parents[1]
+    services = yaml.safe_load(
+        (_INTEGRATION_ROOT / "services.yaml").read_text(encoding="utf-8")
+    )
+    assert isinstance(services, dict)
+    assert services
+
+    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    documented = set(re.findall(r"\bunifi_insights\.([a-z0-9_]+)\b", readme))
+    missing = sorted(
+        f"unifi_insights.{name}" for name in services if name not in documented
+    )
+    assert not missing, (
+        "Services declared in services.yaml are missing from README.md: "
+        + ", ".join(missing)
     )
