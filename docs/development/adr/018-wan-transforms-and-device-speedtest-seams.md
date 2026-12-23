@@ -48,3 +48,15 @@ and [ADR-011](011-platform-modules-and-flat-layout-homes.md).
   public entry point and snapshot owner.
 - All public imports from `data_transforms.py` and public methods/properties on
   `UnifiInsightsDeviceCoordinator` remain backward-compatible.
+
+## Amendment (2026-12-23, #635)
+
+As `wan_transforms.py` reached 1,999 lines against ADR-011's 2,000-line
+non-platform module cap, the pure gateway speedtest transforms, monotonic
+per-WAN reconciliation, restore validation, and watcher timestamp functions
+were extracted into a flat sibling module `speedtest_transforms.py` (mirroring
+`wan_load_balancing.py`). `wan_transforms.py` remains 100% pure with zero
+relative imports, `speedtest_transforms.py` imports only standard library
+modules, `homeassistant.util.dt`, and pure `.wan_transforms` primitives, and
+`data_transforms.py` continues to re-export every public symbol from both
+modules without breaking changes.

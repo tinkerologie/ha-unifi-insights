@@ -28,13 +28,15 @@ from custom_components.unifi_insights.const import (
     CONNECTION_TYPE_CARRIER_FABRIC,
     DOMAIN,
 )
-from custom_components.unifi_insights.frontend import (
-    CARD_FILES,
-    FRONTEND_PATH,
-    FRONTEND_URL_BASE,
-    async_register_frontend,
-    async_unregister_frontend,
-)
+
+# Bind symbols through the package-imported module so Pyright resolves this
+# workspace's frontend.py rather than falling through the sibling frontend/
+# static-asset directory to a stale copy installed in a shared worktree venv.
+CARD_FILES = frontend.CARD_FILES
+FRONTEND_PATH = frontend.FRONTEND_PATH
+FRONTEND_URL_BASE = frontend.FRONTEND_URL_BASE
+async_register_frontend = frontend.async_register_frontend
+async_unregister_frontend = frontend.async_unregister_frontend
 
 MANIFEST = Path(frontend.__file__).parent / "manifest.json"
 

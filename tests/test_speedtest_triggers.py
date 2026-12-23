@@ -1477,8 +1477,10 @@ async def test_speedtest_helper_and_transform_edge_cases() -> None:
     from custom_components.unifi_insights.coordinators.device_speedtest import (  # noqa: PLC0415
         DeviceSpeedtestHelper,
     )
-    from custom_components.unifi_insights.wan_transforms import (  # noqa: PLC0415
+    from custom_components.unifi_insights.speedtest_transforms import (  # noqa: PLC0415
         speedtest_last_run_value,
+    )
+    from custom_components.unifi_insights.wan_transforms import (  # noqa: PLC0415
         wan_ip_value,
     )
 
