@@ -1423,29 +1423,6 @@ def test_wan_transforms_imports_only_pure_modules() -> None:
             assert not module.startswith("custom_components"), module
 
 
-def test_wan_transforms_all_and_data_transforms_reexports() -> None:
-    """Every public def/class in wan_transforms is exported via both __all__ lists."""
-    path = (
-        Path(__file__).parents[1] / "custom_components/unifi_insights/wan_transforms.py"
-    )
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    public_defs = {
-        node.name
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        and not node.name.startswith("_")
-    }
-    wan_all = set(wan_transforms.__all__)
-    dt_all = set(data_transforms.__all__)
-
-    assert len(wan_transforms.__all__) == len(wan_all)
-    assert public_defs <= wan_all, sorted(public_defs - wan_all)
-    assert wan_all <= dt_all, sorted(wan_all - dt_all)
-    for name in wan_all:
-        assert hasattr(wan_transforms, name), name
-        assert hasattr(data_transforms, name), name
-
-
 def test_speedtest_transforms_imports_only_pure_modules() -> None:
     """speedtest_transforms imports stdlib, homeassistant.util.*, and wan_transforms."""
     for module, level in _module_imports("speedtest_transforms.py"):
@@ -1458,12 +1435,19 @@ def test_speedtest_transforms_imports_only_pure_modules() -> None:
             assert not module.startswith("custom_components"), module
 
 
-def test_speedtest_transforms_all_and_data_transforms_reexports() -> None:
-    """Every public def/class in speedtest_transforms is exported via both __all__."""
-    path = (
-        Path(__file__).parents[1]
-        / "custom_components/unifi_insights/speedtest_transforms.py"
-    )
+@pytest.mark.parametrize(
+    ("module", "filename"),
+    [
+        (wan_transforms, "wan_transforms.py"),
+        (speedtest_transforms, "speedtest_transforms.py"),
+    ],
+)
+def test_transform_submodules_all_and_data_transforms_reexports(
+    module: Any,
+    filename: str,
+) -> None:
+    """Every public def/class in transform submodules is exported via both __all__."""
+    path = Path(__file__).parents[1] / "custom_components/unifi_insights" / filename
     tree = ast.parse(path.read_text(encoding="utf-8"))
     public_defs = {
         node.name
@@ -1471,14 +1455,14 @@ def test_speedtest_transforms_all_and_data_transforms_reexports() -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         and not node.name.startswith("_")
     }
-    speedtest_all = set(speedtest_transforms.__all__)
+    module_all = set(module.__all__)
     dt_all = set(data_transforms.__all__)
 
-    assert len(speedtest_transforms.__all__) == len(speedtest_all)
-    assert public_defs <= speedtest_all, sorted(public_defs - speedtest_all)
-    assert speedtest_all <= dt_all, sorted(speedtest_all - dt_all)
-    for name in speedtest_all:
-        assert hasattr(speedtest_transforms, name), name
+    assert len(module.__all__) == len(module_all)
+    assert public_defs <= module_all, sorted(public_defs - module_all)
+    assert module_all <= dt_all, sorted(module_all - dt_all)
+    for name in module_all:
+        assert hasattr(module, name), name
         assert hasattr(data_transforms, name), name
 
 

@@ -51,12 +51,12 @@ and [ADR-011](011-platform-modules-and-flat-layout-homes.md).
 
 ## Amendment (2026-12-23, #635)
 
-As `wan_transforms.py` reached 1,999 lines against ADR-011's 2,000-line
-non-platform module cap, the pure gateway speedtest transforms, monotonic
-per-WAN reconciliation, restore validation, and watcher timestamp functions
-were extracted into a flat sibling module `speedtest_transforms.py` (mirroring
-`wan_load_balancing.py`). `wan_transforms.py` remains 100% pure with zero
-relative imports, `speedtest_transforms.py` imports only standard library
-modules, `homeassistant.util.dt`, and pure `.wan_transforms` primitives, and
-`data_transforms.py` continues to re-export every public symbol from both
-modules without breaking changes.
+`wan_transforms.py` reached 1,999 lines, just below the 2,000-line ADR-011 cap
+for non-platform modules. We moved the pure gateway speedtest transforms into a
+flat sibling module, `speedtest_transforms.py`, mirroring
+`wan_load_balancing.py`. This module owns monotonic per-WAN reconciliation,
+restore validation, and watcher timestamp helpers. `wan_transforms.py` stays
+pure and has no relative imports. `speedtest_transforms.py` imports only
+standard library modules, `homeassistant.util.dt`, and pure `.wan_transforms`
+helpers. `data_transforms.py` re-exports every public symbol from both modules
+with no breaking changes.

@@ -16,7 +16,9 @@ select_project_python() {
             "$project_root/.venv/bin/python"
         )
         local git_common_dir=""
-        if git_common_dir="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && [[ -n "$git_common_dir" ]]; then
+        if git_common_dir="$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+            && [[ -n "$git_common_dir" ]] \
+            && [[ "$(basename "$git_common_dir")" == ".git" ]]; then
             local common_repo_root
             common_repo_root="$(dirname "$git_common_dir")"
             if [[ "$common_repo_root" != "$project_root" ]]; then
