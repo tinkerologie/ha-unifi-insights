@@ -49,6 +49,8 @@ from custom_components.unifi_insights.data_transforms import (
     speedtest_server_country_value,
     speedtest_server_provider_url_value,
     speedtest_server_provider_value,
+    speedtest_timestamp_advanced,
+    speedtest_timestamp_snapshot,
     speedtest_upload_value,
     validate_restored_speedtest_state,
     wan_speedtest_attribution,
@@ -2601,3 +2603,369 @@ async def test_per_wan_speedtest_sensor_retains_newest_live_reading_after_outage
     assert outage_state.state == "500.0"
     assert outage_state.attributes["last_run"] == t_live.isoformat()
     assert outage_state.attributes["restored"] is True
+
+
+# --- Slice 5: Skip failed zero-metric / zero-throughput v2 history records (#632) ---
+
+
+def test_normalize_v2_speedtest_records_skips_failed_zero_entries() -> None:
+    """Skip failed zero/zero-throughput/metadata-only v2 entries; keep valid runs."""
+    t_valid = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_failed = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    t_failed_2 = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+
+    # 1. Newer 0/0/0 SpeedtestResult model after an earlier valid run on the same WAN
+    #    (including across an interface change ppp0 -> eth4) must be skipped completely.
+    model_norm = normalize_v2_speedtest_records(
+        [
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                interface_name="ppp0",
+                download_mbps=900.0,
+                upload_mbps=100.0,
+                latency_ms=5.0,
+                timestamp=t_valid,
+                server={"provider": "ValidServer", "city": "Amsterdam"},
+            ),
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                interface_name="eth4",
+                download_mbps=0.0,
+                upload_mbps=0.0,
+                latency_ms=0.0,
+                timestamp=t_failed,
+                server={"provider": "FailedServer", "city": "Nowhere"},
+            ),
+        ]
+    )
+    assert model_norm == {
+        "WAN1": {
+            "source": "v2_history",
+            "download_mbps": 900.0,
+            "upload_mbps": 100.0,
+            "ping_ms": 5.0,
+            "last_run": t_valid.timestamp(),
+            "source_interface": "ppp0",
+            "attributed_by": "v2_history",
+            "server": {"provider": "ValidServer", "city": "Amsterdam"},
+            "server_last_run": t_valid.timestamp(),
+            "server_attributed_by": "v2_history",
+        }
+    }
+
+    # 2. Raw dicts with int 0, float 0.0, and string "0" (and across ppp0 -> eth4)
+    #    are all skipped; valid earlier record and server metadata remain intact.
+    dict_norm = normalize_v2_speedtest_records(
+        [
+            {
+                "wan_networkgroup": "WAN",
+                "interface_name": "ppp0",
+                "time": 3000,
+                "download_mbps": 900,
+                "upload_mbps": 100,
+                "latency_ms": 5,
+                "server": {"provider": "GoodISP"},
+            },
+            {
+                "wan_networkgroup": "WAN",
+                "interface_name": "eth4",
+                "time": 4000,
+                "download_mbps": 0,
+                "upload_mbps": 0,
+                "latency_ms": 0,
+                "server": {"provider": "ZeroIntServer"},
+            },
+            {
+                "wan_networkgroup": "WAN",
+                "interface_name": "eth4",
+                "time": 5000,
+                "download_mbps": "0",
+                "upload_mbps": "0",
+                "latency_ms": "0",
+                "server": {"provider": "ZeroStrServer"},
+            },
+        ]
+    )
+    assert dict_norm["WAN1"]["download_mbps"] == 900.0
+    assert dict_norm["WAN1"]["upload_mbps"] == 100.0
+    assert dict_norm["WAN1"]["ping_ms"] == 5.0
+    assert dict_norm["WAN1"]["last_run"] == 3000.0
+    assert dict_norm["WAN1"]["source_interface"] == "ppp0"
+    assert dict_norm["WAN1"]["server"] == {"provider": "GoodISP"}
+
+    # 3. download=0, upload=0 with latency_ms=None or latency_ms > 0, and
+    #    metadata-only records (all metrics None with time/server) are skipped entirely.
+    dropped_norm = normalize_v2_speedtest_records(
+        [
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                download_mbps=0.0,
+                upload_mbps=0.0,
+                latency_ms=None,
+                timestamp=t_failed,
+                server={"provider": "NoLatencyZero"},
+            ),
+            SpeedtestResult(
+                wan_networkgroup="WAN2",
+                download_mbps=0.0,
+                upload_mbps=0.0,
+                latency_ms=14.5,
+                timestamp=t_failed_2,
+                server={"provider": "ResidualLatencyZero"},
+            ),
+            {
+                "wan_networkgroup": "WAN3",
+                "time": 6000,
+                "download_mbps": None,
+                "upload_mbps": None,
+                "latency_ms": None,
+                "server": {"provider": "MetadataOnly"},
+            },
+            {
+                "wan_networkgroup": "WAN4",
+                "time": 6000,
+                "download_mbps": "0.0",
+                "upload_mbps": "0",
+                "latency_ms": "9.5",
+                "server": {"provider": "StringZeroThroughput"},
+            },
+        ]
+    )
+    assert dropped_norm == {}
+
+    # 4. Preserved v2 cases: partial-zero runs (at least one positive throughput)
+    #    and ping-only runs (download=None, upload=None, latency_ms > 0).
+    preserved_norm = normalize_v2_speedtest_records(
+        [
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                download_mbps=900.0,
+                upload_mbps=0.0,
+                latency_ms=5.0,
+                timestamp=t_valid,
+            ),
+            {
+                "wan_networkgroup": "WAN2",
+                "download_mbps": 0,
+                "upload_mbps": 45.5,
+                "latency_ms": 8,
+                "time": 4500,
+            },
+            SpeedtestResult(
+                wan_networkgroup="WAN3",
+                download_mbps=None,
+                upload_mbps=None,
+                latency_ms=12.0,
+                timestamp=t_valid,
+            ),
+        ]
+    )
+    assert set(preserved_norm) == {"WAN1", "WAN2", "WAN3"}
+    assert preserved_norm["WAN1"]["download_mbps"] == 900.0
+    assert preserved_norm["WAN1"]["upload_mbps"] == 0.0
+    assert preserved_norm["WAN1"]["ping_ms"] == 5.0
+    assert preserved_norm["WAN2"]["download_mbps"] == 0.0
+    assert preserved_norm["WAN2"]["upload_mbps"] == 45.5
+    assert preserved_norm["WAN2"]["ping_ms"] == 8.0
+    assert "download_mbps" not in preserved_norm["WAN3"]
+    assert "upload_mbps" not in preserved_norm["WAN3"]
+    assert preserved_norm["WAN3"]["ping_ms"] == 12.0
+    assert preserved_norm["WAN3"]["last_run"] == t_valid.timestamp()
+
+
+def test_reconcile_gateway_speedtest_failed_v2_preserves_latched_and_watcher() -> None:
+    """Failed v2 0/0/0 entries keep latched state intact and never advance watchers."""
+    t_valid_w1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_valid_w2 = datetime(2026, 12, 14, 1, 30, tzinfo=UTC)
+    t_failed = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+
+    dual_legacy = {
+        "wan1": {"ifname": "eth4", "up": True, "ip": "198.51.100.10"},
+        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.20"},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+    }
+
+    # Initial valid reconciliation latches WAN1 (active) and WAN2.
+    prev_gw, prev_by_wan = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                interface_name="ppp0",
+                download_mbps=900.0,
+                upload_mbps=100.0,
+                latency_ms=5.0,
+                timestamp=t_valid_w1,
+                server={"provider": "ValidServer", "city": "Amsterdam"},
+            ),
+            SpeedtestResult(
+                wan_networkgroup="WAN2",
+                interface_name="eth9",
+                download_mbps=200.0,
+                upload_mbps=40.0,
+                latency_ms=11.0,
+                timestamp=t_valid_w2,
+            ),
+        ],
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert prev_gw is not None
+    before_device = {"speedtest": prev_gw, "speedtest_by_wan": prev_by_wan}
+    before_timestamps = speedtest_timestamp_snapshot(before_device)
+    assert before_timestamps == {
+        "__gateway__": t_valid_w1.timestamp(),
+        "WAN1": t_valid_w1.timestamp(),
+        "WAN2": t_valid_w2.timestamp(),
+    }
+
+    # Next poll returns only newer failed zero-throughput v2 records (with newer
+    # timestamps and server metadata). Latched state must remain completely intact.
+    prev_gw_copy = copy.deepcopy(prev_gw)
+    prev_by_wan_copy = copy.deepcopy(prev_by_wan)
+    after_gw, after_by_wan = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[
+            SpeedtestResult(
+                wan_networkgroup="WAN",
+                interface_name="eth4",
+                download_mbps=0.0,
+                upload_mbps=0.0,
+                latency_ms=0.0,
+                timestamp=t_failed,
+                server={"provider": "FailedServer", "city": "Nowhere"},
+            ),
+            SpeedtestResult(
+                wan_networkgroup="WAN2",
+                interface_name="eth9",
+                download_mbps=0.0,
+                upload_mbps=0.0,
+                latency_ms=9.0,
+                timestamp=t_failed,
+                server={"provider": "FailedLatencyServer"},
+            ),
+        ],
+        v2_available=True,
+        active_wan_id="WAN1",
+        previous_by_wan=prev_by_wan,
+        previous_gateway=prev_gw,
+    )
+
+    # Snapshots passed in were never mutated.
+    assert prev_gw == prev_gw_copy
+    assert prev_by_wan == prev_by_wan_copy
+
+    # Reconciled output preserves all prior metrics, timestamps, and server metadata.
+    assert after_gw == prev_gw_copy
+    assert after_by_wan == prev_by_wan_copy
+
+    # Watcher timestamp comparison sees zero advancement.
+    after_timestamps = speedtest_timestamp_snapshot(
+        {"speedtest": after_gw, "speedtest_by_wan": after_by_wan}
+    )
+    assert after_timestamps == before_timestamps
+    assert speedtest_timestamp_advanced(before_timestamps, after_timestamps) is False
+
+
+async def test_device_coordinator_failed_v2_zero_entry_preserves_latched_snapshot(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_local_auth: MagicMock,
+    entity_registry: er.EntityRegistry,
+    *,
+    enable_custom_integrations: None,
+) -> None:
+    """Coordinator refresh with newer 0/0/0 v2 entry preserves prior valid snapshot."""
+    t_valid = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_failed = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    network = _network_client_with_legacy(
+        {
+            "uplink": {"ip": "198.51.100.10", "name": "eth4", "up": True},
+            "wan1": {"ifname": "eth4", "ip": "198.51.100.10", "up": True},
+            "last_wan_status": {"WAN": "online"},
+            "last_wan_interfaces": {
+                "WAN": {"ip": "198.51.100.10", "alive": True},
+            },
+            "speedtest-status": {
+                "xput_download": 0.0,
+                "xput_upload": 0.0,
+                "latency": 0,
+                "rundate": 0,
+                "status_summary": 0,
+            },
+        }
+    )
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="ppp0",
+            download_mbps=900.0,
+            upload_mbps=100.0,
+            latency_ms=5.0,
+            timestamp=t_valid,
+            server={"provider": "ValidServer", "city": "Amsterdam"},
+        )
+    ]
+    await _setup_network_entry(hass, mock_config_entry, network)
+
+    device_coord = mock_config_entry.runtime_data.coordinator.device_coordinator
+    gw_before = device_coord.get_device("default", _GATEWAY_ID)
+    assert gw_before is not None
+    ts_before = speedtest_timestamp_snapshot(gw_before)
+    assert ts_before == {
+        "__gateway__": t_valid.timestamp(),
+        "WAN1": t_valid.timestamp(),
+    }
+
+    dl_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_download"
+    )
+    ul_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_upload"
+    )
+    ping_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"default_{_GATEWAY_ID}_speedtest_ping"
+    )
+    assert dl_id is not None
+    assert ul_id is not None
+    assert ping_id is not None
+    assert hass.states.get(dl_id).state == "900.0"  # type: ignore[union-attr]
+    assert hass.states.get(ul_id).state == "100.0"  # type: ignore[union-attr]
+    assert hass.states.get(ping_id).state == "5.0"  # type: ignore[union-attr]
+
+    # Poll 2 returns a newer failed 0/0/0 v2 entry on the new interface eth4.
+    network.speedtest.get_history.return_value = [
+        SpeedtestResult(
+            wan_networkgroup="WAN",
+            interface_name="eth4",
+            download_mbps=0.0,
+            upload_mbps=0.0,
+            latency_ms=0.0,
+            timestamp=t_failed,
+            server={"provider": "FailedServer", "city": "Nowhere"},
+        )
+    ]
+    await device_coord.async_refresh()
+    await hass.async_block_till_done()
+
+    gw_after = device_coord.get_device("default", _GATEWAY_ID)
+    assert gw_after is not None
+    assert gw_after["speedtest"]["download_mbps"] == 900.0
+    assert gw_after["speedtest"]["upload_mbps"] == 100.0
+    assert gw_after["speedtest"]["ping_ms"] == 5.0
+    assert gw_after["speedtest"]["last_run"] == t_valid.timestamp()
+    assert gw_after["speedtest"]["server"] == {
+        "provider": "ValidServer",
+        "city": "Amsterdam",
+    }
+    ts_after = speedtest_timestamp_snapshot(gw_after)
+    assert ts_after == ts_before
+    assert speedtest_timestamp_advanced(ts_before, ts_after) is False
+
+    assert hass.states.get(dl_id).state == "900.0"  # type: ignore[union-attr]
+    assert hass.states.get(ul_id).state == "100.0"  # type: ignore[union-attr]
+    assert hass.states.get(ping_id).state == "5.0"  # type: ignore[union-attr]
