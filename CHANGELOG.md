@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Document gateway speedtest entities (gateway-wide and multi-WAN per-WAN sensors, **Speedtest in progress** diagnostic binary sensor, and **Run speedtest** / **Run speedtest _WAN name_** diagnostic buttons), the `unifi_insights.run_speedtest` action, multi-WAN attribution and PPPoE/DHCP WAN-group continuity, and recurring (`time_pattern`) and startup Home Assistant automation recipes in `README.md`. [#631](https://github.com/tinkerologie/ha-unifi-insights/issues/631)
+
 ### Changed
 
 - Raise the minimum Home Assistant version in `hacs.json` to `2026.12.0`, add `"connectivity": ["cloud", "network"]` and remove empty discovery keys (`bluetooth`, `dhcp`, `usb`, `zeroconf`) in `manifest.json`, import `probatio` directly instead of `voluptuous` fallbacks, and align CI, local test, and Hassfest pins to Home Assistant `2026.12.3`. [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
