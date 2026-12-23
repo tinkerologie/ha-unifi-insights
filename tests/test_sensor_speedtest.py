@@ -2969,3 +2969,184 @@ async def test_device_coordinator_failed_v2_zero_entry_preserves_latched_snapsho
     assert hass.states.get(dl_id).state == "900.0"  # type: ignore[union-attr]
     assert hass.states.get(ul_id).state == "100.0"  # type: ignore[union-attr]
     assert hass.states.get(ping_id).state == "5.0"  # type: ignore[union-attr]
+
+
+# --- Slice 6: End-to-end string-metric SpeedtestResult reconciliation (#633) ---
+
+
+def test_speedtest_result_model_validate_numeric_strings_end_to_end() -> None:
+    """Validated numeric-string SpeedtestResult models reconcile across WAN changes."""
+    t_valid_w1 = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
+    t_valid_w2 = datetime(2026, 12, 14, 1, 30, tzinfo=UTC)
+    t_failed_zero = datetime(2026, 12, 14, 2, 0, tzinfo=UTC)
+    t_failed_residual = datetime(2026, 12, 14, 2, 15, tzinfo=UTC)
+    t_recovered_w1 = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+
+    valid_w1 = SpeedtestResult.model_validate(
+        {
+            "wan_networkgroup": "wan",
+            "interface_name": "ppp0",
+            "xput_download": "900.5",
+            "xput_upload": "125.25",
+            "latency": "6.5",
+            "time": int(t_valid_w1.timestamp() * 1000),
+            "server": {"provider": "FiberHost", "city": "Amsterdam"},
+        }
+    )
+    valid_w2 = SpeedtestResult.model_validate(
+        {
+            "wan_networkgroup": "WAN2",
+            "interface_name": "eth9",
+            "download_mbps": " 250.75 ",
+            "upload_mbps": "40.5",
+            "latency_ms": "11",
+            "time": int(t_valid_w2.timestamp()),
+        }
+    )
+    failed_zero_w1 = SpeedtestResult.model_validate(
+        {
+            "wan_networkgroup": "WAN",
+            "interface_name": "eth4",
+            "download_mbps": "0",
+            "upload_mbps": "0",
+            "latency_ms": "0",
+            "time": int(t_failed_zero.timestamp() * 1000),
+            "server": {"provider": "FailedHost", "city": "Nowhere"},
+        }
+    )
+    failed_residual_w1 = SpeedtestResult.model_validate(
+        {
+            "wan_networkgroup": "WAN",
+            "interface_name": "eth4",
+            "download_mbps": "0.0",
+            "upload_mbps": "0",
+            "latency_ms": "12.5",
+            "time": int(t_failed_residual.timestamp() * 1000),
+            "server": {"provider": "ResidualHost", "city": "Nowhere"},
+        }
+    )
+    recovered_w1 = SpeedtestResult.model_validate(
+        {
+            "wan_networkgroup": "WAN",
+            "interface_name": "eth4",
+            "xput_download": "945.25",
+            "xput_upload": "140.0",
+            "latency": "4.25",
+            "time": int(t_recovered_w1.timestamp() * 1000),
+            "server": {"provider": "FiberHost", "city": "Rotterdam"},
+        }
+    )
+
+    # Confirm upstream 3.10.1 SpeedtestResult coerced every numeric string to float.
+    assert valid_w1.wan_networkgroup == "WAN"
+    assert valid_w1.download_mbps == 900.5
+    assert valid_w1.upload_mbps == 125.25
+    assert valid_w1.latency_ms == 6.5
+    assert valid_w2.download_mbps == 250.75
+    assert valid_w2.upload_mbps == 40.5
+    assert valid_w2.latency_ms == 11.0
+    assert failed_zero_w1.download_mbps == 0.0
+    assert failed_zero_w1.upload_mbps == 0.0
+    assert failed_zero_w1.latency_ms == 0.0
+    assert failed_residual_w1.download_mbps == 0.0
+    assert failed_residual_w1.upload_mbps == 0.0
+    assert failed_residual_w1.latency_ms == 12.5
+
+    # Seam 1: normalize_v2_speedtest_records() keeps valid string-coerced runs
+    # and skips newer failed "0" entries across a WAN interface change (ppp0 -> eth4).
+    normalized = normalize_v2_speedtest_records(
+        [valid_w1, valid_w2, failed_zero_w1, failed_residual_w1]
+    )
+    assert normalized == {
+        "WAN1": {
+            "source": "v2_history",
+            "download_mbps": 900.5,
+            "upload_mbps": 125.25,
+            "ping_ms": 6.5,
+            "last_run": t_valid_w1.timestamp(),
+            "source_interface": "ppp0",
+            "attributed_by": "v2_history",
+            "server": {"provider": "FiberHost", "city": "Amsterdam"},
+            "server_last_run": t_valid_w1.timestamp(),
+            "server_attributed_by": "v2_history",
+        },
+        "WAN2": {
+            "source": "v2_history",
+            "download_mbps": 250.75,
+            "upload_mbps": 40.5,
+            "ping_ms": 11.0,
+            "last_run": t_valid_w2.timestamp(),
+            "source_interface": "eth9",
+            "attributed_by": "v2_history",
+        },
+    }
+
+    # Seam 2: reconcile_gateway_speedtest() latches valid string-coerced runs,
+    # ignores newer failed "0" runs on eth4, and advances on a valid eth4 run.
+    dual_legacy = {
+        "wan1": {"ifname": "eth4", "up": True, "ip": "198.51.100.10"},
+        "wan2": {"ifname": "eth9", "up": True, "ip": "203.0.113.20"},
+        "last_wan_status": {"WAN": "online", "WAN2": "online"},
+        "last_wan_interfaces": {
+            "WAN": {"ip": "198.51.100.10", "alive": True},
+            "WAN2": {"ip": "203.0.113.20", "alive": True},
+        },
+    }
+
+    gw_poll1, by_wan_poll1 = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[valid_w1, valid_w2],
+        v2_available=True,
+        active_wan_id="WAN1",
+    )
+    assert gw_poll1 is not None
+    assert gw_poll1["wan_id"] == "WAN1"
+    assert gw_poll1["download_mbps"] == 900.5
+    assert gw_poll1["upload_mbps"] == 125.25
+    assert gw_poll1["ping_ms"] == 6.5
+    assert by_wan_poll1["WAN2"]["download_mbps"] == 250.75
+
+    ts_poll1 = speedtest_timestamp_snapshot(
+        {"speedtest": gw_poll1, "speedtest_by_wan": by_wan_poll1}
+    )
+    gw_poll1_copy = copy.deepcopy(gw_poll1)
+    by_wan_poll1_copy = copy.deepcopy(by_wan_poll1)
+
+    gw_poll2, by_wan_poll2 = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[failed_zero_w1, failed_residual_w1],
+        v2_available=True,
+        active_wan_id="WAN1",
+        previous_by_wan=by_wan_poll1,
+        previous_gateway=gw_poll1,
+    )
+    assert gw_poll1 == gw_poll1_copy
+    assert by_wan_poll1 == by_wan_poll1_copy
+    assert gw_poll2 == gw_poll1_copy
+    assert by_wan_poll2 == by_wan_poll1_copy
+    ts_poll2 = speedtest_timestamp_snapshot(
+        {"speedtest": gw_poll2, "speedtest_by_wan": by_wan_poll2}
+    )
+    assert speedtest_timestamp_advanced(ts_poll1, ts_poll2) is False
+
+    gw_poll3, by_wan_poll3 = reconcile_gateway_speedtest(
+        dual_legacy,
+        v2_records=[recovered_w1],
+        v2_available=True,
+        active_wan_id="WAN1",
+        previous_by_wan=by_wan_poll2,
+        previous_gateway=gw_poll2,
+    )
+    assert gw_poll3 is not None
+    assert gw_poll3["wan_id"] == "WAN1"
+    assert gw_poll3["download_mbps"] == 945.25
+    assert gw_poll3["upload_mbps"] == 140.0
+    assert gw_poll3["ping_ms"] == 4.25
+    assert gw_poll3["source_interface"] == "eth4"
+    assert gw_poll3["server"] == {"provider": "FiberHost", "city": "Rotterdam"}
+    assert by_wan_poll3["WAN1"]["download_mbps"] == 945.25
+    assert by_wan_poll3["WAN2"]["download_mbps"] == 250.75
+    ts_poll3 = speedtest_timestamp_snapshot(
+        {"speedtest": gw_poll3, "speedtest_by_wan": by_wan_poll3}
+    )
+    assert speedtest_timestamp_advanced(ts_poll2, ts_poll3) is True
