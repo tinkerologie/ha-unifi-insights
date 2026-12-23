@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bump `unifi-official-api[talkback]` from `3.10.0` to `3.10.1` for numeric-string coercion on `SpeedtestResult` metrics and the `cmd: "speedtest"` targeted route-1 trigger payload on UniFi Network 11.1.61+ consoles. [#633](https://github.com/tinkerologie/ha-unifi-insights/issues/633)
 - Raise the minimum Home Assistant version in `hacs.json` to `2026.12.0`, add `"connectivity": ["cloud", "network"]` and remove empty discovery keys (`bluetooth`, `dhcp`, `usb`, `zeroconf`) in `manifest.json`, import `probatio` directly instead of `voluptuous` fallbacks, and align CI, local test, and Hassfest pins to Home Assistant `2026.12.3`. [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
 
 ### Fixed
