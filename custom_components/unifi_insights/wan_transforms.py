@@ -1090,16 +1090,15 @@ def _build_speedtest_record(
     source_interface: str | None = None,
     server: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Assemble one atomic gateway speedtest record, dropping unrun zero stubs."""
-    has_positive_metric = any(
+    """Assemble one atomic gateway speedtest record, dropping zero stubs."""
+    lacks_valid_metrics = not any(
         val is not None and val > 0 for val in (download_mbps, upload_mbps, ping_ms)
-    )
-    if last_run is None and (
-        not has_positive_metric or (download_mbps == 0.0 and upload_mbps == 0.0)
-    ):
-        download_mbps = None
-        upload_mbps = None
-        ping_ms = None
+    ) or (download_mbps == 0.0 and upload_mbps == 0.0)
+    if lacks_valid_metrics:
+        if source == "v2_history":
+            return None
+        if last_run is None:
+            download_mbps = upload_mbps = ping_ms = None
 
     record: dict[str, Any] = {"source": source}
     if download_mbps is not None:

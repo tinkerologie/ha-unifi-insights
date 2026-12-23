@@ -7,12 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Document gateway speedtest entities (gateway-wide and multi-WAN per-WAN sensors, **Speedtest in progress** diagnostic binary sensor, and **Run speedtest** / **Run speedtest _WAN name_** diagnostic buttons), the `unifi_insights.run_speedtest` action, multi-WAN attribution and PPPoE/DHCP WAN-group continuity, and recurring (`time_pattern`) and startup Home Assistant automation recipes in `README.md`. [#631](https://github.com/tinkerologie/ha-unifi-insights/issues/631)
+
 ### Changed
 
+- Bump `unifi-official-api[talkback]` from `3.10.0` to `3.10.1` for numeric-string coercion on `SpeedtestResult` metrics and the `cmd: "speedtest"` targeted route-1 trigger payload on UniFi Network 11.1.61+ consoles. [#633](https://github.com/tinkerologie/ha-unifi-insights/issues/633)
 - Raise the minimum Home Assistant version in `hacs.json` to `2026.12.0`, add `"connectivity": ["cloud", "network"]` and remove empty discovery keys (`bluetooth`, `dhcp`, `usb`, `zeroconf`) in `manifest.json`, import `probatio` directly instead of `voluptuous` fallbacks, and align CI, local test, and Hassfest pins to Home Assistant `2026.12.3`. [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
 
 ### Fixed
 
+- Skip failed v2 Gateway speedtest history entries with no positive metrics or zero download and upload throughput (`0/0/0`, `download=0, upload=0` with absent or residual latency, and metadata-only entries, including numeric strings) before monotonic per-WAN and Active WAN reconciliation so failed runs cannot overwrite valid prior speedtest readings, timestamps, or test-server metadata, or falsely complete speedtest watchers (preserving partial-zero runs, ping-only entries, and existing Classic API `speedtest-status`/`uplink` behavior). [#632](https://github.com/tinkerologie/ha-unifi-insights/issues/632)
 - Ensure Home Assistant 2027.1.x+ readiness: replace `self.hass.loop` in Protect talkback startup with `asyncio.get_running_loop()`, remove YAML-mode extra frontend JS URLs via `remove_extra_js_url` when the last config entry unloads, and update tests to use `ButtonService`, `UpdateEntityStateAttribute`, `UpdateService`, `homeassistant.helpers.typing.Undefined`, and `pytest_homeassistant.common.MockConfigEntry`. [#620](https://github.com/tinkerologie/ha-unifi-insights/issues/620), [#627](https://github.com/tinkerologie/ha-unifi-insights/issues/627)
 - Install `pytest-homeassistant[bluetooth]` across CI, `ha-next`, local test/bootstrap scripts, and `pyproject.toml` so `habluetooth` stays pinned to the version patched by `pytest-homeassistant`'s `mock_bluetooth_adapters` fixture instead of pulling `habluetooth` 10.0.0+.
 

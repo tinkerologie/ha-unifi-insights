@@ -272,8 +272,9 @@ integration does not reload.
   Drive/UNAS data need the applicable API fields. Protect NVR storage needs
   fields that the official `/v1/nvrs` response can omit.
 - **Internet and WAN.** Sensors show the gateway and WAN connection status.
-  They also show WAN IP addresses and site-to-site VPN status. The integration
-  reports download and upload totals for the last hour, day, week, and month.
+  They also show WAN IP addresses, site-to-site VPN status, and gateway
+  speedtest results. The integration reports download and upload totals for the
+  last hour, day, week, and month.
 - **Clients.** Sensors show client counts per site, device, and Wi-Fi network.
   Optional features include presence tracking, allow/block switches,
   reconnect buttons, and Wake-on-LAN for wired clients.
@@ -317,6 +318,17 @@ Use the UniFi app to install firmware.
 | _WAN name_ Failover Priority                                 | Sensor         | Multi-WAN gateways, diagnostic, disabled by default                                                                                                                                    |
 | _Tunnel name_ Site-to-Site VPN                               | Binary sensor  | Connection state of each site-to-site VPN tunnel                                                                                                                                       |
 | WAN IP Address, WAN Uptime                                   | Sensor         | Gateway, disabled by default                                                                                                                                                           |
+| Speedtest download, Speedtest upload, Speedtest ping         | Sensor         | Gateway (Mbit/s, ms). Tracks the Active WAN on multi-WAN gateways.                                                                                                                     |
+| Speedtest last run                                           | Sensor         | Gateway, diagnostic, disabled by default. UTC timestamp of the last speedtest.                                                                                                         |
+| Speedtest server provider, Speedtest server provider URL     | Sensor         | Gateway, diagnostic, disabled by default. Test-server provider details.                                                                                                                |
+| Speedtest server city, Speedtest server country              | Sensor         | Gateway, diagnostic, disabled by default. Test-server location details.                                                                                                                |
+| _WAN name_ speedtest download, upload, ping                  | Sensor         | Multi-WAN gateways (Mbit/s, ms), per WAN                                                                                                                                               |
+| _WAN name_ speedtest last run                                | Sensor         | Multi-WAN gateways, diagnostic, disabled by default. Per-WAN UTC timestamp.                                                                                                            |
+| _WAN name_ speedtest server provider, provider URL           | Sensor         | Multi-WAN gateways, diagnostic, disabled by default. Per-WAN test-server provider details.                                                                                             |
+| _WAN name_ speedtest server city, country                    | Sensor         | Multi-WAN gateways, diagnostic, disabled by default. Per-WAN test-server location details.                                                                                             |
+| Speedtest in progress                                        | Binary sensor  | Gateway, diagnostic, disabled by default. On while a triggered speedtest runs.                                                                                                         |
+| Run speedtest                                                | Button         | Gateway, diagnostic (under the gateway's **Diagnostic** section). Runs a whole-gateway speedtest.                                                                                      |
+| Run speedtest _WAN name_                                     | Button         | Multi-WAN gateways, diagnostic (under the gateway's **Diagnostic** section). Runs a speedtest on one WAN.                                                                              |
 | LED                                                          | Light          | Status LED on or off, brightness on some devices. Site default shows as unknown.                                                                                                       |
 | WiFi _network name_                                          | Switch         | Turn a Wi-Fi network on or off                                                                                                                                                         |
 | _Policy name_                                                | Switch         | Turn a user-defined firewall policy on or off                                                                                                                                          |
@@ -514,18 +526,96 @@ gateway, or on the site device if there is no gateway.
 - Enable debug logging for `homeassistant.components.wake_on_lan` to see
   the packets. Home Assistant also sends the packets for remote entries.
 
+### Gateway speedtest
+
+Each gateway exposes default-enabled **Speedtest download**, **Speedtest upload**,
+and **Speedtest ping** sensors. The diagnostic **Speedtest last run**,
+test-server metadata, and **Speedtest in progress** entities start disabled.
+
+The integration reads results from normal gateway polls and v2 speedtest
+history. If you already use UniFi's **Automatic Speed Test** schedule,
+Home Assistant picks up those results automatically without extra automations.
+
+#### Trigger buttons and completion tracking
+
+To start a speedtest manually, open the gateway device page. Look under
+**Diagnostic** (not **Controls**). Each gateway has an enabled **Run speedtest**
+diagnostic button. Multi-WAN gateways also add a **Run speedtest _WAN name_**
+diagnostic button for each WAN.
+
+When you press a button or call `unifi_insights.run_speedtest`, the integration
+turns on **Speedtest in progress** immediately and rejects overlapping runs on
+that gateway. It polls the gateway every 15 seconds for up to 5 minutes until a
+speedtest timestamp advances, then clears **Speedtest in progress**. If a
+console rejects targeted per-WAN triggers or a targeted run times out, the
+integration falls back once to a whole-gateway speedtest for that session.
+
+#### Multi-WAN attribution and interface continuity
+
+On multi-WAN gateways, the gateway-wide speedtest sensors follow the
+**Active WAN**, and each WAN gets its own speedtest sensors. The integration
+attributes a result to a WAN only when controller evidence identifies that WAN
+(v2 WAN group or a unique interface match).
+
+Per-WAN speedtest history uses canonical WAN groups (`WAN1`, `WAN2`, `WAN3`,
+`WAN4`) instead of transient interface names. If your ISP connection changes
+interface type (for example, between PPPoE and DHCP), per-WAN sensors stay
+attached to the same WAN. When v2 speedtest history is unavailable, throughput
+falls back to the Active WAN without copying test-server metadata across WANs.
+
+#### Scheduling speedtests with Home Assistant automations
+
+Use standard Home Assistant automations with `unifi_insights.run_speedtest` to
+schedule recurring or startup speedtests. Select your gateway in the visual
+editor, or replace `your-gateway-device-id` with its Home Assistant device ID.
+
+Run a whole-gateway speedtest every 2 hours (adjust `hours` or use
+`minutes: "/30"` as needed):
+
+```yaml
+alias: Run UniFi gateway speedtest every 2 hours
+triggers:
+  - trigger: time_pattern
+    hours: "/2"
+actions:
+  - action: unifi_insights.run_speedtest
+    data:
+      device_id: your-gateway-device-id
+mode: single
+```
+
+Run a speedtest 2 minutes after Home Assistant starts (omit `wan` for a
+whole-gateway speedtest, or pass `wan1` through `wan4` on multi-WAN gateways):
+
+```yaml
+alias: Run UniFi gateway speedtest after startup
+triggers:
+  - trigger: homeassistant
+    event: start
+actions:
+  - delay:
+      minutes: 2
+  - action: unifi_insights.run_speedtest
+    data:
+      device_id: your-gateway-device-id
+      # Optional on multi-WAN gateways: wan1, wan2, wan3, or wan4
+      wan: wan1
+mode: single
+```
+
 ### Network actions
 
-| Action                                | Description                                                         |
-| ------------------------------------- | ------------------------------------------------------------------- |
-| `unifi_insights.restart_device`       | Restart a network device                                            |
-| `unifi_insights.authorize_guest`      | Authorize a guest client on a hotspot network                       |
-| `unifi_insights.reconnect_client`     | Reconnect a wireless client to Wi-Fi                                |
-| `unifi_insights.remove_clients`       | Remove short-lived unnamed clients from sites                       |
-| `unifi_insights.generate_voucher`     | Create one or more hotspot vouchers                                 |
-| `unifi_insights.delete_voucher`       | Delete a hotspot voucher                                            |
-| `unifi_insights.power_cycle_port`     | Power cycle a switch port with PoE enabled. `port_idx` starts at 1. |
-| `unifi_insights.export_network_rules` | Export the network rules of a console                               |
+| Action                                | Description                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| `unifi_insights.restart_device`       | Restart a network device                                                 |
+| `unifi_insights.run_speedtest`        | Run a speedtest on a gateway, optionally targeting `wan1` through `wan4` |
+| `unifi_insights.authorize_guest`      | Authorize a guest client on a hotspot network                            |
+| `unifi_insights.reconnect_client`     | Reconnect a wireless client to Wi-Fi                                     |
+| `unifi_insights.remove_clients`       | Remove short-lived unnamed clients from sites                            |
+| `unifi_insights.generate_voucher`     | Create one or more hotspot vouchers                                      |
+| `unifi_insights.delete_voucher`       | Delete a hotspot voucher                                                 |
+| `unifi_insights.power_cycle_port`     | Power cycle a switch port with PoE enabled. `port_idx` starts at 1.      |
+| `unifi_insights.export_network_rules` | Export the network rules of a console                                    |
 
 ```yaml
 # Restart a network device
@@ -533,6 +623,14 @@ action: unifi_insights.restart_device
 data:
   site_id: "your-site-id"
   device_id: "device-id"
+```
+
+```yaml
+# Run a gateway speedtest (omit wan for a whole-gateway speedtest)
+action: unifi_insights.run_speedtest
+data:
+  device_id: "your-gateway-device-id"
+  wan: "wan1"
 ```
 
 ```yaml
