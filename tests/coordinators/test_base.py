@@ -521,9 +521,34 @@ class TestUnifiBaseCoordinator:
     def test_handle_response_error(self, coordinator: UnifiInsightsBaseCoordinator):
         """Test handling API response error."""
         err = UniFiResponseError("Bad response", status_code=400)
-        with pytest.raises(UpdateFailed, match="API error"):
+        with pytest.raises(UpdateFailed, match="API error") as raised:
             coordinator._handle_response_error(err)
+        assert type(raised.value) is UpdateFailed
         assert coordinator._available is False
+
+    @pytest.mark.parametrize("status_code", [408, 500, 502, 503, 504])
+    def test_handle_response_error_transient_is_unreachable(
+        self, coordinator: UnifiInsightsBaseCoordinator, status_code: int
+    ) -> None:
+        """A 408 or a 5xx is a briefly unreachable console, like a timeout."""
+        err = UniFiResponseError("busy", status_code=status_code)
+        with pytest.raises(
+            UNREACHABLE_UPDATE_ERROR, match=f"API error \\({status_code}\\)"
+        ) as raised:
+            coordinator._handle_response_error(err)
+        assert type(raised.value) is UNREACHABLE_UPDATE_ERROR
+        assert raised.value.__cause__ is err
+        assert coordinator._available is False
+
+    @pytest.mark.parametrize("status_code", [400, 403, 404, 409])
+    def test_handle_response_error_client_error_stays_update_failed(
+        self, coordinator: UnifiInsightsBaseCoordinator, status_code: int
+    ) -> None:
+        """A 4xx other than 408 is a real failure and stays UpdateFailed."""
+        err = UniFiResponseError("refused", status_code=status_code)
+        with pytest.raises(UpdateFailed) as raised:
+            coordinator._handle_response_error(err)
+        assert type(raised.value) is UpdateFailed
 
     @pytest.mark.parametrize(
         ("handler", "err", "detail"),

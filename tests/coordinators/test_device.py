@@ -2636,8 +2636,12 @@ class TestUnifiDeviceCoordinator:
             UNREACHABLE_UPDATE_ERROR,
         )
 
-        is_unreachable = UNREACHABLE_UPDATE_ERROR is not UpdateFailed and isinstance(
-            error, (UniFiConnectionError, UniFiTimeoutError)
+        is_unreachable = UNREACHABLE_UPDATE_ERROR is not UpdateFailed and (
+            isinstance(error, (UniFiConnectionError, UniFiTimeoutError))
+            or (
+                isinstance(error, UniFiResponseError)
+                and (error.status_code == 408 or error.status_code >= 500)
+            )
         )
         outage = (
             f"{DOMAIN}_device is unavailable: {detail}"
