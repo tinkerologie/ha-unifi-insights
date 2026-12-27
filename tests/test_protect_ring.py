@@ -18,10 +18,8 @@ from custom_components.unifi_insights.coordinators.protect_events import (
     reconcile,
 )
 from custom_components.unifi_insights.protect_ring import (
-    bounded_ring_active_until,
     doorbell_ring_active_until,
     is_doorbell_ring_active,
-    is_older_ring_start,
     normalize_epoch_seconds,
     preserve_active_bounded_rings,
 )
@@ -166,34 +164,6 @@ class TestProtectRingHelpers:
         )
         assert is_doorbell_ring_active({}) is False
 
-    def test_is_older_ring_start_edges(self) -> None:
-        """Compare ring starts chronologically and ignore unparseable values."""
-        t1 = "2026-12-27T15:36:20+00:00"
-        t2 = "2026-12-27T15:36:25+00:00"
-        assert is_older_ring_start(t1, t2) is True
-        assert is_older_ring_start(t2, t1) is False
-        assert is_older_ring_start(t1, t1) is False
-        assert is_older_ring_start(None, t1) is False
-        assert is_older_ring_start(t1, None) is False
-        assert is_older_ring_start("invalid", t1) is False
-
-    def test_bounded_ring_active_until_already_seen_event_suppresses_rearm(
-        self,
-    ) -> None:
-        """An already-seen event must never re-arm if prev_camera lost lastRingStart."""
-        now = datetime(2026, 12, 27, 15, 36, 23, tzinfo=UTC)
-        end = now + timedelta(seconds=10)
-        assert (
-            bounded_ring_active_until(
-                {},
-                now.isoformat(),
-                end.isoformat(),
-                now,
-                already_seen_event=True,
-            )
-            is None
-        )
-
     def test_preserve_active_bounded_rings_edges(self) -> None:
         """Preserve only future bounded rings when REST omits lastRingStart."""
         now = datetime(2026, 12, 27, 15, 36, 25, tzinfo=UTC)
@@ -235,13 +205,14 @@ class TestProtectRingHelpers:
             is fetched_with_ring
         )
 
-        # Two active bounded rings -> both copied over
+        # Two active bounded rings -> both copied over (with optional event ID)
         cached_active = {
             "cam-active-1": {
                 "id": "cam-active-1",
                 "lastRingStart": "t0",
                 "lastRingEnd": "t10",
                 "lastRingActiveUntil": future_until,
+                "lastRingEventId": "ev-1",
             },
             "cam-active-2": {
                 "id": "cam-active-2",
@@ -258,8 +229,10 @@ class TestProtectRingHelpers:
         assert result["cam-active-1"]["lastRingStart"] == "t0"
         assert result["cam-active-1"]["lastRingEnd"] == "t10"
         assert result["cam-active-1"]["lastRingActiveUntil"] == future_until
+        assert result["cam-active-1"]["lastRingEventId"] == "ev-1"
         assert result["cam-active-2"]["lastRingStart"] == "t1"
         assert result["cam-active-2"]["lastRingActiveUntil"] == future_until + 1.0
+        assert "lastRingEventId" not in result["cam-active-2"]
 
 
 class TestProtectEventsBoundedRingReconciliation:
@@ -502,7 +475,39 @@ class TestProtectEventsBoundedRingReconciliation:
         cam = data["cameras"]["doorbell-1"]
         assert cam["lastRingStart"] == t_b.isoformat()
         assert cam["lastRingEnd"] == t_b_end.isoformat()
+        assert cam["lastRingEventId"] == "ring-b"
         assert cam["lastRingActiveUntil"] == pytest.approx(t_b_end.timestamp())
+
+    def test_backward_clock_correction_new_press_is_not_silenced(self) -> None:
+        """A genuine new press after console clock steps backward still applies."""
+        t_first = datetime(2026, 12, 27, 16, 0, 0, tzinfo=UTC)
+        t_first_end = t_first + timedelta(seconds=10)
+        # Console clock stepped back 1 hour; HA wall clock matches new console time
+        t_after_step = datetime(2026, 12, 27, 15, 0, 5, tzinfo=UTC)
+        t_after_end = t_after_step + timedelta(seconds=10)
+
+        data, state = _reconcile_ring(
+            _base_protect_data(),
+            initial_state(),
+            event_id="ring-before-ntp",
+            start=t_first.isoformat(),
+            end=t_first_end.isoformat(),
+            now_wall=t_first,
+            now_mono=100.0,
+        )
+        data, _state = _reconcile_ring(
+            data,
+            state,
+            event_id="ring-after-ntp",
+            start=t_after_step.isoformat(),
+            end=t_after_end.isoformat(),
+            now_wall=t_after_step,
+            now_mono=120.0,
+        )
+        cam = data["cameras"]["doorbell-1"]
+        assert cam["lastRingEventId"] == "ring-after-ntp"
+        assert cam["lastRingStart"] == t_after_step.isoformat()
+        assert cam["lastRingActiveUntil"] == pytest.approx(t_after_end.timestamp())
 
     def test_zero_duration_ring_stays_inactive(self) -> None:
         """Zero/negative duration or unparseable timestamps do not arm active_until."""

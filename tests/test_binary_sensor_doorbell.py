@@ -157,7 +157,7 @@ class TestDoorbellEventWithEndTime:
         assert mock_trigger.call_count == 2
 
     def test_older_overlapping_press_frame_does_not_refire(self) -> None:
-        """An older press's late closing frame must not re-trigger the event."""
+        """An already-consumed overlapping press must not re-trigger the event."""
         coord = _protect_coordinator()
         entity = UnifiProtectDoorbellEventEntity(coord, "doorbell-1")
 
@@ -169,6 +169,7 @@ class TestDoorbellEventWithEndTime:
                 coord.data,
                 "cameras",
                 "doorbell-1",
+                lastRingEventId="ring-a",
                 lastRingStart="2026-12-27T15:36:20.000000+00:00",
                 lastRingEnd=None,
             )
@@ -177,17 +178,50 @@ class TestDoorbellEventWithEndTime:
                 coord.data,
                 "cameras",
                 "doorbell-1",
+                lastRingEventId="ring-b",
                 lastRingStart="2026-12-27T15:36:24.000000+00:00",
                 lastRingEnd="2026-12-27T15:36:34.000000+00:00",
             )
             entity._handle_coordinator_update()
-            # Late closing frame for press A carries an older start timestamp
+            # Late closing frame for press A carries its already-consumed key
             coord.data = with_protect_fields(
                 coord.data,
                 "cameras",
                 "doorbell-1",
+                lastRingEventId="ring-a",
                 lastRingStart="2026-12-27T15:36:20.000000+00:00",
                 lastRingEnd="2026-12-27T15:36:30.000000+00:00",
+            )
+            entity._handle_coordinator_update()
+
+        assert mock_trigger.call_count == 2
+
+    def test_backward_clock_correction_new_press_still_fires(self) -> None:
+        """A genuine new press with an earlier timestamp after NTP step still fires."""
+        coord = _protect_coordinator()
+        entity = UnifiProtectDoorbellEventEntity(coord, "doorbell-1")
+
+        with (
+            patch.object(entity, "_trigger_event") as mock_trigger,
+            patch.object(entity, "async_write_ha_state"),
+        ):
+            coord.data = with_protect_fields(
+                coord.data,
+                "cameras",
+                "doorbell-1",
+                lastRingEventId="ring-before-ntp",
+                lastRingStart="2026-12-27T16:00:00.000000+00:00",
+                lastRingEnd="2026-12-27T16:00:10.000000+00:00",
+            )
+            entity._handle_coordinator_update()
+            # Console clock stepped back 1 hour; new press has earlier timestamp
+            coord.data = with_protect_fields(
+                coord.data,
+                "cameras",
+                "doorbell-1",
+                lastRingEventId="ring-after-ntp",
+                lastRingStart="2026-12-27T15:00:05.000000+00:00",
+                lastRingEnd="2026-12-27T15:00:15.000000+00:00",
             )
             entity._handle_coordinator_update()
 

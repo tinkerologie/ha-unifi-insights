@@ -64,7 +64,6 @@ from custom_components.unifi_insights.data_transforms import (
     any_nvr_uses_external_alarm_manager,
     bounded_ring_active_until,
     get_field,
-    is_older_ring_start,
     normalize_epoch_seconds,
     preserve_active_bounded_rings,
 )
@@ -1100,7 +1099,12 @@ def _apply_event_frame(run: _Run, frame: EventFrame) -> None:
         )
     elif device_id:
         _apply_event_to_device(
-            run, event_type, fields, device_id, already_seen_event=already_stored
+            run,
+            event_type,
+            fields,
+            device_id,
+            event_id=event_id,
+            already_seen_event=already_stored,
         )
     run.effects.append(PublishUpdate(mark_success=False))
 
@@ -1168,6 +1172,7 @@ def _apply_event_to_device(
     fields: Mapping[str, Any],
     device_id: Any,
     *,
+    event_id: str | None = None,
     already_seen_event: bool = False,
 ) -> None:
     """Write an event's start and end onto its camera, light or alarm hub."""
@@ -1209,21 +1214,25 @@ def _apply_event_to_device(
         )
     elif event_type == "ring" and device_id in run.records("cameras"):
         prev_camera = run.records("cameras")[device_id]
-        if is_older_ring_start(fields.get("start"), prev_camera.get("lastRingStart")):
+        if already_seen_event and prev_camera.get("lastRingStart") != fields.get(
+            "start"
+        ):
             return
         active_until = bounded_ring_active_until(
             prev_camera,
             fields.get("start"),
             fields.get("end"),
             run.now.wall,
-            already_seen_event=already_seen_event,
         )
         _apply_start_end(
             run,
             "camera_ring",
             device_id,
             fields,
-            extra={"lastRingActiveUntil": active_until},
+            extra={
+                "lastRingActiveUntil": active_until,
+                "lastRingEventId": event_id,
+            },
         )
         run.log(
             logging.INFO,

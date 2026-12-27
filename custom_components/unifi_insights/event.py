@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from homeassistant.components.event import (
@@ -30,12 +31,7 @@ from .const import (
 from .coordinators.access import access_doorbell_signal, access_result_signal
 from .coordinators.protect import protect_digital_input_signal
 from .coordinators.rule_audit import RULE_CHANGE_TYPES
-from .data_transforms import (
-    is_older_ring_start,
-    owner_available,
-    protect_collection,
-    protect_device,
-)
+from .data_transforms import owner_available, protect_collection, protect_device
 from .entity import (
     UnifiAccessDoorEntity,
     UnifiAccessEntity,
@@ -404,8 +400,16 @@ class UnifiProtectDoorbellEventEntity(
         self._device_id = device_id
         camera_data = protect_device(coordinator.data, "cameras", device_id) or {}
         camera_name = camera_data.get("name", f"Camera {device_id}")
-        # Seed with any already-recorded press so reload does not replay it (#640).
+        # Seed with any already-recorded press so reload does not replay it, and
+        # keep a bounded FIFO of consumed press keys (event ID when available,
+        # else start timestamp) so overlapping presses never re-fire and
+        # backward console clock corrections never silence new presses (#640).
         self._last_ring_start: Any = camera_data.get("lastRingStart")
+        self._seen_ring_keys: deque[Any] = deque(maxlen=16)
+        if self._last_ring_start is not None:
+            self._seen_ring_keys.append(
+                camera_data.get("lastRingEventId") or self._last_ring_start
+            )
 
         self._attr_unique_id = f"{DOMAIN}_camera_{device_id}_doorbell_event"
 
@@ -439,20 +443,19 @@ class UnifiProtectDoorbellEventEntity(
         )
 
         # Check for new ring event. Protect 7.4.119+ can deliver the initial
-        # ring frame with lastRingEnd already populated, so fire on any new
-        # lastRingStart regardless of whether lastRingEnd is set (#640), while
-        # ignoring late/closing frames from an older overlapping press.
+        # ring frame with lastRingEnd already populated, so fire on any unseen
+        # ring press key (event ID when present, else lastRingStart) regardless
+        # of whether lastRingEnd is set (#640).
         ring_start = camera_data.get("lastRingStart")
-        if (
-            ring_start is not None
-            and ring_start != self._last_ring_start
-            and not is_older_ring_start(ring_start, self._last_ring_start)
-        ):
-            self._last_ring_start = ring_start
-            self._trigger_event(
-                EVENT_TYPE_DOORBELL_RING,
-                {"camera_id": self._device_id},
-            )
+        if ring_start is not None:
+            ring_key = camera_data.get("lastRingEventId") or ring_start
+            if ring_key not in self._seen_ring_keys:
+                self._last_ring_start = ring_start
+                self._seen_ring_keys.append(ring_key)
+                self._trigger_event(
+                    EVENT_TYPE_DOORBELL_RING,
+                    {"camera_id": self._device_id},
+                )
 
         self.async_write_ha_state()
 

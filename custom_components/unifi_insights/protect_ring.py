@@ -46,28 +46,11 @@ def normalize_epoch_seconds(value: Any) -> float | None:
     return None
 
 
-def is_older_ring_start(candidate: Any, current: Any) -> bool:
-    """
-    Return True when ``candidate`` represents an earlier press than ``current``.
-
-    Prevents a late closing or duplicate frame from an overlapping press A
-    from overwriting a newer press B on the camera record or re-triggering
-    the doorbell event entity (#640).
-    """
-    candidate_s = normalize_epoch_seconds(candidate)
-    current_s = normalize_epoch_seconds(current)
-    if candidate_s is None or current_s is None:
-        return False
-    return candidate_s < current_s
-
-
 def bounded_ring_active_until(
     prev_camera: Mapping[str, Any],
     start: Any,
     end: Any,
     now_wall: datetime,
-    *,
-    already_seen_event: bool = False,
 ) -> float | None:
     """
     Compute the HA-clock expiry epoch for a Protect ring frame with ``end`` set.
@@ -77,8 +60,7 @@ def bounded_ring_active_until(
     (``end - start``) to Home Assistant's arrival clock when console and HA
     clocks differ within ``RING_CLOCK_SKEW_TOLERANCE_SECONDS`` ensures the
     binary sensor activates reliably without sticking on stale replays or
-    re-arming when an open-ended ring receives its closing ``end`` frame
-    (including when a camera REST poll ran between the start and end frames).
+    re-arming when an open-ended ring receives its closing ``end`` frame.
     """
     if end is None:
         return None
@@ -89,8 +71,6 @@ def bounded_ring_active_until(
             return None
         existing = prev_camera.get("lastRingActiveUntil")
         return existing if isinstance(existing, float) else None
-    if already_seen_event:
-        return None
 
     start_s = normalize_epoch_seconds(start)
     end_s = normalize_epoch_seconds(end)
@@ -133,12 +113,15 @@ def preserve_active_bounded_rings(
             continue
         if merged is None:
             merged = dict(fetched_cameras)
-        merged[camera_id] = {
+        preserved: dict[str, Any] = {
             **fetched,
             "lastRingStart": cached["lastRingStart"],
             "lastRingEnd": cached["lastRingEnd"],
             "lastRingActiveUntil": active_until,
         }
+        if "lastRingEventId" in cached:
+            preserved["lastRingEventId"] = cached["lastRingEventId"]
+        merged[camera_id] = preserved
     return merged if merged is not None else fetched_cameras
 
 
