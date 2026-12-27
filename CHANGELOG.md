@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.8] - 2026-12-27
+
 ### Added
 
 - Document gateway speedtest entities (gateway-wide and multi-WAN per-WAN sensors, **Speedtest in progress** diagnostic binary sensor, and **Run speedtest** / **Run speedtest _WAN name_** diagnostic buttons), the `unifi_insights.run_speedtest` action, multi-WAN attribution and PPPoE/DHCP WAN-group continuity, and recurring (`time_pattern`) and startup Home Assistant automation recipes in `README.md`. [#631](https://github.com/tinkerologie/ha-unifi-insights/issues/631)
