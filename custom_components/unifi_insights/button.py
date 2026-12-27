@@ -75,6 +75,7 @@ from .entity import (
     door_device_info,
     get_client_type,
     get_field,
+    known_client_uplink_id,
 )
 from .topology import normalize_mac
 
@@ -758,8 +759,9 @@ class UnifiClientReconnectButton(
         self._attr_translation_placeholders = {"client_name": client_name}
 
         # Device info - associate with the connected network device (switch/AP)
-        uplink_device_id = client_data.get("uplinkDeviceId") or client_data.get(
-            "uplink_device_id"
+        # only when that Network device is present in coordinator data (#638).
+        uplink_device_id = known_client_uplink_id(
+            coordinator.data, site_id, client_data
         )
         if uplink_device_id:
             # Use the network device's identifiers to group under it

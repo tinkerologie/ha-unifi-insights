@@ -397,10 +397,10 @@ class UnifiProtectDoorbellEventEntity(
         """Initialize the event entity."""
         super().__init__(coordinator)
         self._device_id = device_id
-        self._last_ring_start: int | None = None
-
         camera_data = protect_device(coordinator.data, "cameras", device_id) or {}
         camera_name = camera_data.get("name", f"Camera {device_id}")
+        # Seed with any already-recorded press so reload does not replay it (#640).
+        self._last_ring_start: Any = camera_data.get("lastRingStart")
 
         self._attr_unique_id = f"{DOMAIN}_camera_{device_id}_doorbell_event"
 
@@ -433,16 +433,11 @@ class UnifiProtectDoorbellEventEntity(
             protect_device(self.coordinator.data, "cameras", self._device_id) or {}
         )
 
-        # Check for new ring event
+        # Check for new ring event. Protect 7.4.119+ can deliver the initial
+        # ring frame with lastRingEnd already populated, so fire on any new
+        # lastRingStart regardless of whether lastRingEnd is set (#640).
         ring_start = camera_data.get("lastRingStart")
-        ring_end = camera_data.get("lastRingEnd")
-
-        # Fire event if new ring detected (ring_start changed and ring_end is None)
-        if (
-            ring_start is not None
-            and ring_start != self._last_ring_start
-            and ring_end is None
-        ):
+        if ring_start is not None and ring_start != self._last_ring_start:
             self._last_ring_start = ring_start
             self._trigger_event(
                 EVENT_TYPE_DOORBELL_RING,

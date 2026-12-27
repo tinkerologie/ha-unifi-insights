@@ -61,6 +61,11 @@ from .innerspace_transforms import (
     transform_innerspace_floor_plan,
     transform_innerspace_project,
 )
+from .protect_ring import (
+    bounded_ring_active_until,
+    normalize_epoch_seconds,
+    preserve_active_bounded_rings,
+)
 from .speedtest_transforms import (
     SPEEDTEST_ATTRIBUTION_VERSION,
     SPEEDTEST_SERVER_ATTRIBUTIONS,
@@ -1485,6 +1490,7 @@ __all__ = [
     "active_wan_name_value",
     "active_wan_value",
     "as_bits_per_second",
+    "bounded_ring_active_until",
     "build_innerspace_view",
     "build_site_network_facts",
     "bytes_to_bits_per_second",
@@ -1536,6 +1542,7 @@ __all__ = [
     "network_outlet",
     "network_radio_details",
     "network_radio_stats",
+    "normalize_epoch_seconds",
     "normalize_innerspace_snapshot",
     "normalize_legacy_active_wan",
     "normalize_legacy_active_wan_link",
@@ -1554,6 +1561,7 @@ __all__ = [
     "owner_available",
     "parse_floor_plan_asset_path",
     "port_index",
+    "preserve_active_bounded_rings",
     "protect_collection",
     "protect_device",
     "radio_band_map",
