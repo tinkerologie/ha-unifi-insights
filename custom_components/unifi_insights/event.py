@@ -30,7 +30,12 @@ from .const import (
 from .coordinators.access import access_doorbell_signal, access_result_signal
 from .coordinators.protect import protect_digital_input_signal
 from .coordinators.rule_audit import RULE_CHANGE_TYPES
-from .data_transforms import owner_available, protect_collection, protect_device
+from .data_transforms import (
+    is_older_ring_start,
+    owner_available,
+    protect_collection,
+    protect_device,
+)
 from .entity import (
     UnifiAccessDoorEntity,
     UnifiAccessEntity,
@@ -435,9 +440,14 @@ class UnifiProtectDoorbellEventEntity(
 
         # Check for new ring event. Protect 7.4.119+ can deliver the initial
         # ring frame with lastRingEnd already populated, so fire on any new
-        # lastRingStart regardless of whether lastRingEnd is set (#640).
+        # lastRingStart regardless of whether lastRingEnd is set (#640), while
+        # ignoring late/closing frames from an older overlapping press.
         ring_start = camera_data.get("lastRingStart")
-        if ring_start is not None and ring_start != self._last_ring_start:
+        if (
+            ring_start is not None
+            and ring_start != self._last_ring_start
+            and not is_older_ring_start(ring_start, self._last_ring_start)
+        ):
             self._last_ring_start = ring_start
             self._trigger_event(
                 EVENT_TYPE_DOORBELL_RING,

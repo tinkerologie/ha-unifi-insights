@@ -21,6 +21,7 @@ from custom_components.unifi_insights.protect_ring import (
     bounded_ring_active_until,
     doorbell_ring_active_until,
     is_doorbell_ring_active,
+    is_older_ring_start,
     normalize_epoch_seconds,
     preserve_active_bounded_rings,
 )
@@ -164,6 +165,17 @@ class TestProtectRingHelpers:
             is False
         )
         assert is_doorbell_ring_active({}) is False
+
+    def test_is_older_ring_start_edges(self) -> None:
+        """Compare ring starts chronologically and ignore unparseable values."""
+        t1 = "2026-12-27T15:36:20+00:00"
+        t2 = "2026-12-27T15:36:25+00:00"
+        assert is_older_ring_start(t1, t2) is True
+        assert is_older_ring_start(t2, t1) is False
+        assert is_older_ring_start(t1, t1) is False
+        assert is_older_ring_start(None, t1) is False
+        assert is_older_ring_start(t1, None) is False
+        assert is_older_ring_start("invalid", t1) is False
 
     def test_bounded_ring_active_until_already_seen_event_suppresses_rearm(
         self,
@@ -449,6 +461,48 @@ class TestProtectEventsBoundedRingReconciliation:
             now_wall=now,
         )
         assert data["cameras"]["doorbell-1"].get("lastRingActiveUntil") is None
+
+    def test_overlapping_press_late_closing_frame_does_not_overwrite_newer_press(
+        self,
+    ) -> None:
+        """Late closing frame from press A must not overwrite newer press B."""
+        t_a = datetime(2026, 12, 27, 15, 36, 20, tzinfo=UTC)
+        t_b = t_a + timedelta(seconds=4)
+        t_b_end = t_b + timedelta(seconds=10)
+        t_a_end = t_a + timedelta(seconds=10)
+
+        data, state = _reconcile_ring(
+            _base_protect_data(),
+            initial_state(),
+            event_id="ring-a",
+            start=t_a.isoformat(),
+            end=None,
+            now_wall=t_a,
+            now_mono=100.0,
+        )
+        data, state = _reconcile_ring(
+            data,
+            state,
+            event_id="ring-b",
+            start=t_b.isoformat(),
+            end=t_b_end.isoformat(),
+            now_wall=t_b,
+            now_mono=104.0,
+        )
+        # Press A's closing frame arrives after Press B started
+        data, _state = _reconcile_ring(
+            data,
+            state,
+            event_id="ring-a",
+            start=t_a.isoformat(),
+            end=t_a_end.isoformat(),
+            now_wall=t_a_end,
+            now_mono=110.0,
+        )
+        cam = data["cameras"]["doorbell-1"]
+        assert cam["lastRingStart"] == t_b.isoformat()
+        assert cam["lastRingEnd"] == t_b_end.isoformat()
+        assert cam["lastRingActiveUntil"] == pytest.approx(t_b_end.timestamp())
 
     def test_zero_duration_ring_stays_inactive(self) -> None:
         """Zero/negative duration or unparseable timestamps do not arm active_until."""

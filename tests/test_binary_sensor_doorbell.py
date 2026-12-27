@@ -156,6 +156,43 @@ class TestDoorbellEventWithEndTime:
 
         assert mock_trigger.call_count == 2
 
+    def test_older_overlapping_press_frame_does_not_refire(self) -> None:
+        """An older press's late closing frame must not re-trigger the event."""
+        coord = _protect_coordinator()
+        entity = UnifiProtectDoorbellEventEntity(coord, "doorbell-1")
+
+        with (
+            patch.object(entity, "_trigger_event") as mock_trigger,
+            patch.object(entity, "async_write_ha_state"),
+        ):
+            coord.data = with_protect_fields(
+                coord.data,
+                "cameras",
+                "doorbell-1",
+                lastRingStart="2026-12-27T15:36:20.000000+00:00",
+                lastRingEnd=None,
+            )
+            entity._handle_coordinator_update()
+            coord.data = with_protect_fields(
+                coord.data,
+                "cameras",
+                "doorbell-1",
+                lastRingStart="2026-12-27T15:36:24.000000+00:00",
+                lastRingEnd="2026-12-27T15:36:34.000000+00:00",
+            )
+            entity._handle_coordinator_update()
+            # Late closing frame for press A carries an older start timestamp
+            coord.data = with_protect_fields(
+                coord.data,
+                "cameras",
+                "doorbell-1",
+                lastRingStart="2026-12-27T15:36:20.000000+00:00",
+                lastRingEnd="2026-12-27T15:36:30.000000+00:00",
+            )
+            entity._handle_coordinator_update()
+
+        assert mock_trigger.call_count == 2
+
     def test_reload_does_not_repeat_existing_press(self) -> None:
         """Initializing the entity with an already-stored press does not re-fire."""
         coord = _protect_coordinator(

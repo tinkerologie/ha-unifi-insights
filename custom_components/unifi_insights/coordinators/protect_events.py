@@ -64,6 +64,7 @@ from custom_components.unifi_insights.data_transforms import (
     any_nvr_uses_external_alarm_manager,
     bounded_ring_active_until,
     get_field,
+    is_older_ring_start,
     normalize_epoch_seconds,
     preserve_active_bounded_rings,
 )
@@ -1207,8 +1208,11 @@ def _apply_event_to_device(
             fields.get("end"),
         )
     elif event_type == "ring" and device_id in run.records("cameras"):
+        prev_camera = run.records("cameras")[device_id]
+        if is_older_ring_start(fields.get("start"), prev_camera.get("lastRingStart")):
+            return
         active_until = bounded_ring_active_until(
-            run.records("cameras")[device_id],
+            prev_camera,
             fields.get("start"),
             fields.get("end"),
             run.now.wall,

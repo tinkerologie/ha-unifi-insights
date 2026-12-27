@@ -46,6 +46,21 @@ def normalize_epoch_seconds(value: Any) -> float | None:
     return None
 
 
+def is_older_ring_start(candidate: Any, current: Any) -> bool:
+    """
+    Return True when ``candidate`` represents an earlier press than ``current``.
+
+    Prevents a late closing or duplicate frame from an overlapping press A
+    from overwriting a newer press B on the camera record or re-triggering
+    the doorbell event entity (#640).
+    """
+    candidate_s = normalize_epoch_seconds(candidate)
+    current_s = normalize_epoch_seconds(current)
+    if candidate_s is None or current_s is None:
+        return False
+    return candidate_s < current_s
+
+
 def bounded_ring_active_until(
     prev_camera: Mapping[str, Any],
     start: Any,

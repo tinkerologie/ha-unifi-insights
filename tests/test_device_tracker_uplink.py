@@ -75,10 +75,20 @@ class TestPaginatedDevicesIntegration:
         api_client.build_api_path.side_effect = lambda path: (
             f"/proxy/network/integration/v1{path}"
         )
+        api_client.build_legacy_api_path.side_effect = lambda site, path: (
+            f"/proxy/network/api/s/{site}{path}"
+        )
+
+        offsets_requested: list[int] = []
 
         async def _fake_get(path: str, params: dict[str, int] | None = None) -> dict:
+            if not path.endswith("/devices"):
+                return {}
             offset = (params or {}).get("offset", 0)
-            limit = (params or {}).get("limit", 25)
+            # Cap at 25 per page (matching controllers that enforce 25/page)
+            # so DevicesEndpoint.get_all() must issue a second paginated call.
+            limit = min((params or {}).get("limit", 25), 25)
+            offsets_requested.append(offset)
             page = raw_devices[offset : offset + limit]
             return {
                 "offset": offset,
@@ -123,6 +133,7 @@ class TestPaginatedDevicesIntegration:
 
         await coordinator.async_refresh()
         assert coordinator.last_update_success is True
+        assert offsets_requested == [0, 25]
         devices = coordinator.data["devices"]["site-1"]
         assert len(devices) == 40
         assert "dev-0" in devices

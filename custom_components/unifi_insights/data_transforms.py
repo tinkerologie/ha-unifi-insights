@@ -63,6 +63,7 @@ from .innerspace_transforms import (
 )
 from .protect_ring import (
     bounded_ring_active_until,
+    is_older_ring_start,
     normalize_epoch_seconds,
     preserve_active_bounded_rings,
 )
@@ -1534,6 +1535,7 @@ __all__ = [
     "get_site_gateway_id",
     "innerspace_correlation_key",
     "innerspace_view_inputs",
+    "is_older_ring_start",
     "is_volatile_storage_mount",
     "latest_voucher",
     "network_client",

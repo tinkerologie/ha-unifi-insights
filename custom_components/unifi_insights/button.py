@@ -769,7 +769,10 @@ class UnifiClientReconnectButton(
                 identifiers={(DOMAIN, f"{site_id}_{uplink_device_id}")},
             )
         else:
-            # Fallback: create a standalone client device if no uplink found
+            # Fallback: create a standalone client device if no uplink found.
+            # Kept on client_{client_id} (separate from UnifiClientTracker's
+            # client_{mac}) so tracker filter cleanup can delete tracker-only
+            # devices cleanly while client_control remains enabled.
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, f"client_{client_id}")},
                 name=client_name,
