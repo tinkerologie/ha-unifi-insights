@@ -37,6 +37,7 @@ from tests.fixtures.facade_data import (
     frozen,
     set_availability,
     with_client,
+    with_network_device,
     with_sections,
 )
 from tests.fixtures.library_responses import SAMPLE_WIRED_CLIENT
@@ -761,6 +762,9 @@ class TestUnifiClientTracker:
         self, mock_coordinator: MagicMock
     ) -> None:
         """A tracker under its uplink takes the new client name itself."""
+        mock_coordinator.data = with_network_device(
+            mock_coordinator.data, "site1", "ap1", {"id": "ap1", "name": "AP 1"}
+        )
         mock_coordinator.data = _with_client_fields(
             mock_coordinator.data, "site1", "client1", uplinkDeviceId="ap1"
         )
@@ -817,6 +821,9 @@ class TestUnifiClientTracker:
 
     def test_absent_client_keeps_its_name(self, mock_coordinator: MagicMock) -> None:
         """A client missing from the snapshot is not renamed."""
+        mock_coordinator.data = with_network_device(
+            mock_coordinator.data, "site1", "ap1", {"id": "ap1", "name": "AP 1"}
+        )
         mock_coordinator.data = _with_client_fields(
             mock_coordinator.data, "site1", "client1", uplinkDeviceId="ap1"
         )
@@ -833,6 +840,9 @@ class TestUnifiClientTracker:
         self, mock_coordinator: MagicMock
     ) -> None:
         """Each coordinator update applies the rename before writing state."""
+        mock_coordinator.data = with_network_device(
+            mock_coordinator.data, "site1", "ap1", {"id": "ap1", "name": "AP 1"}
+        )
         mock_coordinator.data = _with_client_fields(
             mock_coordinator.data, "site1", "client1", uplinkDeviceId="ap1"
         )
@@ -1611,6 +1621,12 @@ class TestRegistryReconciliation:
         self, mock_coordinator: MagicMock
     ) -> None:
         """A connected client is grouped under its current uplink."""
+        mock_coordinator.data = with_network_device(
+            mock_coordinator.data,
+            "site1",
+            "dev-new",
+            {"id": "dev-new", "name": "New AP"},
+        )
         mock_coordinator.data = _with_site_clients(
             mock_coordinator.data,
             "site1",

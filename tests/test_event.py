@@ -790,14 +790,15 @@ class TestDoorbellCoordinatorUpdate:
             entity._handle_coordinator_update()
         assert entity._last_ring_start == 1234
 
-    def test_no_ring_when_ring_ended(self, mock_coordinator: MagicMock) -> None:
-        """Test no event when ring has ended."""
+    def test_ring_fires_even_when_end_time_present(
+        self, mock_coordinator: MagicMock
+    ) -> None:
+        """A new ring press fires once even if Protect already populated end (#640)."""
         entity = UnifiProtectDoorbellEventEntity(
             coordinator=mock_coordinator,
             device_id="camera1",
         )
 
-        # Ring has ended
         mock_coordinator.data = with_protect_fields(
             mock_coordinator.data,
             "cameras",
@@ -806,11 +807,16 @@ class TestDoorbellCoordinatorUpdate:
             lastRingEnd=1235,
         )
 
-        # Patch async_write_ha_state to avoid HA state machine issues
-        with patch.object(entity, "async_write_ha_state"):
+        with (
+            patch.object(entity, "_trigger_event") as mock_trigger,
+            patch.object(entity, "async_write_ha_state"),
+        ):
             entity._handle_coordinator_update()
-        # _last_ring_start should not be updated since ring_end is not None
-        assert entity._last_ring_start is None
+            entity._handle_coordinator_update()
+        assert entity._last_ring_start == 1234
+        mock_trigger.assert_called_once_with(
+            EVENT_TYPE_DOORBELL_RING, {"camera_id": "camera1"}
+        )
 
 
 class TestSmartDetectCoordinatorUpdate:

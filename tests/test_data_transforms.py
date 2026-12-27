@@ -1385,7 +1385,13 @@ MALFORMED_STATS: dict[str, Any] = {
 # and the pure integration modules only, so coordinators and builders can use it
 # without an import cycle.
 _TRANSFORMS_ALLOWED_INTEGRATION_IMPORTS = frozenset(
-    {"const", "innerspace_transforms", "speedtest_transforms", "wan_transforms"}
+    {
+        "const",
+        "innerspace_transforms",
+        "protect_ring",
+        "speedtest_transforms",
+        "wan_transforms",
+    }
 )
 
 
@@ -1411,6 +1417,13 @@ def test_data_transforms_imports_only_pure_modules() -> None:
             assert module.startswith("homeassistant.util"), module
         else:
             assert not module.startswith("custom_components"), module
+
+
+def test_protect_ring_imports_only_pure_modules() -> None:
+    """protect_ring imports only Python stdlib modules."""
+    for module, level in _module_imports("protect_ring.py"):
+        assert level == 0, module
+        assert not module.startswith(("homeassistant", "custom_components")), module
 
 
 def test_wan_transforms_imports_only_pure_modules() -> None:
