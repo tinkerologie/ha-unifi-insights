@@ -53,6 +53,7 @@ from custom_components.unifi_insights.coordinators.protect import (
 from custom_components.unifi_insights.probe import ProbeResult, ProbeStatus
 from tests.conftest import device_config_entry_ids, get_device_by_identifier
 from tests.fixtures.assertions import require_not_none
+from tests.fixtures.coordinator_clients import protect_list
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigFlowContext
@@ -93,8 +94,8 @@ def _make_mock_client(get_hosts=None, sites=None, devices=None, cameras=None, nv
         return_value=devices if devices is not None else []
     )
     client.cameras = MagicMock()
-    client.cameras.get_all = AsyncMock(
-        return_value=cameras if cameras is not None else []
+    client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list(cameras if cameras is not None else [])
     )
     client.nvr = MagicMock()
     client.nvr.get = AsyncMock(return_value=nvr)
@@ -654,7 +655,9 @@ async def test_reconfigure_without_any_prior_identity_writes_no_console_id(
         side_effect=UniFiResponseError("Not Found", status_code=404)
     )
     protect_client = MagicMock()
-    protect_client.cameras.get_all = AsyncMock(return_value=[MagicMock()])
+    protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock()])
+    )
     protect_client.nvr.get = AsyncMock(return_value=None)
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_client)
@@ -1467,7 +1470,7 @@ async def test_config_flow_local_probe_protect_nvr_and_reconfigure_mismatch(
 
     protect_client = MagicMock()
     protect_client.nvr.get = AsyncMock(return_value=nvr_mock)
-    protect_client.cameras.get_all = AsyncMock(return_value=[])
+    protect_client.cameras.get_all_result = AsyncMock(return_value=protect_list([]))
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_client)
     protect_cm.__aexit__ = AsyncMock(return_value=None)
@@ -1606,7 +1609,9 @@ async def test_console_identity_final_branch_coverage(
 
     protect_client = MagicMock()
     protect_client.nvr.get = AsyncMock(side_effect=RuntimeError("NVR inspect boom"))
-    protect_client.cameras.get_all = AsyncMock(return_value=[MagicMock()])
+    protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock()])
+    )
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_client)
     protect_cm.__aexit__ = AsyncMock(return_value=None)
@@ -1663,7 +1668,9 @@ async def test_console_identity_final_branch_coverage(
     cloud_cm.__aexit__ = AsyncMock(return_value=None)
 
     protect_client_empty = MagicMock()
-    protect_client_empty.cameras.get_all = AsyncMock(return_value=[])
+    protect_client_empty.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([])
+    )
     protect_client_empty.nvr.get = AsyncMock(return_value=None)
     protect_cm_empty = MagicMock()
     protect_cm_empty.__aenter__ = AsyncMock(return_value=protect_client_empty)
@@ -2159,7 +2166,9 @@ async def test_local_flow_protect_probe_without_nvr_attribute(
 
         def __init__(self) -> None:
             self.cameras = MagicMock()
-            self.cameras.get_all = AsyncMock(return_value=[MagicMock()])
+            self.cameras.get_all_result = AsyncMock(
+                return_value=protect_list([MagicMock()])
+            )
             self.close = AsyncMock()
 
     protect_client = _NvrlessProtectClient()
@@ -2215,7 +2224,9 @@ async def test_local_flow_protect_probe_nvr_returns_none(
     )
 
     protect_client = MagicMock()
-    protect_client.cameras.get_all = AsyncMock(return_value=[MagicMock()])
+    protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock()])
+    )
     protect_client.nvr.get = AsyncMock(return_value=None)
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_client)
@@ -2333,7 +2344,9 @@ async def test_local_reconfigure_with_blank_host_preserves_console_id(
         side_effect=UniFiResponseError("Not Found", status_code=404)
     )
     protect_client = MagicMock()
-    protect_client.cameras.get_all = AsyncMock(return_value=[MagicMock()])
+    protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock()])
+    )
     protect_client.nvr.get = AsyncMock(return_value=None)
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_client)

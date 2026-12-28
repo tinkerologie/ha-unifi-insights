@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unifi_official_api import UniFiAuthenticationError
+from unifi_official_api import UniFiAuthenticationError, UniFiTimeoutError
 from unifi_official_api.network.models.report import SiteReportBucket
 from unifi_official_api.network.models.stats import StatsSeries, StatsSeriesBucket
 
@@ -24,6 +25,7 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     async_call_site_report,
     async_fetch_site_internet_activity,
     async_fetch_site_modern_internet_activity,
+    async_gather_reads,
     async_update_site_internet_activity,
     is_predefined_firewall_rule,
     map_legacy_stats_site_ids,
@@ -797,28 +799,21 @@ async def test_legacy_invalid_bucket_log_hides_input_values(
     }
 
 
-def _modern_ok_fetch(*, fail_at: int | None = None) -> tuple[Any, list[str]]:
-    """Return a fake optional-section fetch over a real modern series, and its calls."""
-    calls: list[str] = []
-
-    async def mock_fetch(
-        section: str,
-        site_id: str,
-        fn: Any,
-        *,
-        outcomes: dict[tuple[str, str], str] | None = None,
-    ) -> Any:
-        index = len(calls)
-        calls.append(section)
-        if outcomes is not None:
-            outcomes[(section, site_id)] = (
-                SECTION_OUTCOME_FAILED if fail_at == index else SECTION_OUTCOME_OK
-            )
-        if fail_at == index:
-            return None
-        return await fn()
-
-    return mock_fetch, calls
+async def _modern_fetch(
+    section: str,
+    site_id: str,
+    fn: Any,
+    *,
+    outcomes: dict[tuple[str, str], str],
+) -> Any:
+    """Classify a timeout by its own request, independent of scheduling order."""
+    try:
+        result = await fn()
+    except TimeoutError:
+        outcomes[section, site_id] = SECTION_OUTCOME_FAILED
+        return None
+    outcomes[section, site_id] = SECTION_OUTCOME_OK
+    return result
 
 
 @pytest.mark.asyncio
@@ -857,20 +852,22 @@ async def test_modern_unsupported_all_periods_clears_history() -> None:
 async def test_modern_failure_at_each_period_retains_prior_windows(
     fail_at: int, failed_period: str
 ) -> None:
-    """A transient failure stops the sequence and keeps the whole site's totals."""
+    """A transient failure stops reduction and keeps the whole site's totals."""
     now_ms = 1_000_000_000
     stats_site_id = "stats-uuid-1"
     bucket = StatsSeriesBucket(
         timestamp=now_ms - 1000, duration=300000, rxBytes=10.0, txBytes=20.0
     )
-    client = MagicMock()
-    client.stats.get_recent_series = AsyncMock(
-        return_value=[StatsSeries(siteId=stats_site_id, series=[bucket])]
-    )
-    mock_fetch, calls = _modern_ok_fetch(fail_at=fail_at)
 
+    async def series(*, period: str, **kwargs: Any) -> list[StatsSeries]:
+        if period == failed_period:
+            raise TimeoutError
+        return [StatsSeries(siteId=stats_site_id, series=[bucket])]
+
+    client = MagicMock()
+    client.stats.get_recent_series = AsyncMock(side_effect=series)
     res = await async_fetch_site_modern_internet_activity(
-        mock_fetch, client, "int_site1", stats_site_id, now_ms
+        _modern_fetch, client, "int_site1", stats_site_id, now_ms
     )
 
     assert res.data is None
@@ -880,8 +877,8 @@ async def test_modern_failure_at_each_period_retains_prior_windows(
         "usable": 0,
         "skipped": 0,
     }
-    # No request after the failure is made.
-    assert len(calls) == fail_at + 1
+    assert client.stats.get_recent_series.await_count == 3
+    assert list(res.status["counts"]) == ["DAY", "WEEK", "MONTH"][: fail_at + 1]
 
     prior = {"1h": {"rx_bytes": 7, "tx_bytes": 8}}
     activity: dict[str, dict[str, dict[str, int]]] = {}
@@ -908,10 +905,9 @@ async def test_modern_empty_history_is_a_healthy_empty_response() -> None:
     now_ms = 1_000_000_000
     client = MagicMock()
     client.stats.get_recent_series = AsyncMock(return_value=[])
-    mock_fetch, _calls = _modern_ok_fetch()
 
     res = await async_fetch_site_modern_internet_activity(
-        mock_fetch, client, "int_site1", "stats-uuid-1", now_ms
+        _modern_fetch, client, "int_site1", "stats-uuid-1", now_ms
     )
     assert res.data == {}
     assert res.status["reason"] == "empty_response"
@@ -930,10 +926,9 @@ async def test_modern_no_usable_directions_omits_windows() -> None:
     client.stats.get_recent_series = AsyncMock(
         return_value=[StatsSeries(siteId=stats_site_id, series=[bucket])]
     )
-    mock_fetch, _calls = _modern_ok_fetch()
 
     res = await async_fetch_site_modern_internet_activity(
-        mock_fetch, client, "int_site1", stats_site_id, now_ms
+        _modern_fetch, client, "int_site1", stats_site_id, now_ms
     )
     assert res.data == {}
     assert res.status["reason"] == "no_usable_buckets"
@@ -1036,3 +1031,72 @@ def test_is_predefined_firewall_rule_hides_console_generated_policies() -> None:
     assert is_predefined_firewall_rule(user) is False
     assert is_predefined_firewall_rule({"metadata": "DERIVED"}) is False
     assert is_predefined_firewall_rule({"name": "No metadata"}) is False
+
+
+@pytest.mark.asyncio
+async def test_modern_periods_overlap_with_independent_denial_flags() -> None:
+    """A WEEK 403 arriving before DAY cannot change the earlier outcome."""
+    periods: set[str] = set()
+    ready = asyncio.Event()
+    denied = asyncio.Event()
+    client = MagicMock()
+
+    async def series(*, period: str, end_ms: int, **kwargs: Any) -> list[Any]:
+        assert end_ms == 1234567
+        periods.add(period)
+        if len(periods) == 3:
+            ready.set()
+        await ready.wait()
+        if period == "WEEK":
+            denied.set()
+            msg = "Forbidden"
+            raise UniFiAuthenticationError(msg, status_code=403)
+        await denied.wait()
+        return []
+
+    async def fetch(
+        section: str, site: str, call: Any, *, outcomes: dict[tuple[str, str], str]
+    ) -> list[Any]:
+        try:
+            return await call()
+        except UniFiAuthenticationError:
+            outcomes[section, site] = SECTION_OUTCOME_UNSUPPORTED
+            return []
+
+    client.stats.get_recent_series = AsyncMock(side_effect=series)
+    async with asyncio.timeout(3):
+        result = await async_fetch_site_modern_internet_activity(
+            fetch, client, "default", "stats-id", 1234567
+        )
+    assert periods == {"DAY", "WEEK", "MONTH"}
+    assert result.status["reason"] == "permission_denied"
+    assert list(result.status["counts"]) == ["DAY", "WEEK"]
+
+
+@pytest.mark.parametrize("with_auth_error", [False, True])
+@pytest.mark.asyncio
+async def test_async_gather_reads_drains_siblings_and_prefers_reauth(
+    *,
+    with_auth_error: bool,
+) -> None:
+    """A failed read waits for its siblings, and only reauth outranks it."""
+    timeout = UniFiTimeoutError("read timed out")
+    denied = UniFiAuthenticationError("denied", status_code=401)
+    finished: list[str] = []
+
+    async def fail(err: Exception) -> None:
+        raise err
+
+    async def slow() -> None:
+        await asyncio.sleep(0)
+        finished.append("slow")
+
+    reads = [fail(timeout), slow()]
+    if with_auth_error:
+        reads.append(fail(denied))
+
+    with pytest.raises((UniFiTimeoutError, UniFiAuthenticationError)) as raised:
+        await async_gather_reads(*reads)
+
+    assert raised.value is (denied if with_auth_error else timeout)
+    assert finished == ["slow"]

@@ -76,7 +76,7 @@ def _setup_drive_only_mocks(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = None

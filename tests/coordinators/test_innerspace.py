@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -37,6 +38,7 @@ from custom_components.unifi_insights.const import (
 from custom_components.unifi_insights.coordinators import (
     UnifiInsightsInnerSpaceCoordinator,
 )
+from custom_components.unifi_insights.probe import InnerSpaceProbePayload
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -387,3 +389,134 @@ async def test_refresh_failure_evidence_cleared_on_recovery(
     fetch.side_effect = None
     await coord._async_update_data()
     assert coord.refresh_failure is None
+
+
+@pytest.mark.asyncio
+async def test_initial_payload_partial_seed_reused_once_including_empty_lists(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Seeded fields (including empty lists) skip fetch on poll 1 only."""
+    seeded_project = InnerSpaceProject(project=InnerSpaceProjectIdentity(id="proj-s"))
+    mock_innerspace_client.get_project.return_value = InnerSpaceProject(
+        project=InnerSpaceProjectIdentity(id="proj-2"),
+    )
+    mock_innerspace_client.list_floor_plans.return_value = [
+        InnerSpaceFloorPlan.model_validate({"id": "fp-2", "name": "Second Floor"})
+    ]
+    mock_innerspace_client.list_access_points.return_value = [
+        InnerSpaceAccessPoint.model_validate(
+            {"id": "ap-1", "name": "Lobby AP", "model": "U6-Pro"}
+        )
+    ]
+    mock_innerspace_client.list_switches.return_value = [
+        InnerSpaceSwitch.model_validate(
+            {"id": "sw-2", "name": "Core SW", "model": "USW-24"}
+        )
+    ]
+    mock_innerspace_client.list_inventory.return_value = [
+        InnerSpaceInventoryDevice(id="inv-1", name="Spare", model="U6-LR")
+    ]
+
+    coord = UnifiInsightsInnerSpaceCoordinator(
+        hass=hass,
+        network_client=mock_network_client,
+        protect_client=mock_protect_client,
+        innerspace_client=mock_innerspace_client,
+        entry=mock_config_entry,
+        initial_payload=InnerSpaceProbePayload(
+            project=seeded_project,
+            floor_plans=[],
+            access_points=None,
+            switches=[],
+            inventory=None,
+        ),
+    )
+
+    first = await coord._async_update_data()
+    assert first["project"]["id"] == "proj-s"
+    assert first["floor_plans"] == {}
+    assert "ap-1" in first["access_points"]
+    assert first["switches"] == {}
+    assert "inv-1" in first["inventory"]
+    mock_innerspace_client.get_project.assert_not_awaited()
+    mock_innerspace_client.list_floor_plans.assert_not_awaited()
+    mock_innerspace_client.list_switches.assert_not_awaited()
+    mock_innerspace_client.list_access_points.assert_awaited_once_with()
+    mock_innerspace_client.list_inventory.assert_awaited_once_with()
+
+    second = await coord._async_update_data()
+    assert second["project"]["id"] == "proj-2"
+    assert "fp-2" in second["floor_plans"]
+    assert "sw-2" in second["switches"]
+    assert mock_innerspace_client.get_project.await_count == 1
+    assert mock_innerspace_client.list_floor_plans.await_count == 1
+    assert mock_innerspace_client.list_switches.await_count == 1
+    assert mock_innerspace_client.list_access_points.await_count == 2
+    assert mock_innerspace_client.list_inventory.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_initial_payload_full_seed_skips_all_calls_on_first_poll(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A full seed makes zero InnerSpace API calls on poll 1 and refetches on poll 2."""
+    coord = UnifiInsightsInnerSpaceCoordinator(
+        hass=hass,
+        network_client=mock_network_client,
+        protect_client=mock_protect_client,
+        innerspace_client=mock_innerspace_client,
+        entry=mock_config_entry,
+        initial_payload=InnerSpaceProbePayload(
+            project=InnerSpaceProject(project=InnerSpaceProjectIdentity(id="proj-s")),
+            floor_plans=[],
+            access_points=[],
+            switches=[],
+            inventory=[],
+        ),
+    )
+
+    first = await coord._async_update_data()
+    assert first["project"]["id"] == "proj-s"
+    mock_innerspace_client.get_project.assert_not_awaited()
+    mock_innerspace_client.list_floor_plans.assert_not_awaited()
+    mock_innerspace_client.list_access_points.assert_not_awaited()
+    mock_innerspace_client.list_switches.assert_not_awaited()
+    mock_innerspace_client.list_inventory.assert_not_awaited()
+
+    await coord._async_update_data()
+    mock_innerspace_client.get_project.assert_awaited_once_with()
+    mock_innerspace_client.list_floor_plans.assert_awaited_once_with()
+    mock_innerspace_client.list_access_points.assert_awaited_once_with()
+    mock_innerspace_client.list_switches.assert_awaited_once_with()
+    mock_innerspace_client.list_inventory.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_sibling_not_masked_by_earlier_exception(
+    hass: HomeAssistant,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """CancelledError from a sibling endpoint propagates instead of UpdateFailed."""
+    mock_innerspace_client.get_project.side_effect = UniFiConnectionError("Down")
+    mock_innerspace_client.list_floor_plans.side_effect = asyncio.CancelledError()
+    coord = UnifiInsightsInnerSpaceCoordinator(
+        hass=hass,
+        network_client=mock_network_client,
+        protect_client=mock_protect_client,
+        innerspace_client=mock_innerspace_client,
+        entry=mock_config_entry,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await coord._async_update_data()

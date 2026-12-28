@@ -35,6 +35,7 @@ from custom_components.unifi_insights.const import (
     DOMAIN,
 )
 from tests.fixtures.assertions import require_not_none
+from tests.fixtures.coordinator_clients import protect_list
 from tests.fixtures.innerspace import build_innerspace_project
 
 if TYPE_CHECKING:
@@ -49,7 +50,9 @@ def mock_protect_client_flow():
     """Auto-mock Protect client for config flow tests unless overridden."""
     mock_protect_client = MagicMock()
     mock_protect_client.cameras = MagicMock()
-    mock_protect_client.cameras.get_all = AsyncMock(return_value=[])
+    mock_protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([])
+    )
     mock_protect_client.nvr = MagicMock()
     mock_protect_client.nvr.get = AsyncMock(return_value=None)
     mock_protect_client.close = AsyncMock()
@@ -385,8 +388,8 @@ async def test_local_flow_success_protect_only_console(
 
     mock_protect_client = MagicMock()
     mock_protect_client.cameras = MagicMock()
-    mock_protect_client.cameras.get_all = AsyncMock(
-        return_value=[MagicMock(id="cam-1", name="Doorbell")]
+    mock_protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock(id="cam-1", name="Doorbell")])
     )
 
     protect_cm = MagicMock()
@@ -442,7 +445,9 @@ async def test_local_flow_success_protect_only_nvr(
 
     mock_protect_client = MagicMock()
     mock_protect_client.cameras = MagicMock()
-    mock_protect_client.cameras.get_all = AsyncMock(return_value=[])
+    mock_protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([])
+    )
     mock_protect_client.nvr = MagicMock()
     mock_protect_client.nvr.get = AsyncMock(
         return_value=MagicMock(id="nvr-1", name="UNVR Instant")
@@ -599,8 +604,8 @@ async def test_remote_flow_success_protect_only_console(
 
     protect_mock = MagicMock()
     protect_mock.cameras = MagicMock()
-    protect_mock.cameras.get_all = AsyncMock(
-        return_value=[MagicMock(id="cam1", name="Driveway")]
+    protect_mock.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([MagicMock(id="cam1", name="Driveway")])
     )
     protect_cm = MagicMock()
     protect_cm.__aenter__ = AsyncMock(return_value=protect_mock)
@@ -790,7 +795,7 @@ async def test_remote_flow_success_protect_nvr(
 
     protect_mock = MagicMock()
     protect_mock.cameras = MagicMock()
-    protect_mock.cameras.get_all = AsyncMock(return_value=[])
+    protect_mock.cameras.get_all_result = AsyncMock(return_value=protect_list([]))
     protect_mock.nvr = MagicMock()
     protect_mock.nvr.get = AsyncMock(return_value=MagicMock(id="nvr1", name="UNVR"))
     protect_cm = MagicMock()
@@ -2050,9 +2055,12 @@ def _protect_context(*, cameras: object = None, nvr: object = None) -> MagicMock
     """Create an async context manager mock for UniFiProtectClient."""
     client = MagicMock()
     if isinstance(cameras, Exception):
-        client.cameras.get_all = AsyncMock(side_effect=cameras)
+        client.cameras.get_all_result = AsyncMock(side_effect=cameras)
     else:
-        client.cameras.get_all = AsyncMock(return_value=cameras or [])
+        assert cameras is None or isinstance(cameras, list)
+        client.cameras.get_all_result = AsyncMock(
+            return_value=protect_list(cameras or [])
+        )
     if isinstance(nvr, Exception):
         client.nvr.get = AsyncMock(side_effect=nvr)
     else:

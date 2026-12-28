@@ -3019,14 +3019,22 @@ class TestUnifiDeviceCoordinator:
         coordinator.network_client.devices.get_all = AsyncMock(
             side_effect=UniFiResponseError("Gateway error", status_code=status_code)
         )
+        coordinator.network_client.devices.get_legacy_site_devices = AsyncMock(
+            return_value=[
+                {
+                    "_id": "60a1b2c3d4e5f67890123456",
+                    "mac": "AA:BB:CC:DD:EE:FF",
+                    "name": "Legacy Switch",
+                    "up": True,
+                }
+            ]
+        )
 
         with pytest.raises(UniFiResponseError) as exc_info:
             await coordinator._process_site("default", legacy_site_name="default")
 
         assert exc_info.value.status_code == status_code
-        require_mock(
-            coordinator.network_client.devices.get_legacy_site_devices
-        ).assert_not_awaited()
+        assert "default" not in coordinator._legacy_fallback_sites
 
     @pytest.mark.asyncio
     async def test_process_site_4xx_does_not_fall_back(
@@ -3036,13 +3044,21 @@ class TestUnifiDeviceCoordinator:
         coordinator.network_client.devices.get_all = AsyncMock(
             side_effect=UniFiResponseError("Forbidden", status_code=403)
         )
+        coordinator.network_client.devices.get_legacy_site_devices = AsyncMock(
+            return_value=[
+                {
+                    "_id": "60a1b2c3d4e5f67890123456",
+                    "mac": "AA:BB:CC:DD:EE:FF",
+                    "name": "Legacy Switch",
+                    "up": True,
+                }
+            ]
+        )
 
         with pytest.raises(UniFiResponseError):
             await coordinator._process_site("default", legacy_site_name="default")
 
-        require_mock(
-            coordinator.network_client.devices.get_legacy_site_devices
-        ).assert_not_awaited()
+        assert "default" not in coordinator._legacy_fallback_sites
 
     @pytest.mark.asyncio
     async def test_process_site_clients_5xx_raises_without_fallback(
@@ -4281,14 +4297,16 @@ class TestUnifiDeviceCoordinator:
             assert owners.device._inventory_state.sources[SITE_ID] == "v1"
             assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
 
-            owners.network_client.devices.get_legacy_site_devices.reset_mock()
+            owners.network_client.devices.get_legacy_site_devices.return_value = [
+                copy.deepcopy(SAMPLE_PDU_LEGACY_DEVICE)
+            ]
             owners.network_client.devices.get_all.side_effect = UniFiResponseError(
                 "gateway error", status_code=status_code
             )
             await owners.device.async_refresh()
 
             assert owners.device.last_update_success is False
-            owners.network_client.devices.get_legacy_site_devices.assert_not_awaited()
+            assert SITE_ID not in owners.device._legacy_fallback_sites
             assert list(owners.device.data["devices"][SITE_ID].keys()) == [PDU_ID]
             assert owners.device._inventory_state.sources[SITE_ID] == "v1"
             assert owners.device._inventory_state.aliases[SITE_ID] == {mac: PDU_ID}
@@ -7244,3 +7262,243 @@ async def test_outlet_bad_primary_index_and_overflow_agree_across_overlays(
         assert reconciled_row["relay_state"] is True
     finally:
         await async_shutdown_owners(owners)
+
+
+@pytest.mark.asyncio
+async def test_device_refresh_respects_shared_network_read_semaphore_ceiling(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """All 8 leaf SDK reads share the entry semaphore and never exceed its cap."""
+    limit = 3
+    network_client = _create_mock_network_client()
+    protect_client = _create_mock_protect_client()
+    config_coord = UnifiInsightsConfigCoordinator(
+        hass=hass,
+        network_client=network_client,
+        protect_client=protect_client,
+        entry=mock_config_entry,
+        network_semaphore=asyncio.Semaphore(limit),
+    )
+    config_coord.data["sites"] = {
+        "site-a": {"id": "site-a", "name": "Site A"},
+        "site-b": {"id": "site-b", "name": "Site B"},
+    }
+    config_coord.data["legacy_site_names"] = {
+        "site-a": "site_a",
+        "site-b": "site_b",
+    }
+    device_coord = UnifiInsightsDeviceCoordinator(
+        hass=hass,
+        network_client=network_client,
+        protect_client=protect_client,
+        entry=mock_config_entry,
+        config_coordinator=config_coord,
+    )
+
+    in_flight = 0
+    max_in_flight = 0
+    called_endpoints: set[str] = set()
+    cap_reached = asyncio.Event()
+
+    async def _track(endpoint: str, value: Any) -> Any:
+        nonlocal in_flight, max_in_flight
+        called_endpoints.add(endpoint)
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        if in_flight == limit:
+            cap_reached.set()
+        try:
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            return value
+        finally:
+            in_flight -= 1
+
+    async def _get_all_devices(site_id: str) -> list[Any]:
+        octet = "1" if site_id == "site-a" else "2"
+        return await _track(
+            "devices.get_all",
+            [
+                _create_mock_model(
+                    {
+                        "id": f"{site_id}-gw",
+                        "name": f"GW {site_id}",
+                        "macAddress": f"aa:bb:cc:00:0{octet}:01",
+                        "model": "UDM-Pro",
+                        "features": ["accessPoint"],
+                        "state": "ONLINE",
+                    }
+                ),
+                _create_mock_model(
+                    {
+                        "id": f"{site_id}-sw",
+                        "name": f"SW {site_id}",
+                        "macAddress": f"aa:bb:cc:00:0{octet}:02",
+                        "model": "USW-24",
+                        "features": ["switching"],
+                        "state": "ONLINE",
+                    }
+                ),
+            ],
+        )
+
+    async def _get_all_clients(_site_id: str) -> list[Any]:
+        return await _track("clients.get_all", [])
+
+    async def _get_legacy(site_name: str) -> list[dict[str, Any]]:
+        octet = "1" if site_name == "site_a" else "2"
+        return await _track(
+            "devices.get_legacy_site_devices",
+            [
+                {
+                    "_id": f"leg-{site_name}-gw",
+                    "mac": f"aa:bb:cc:00:0{octet}:01",
+                    "type": "udm",
+                }
+            ],
+        )
+
+    async def _list_vpn(_site_name: str) -> list[dict[str, Any]]:
+        return await _track("vpn_clients.list_vpn_connections", [])
+
+    async def _speedtest_history(_site_name: str) -> list[dict[str, Any]]:
+        return await _track("speedtest.get_history", [])
+
+    async def _get_stats(_site_id: str, *, device_id: str) -> Any:
+        return await _track(
+            "devices.get_statistics",
+            _create_mock_model({"id": device_id, "cpuUtilizationPct": 10.0}),
+        )
+
+    async def _get_port_metrics(_site_name: str, _mac: str) -> LegacyPortMetrics:
+        return await _track("devices.get_port_metrics", LegacyPortMetrics())
+
+    async def _get_details(_site_id: str, _device_id: str) -> Any:
+        return await _track(
+            "devices.get",
+            _create_mock_model({"interfaces": {"radios": [], "ports": []}}),
+        )
+
+    network_client.devices.get_all = AsyncMock(side_effect=_get_all_devices)
+    network_client.clients.get_all = AsyncMock(side_effect=_get_all_clients)
+    network_client.devices.get_legacy_site_devices = AsyncMock(side_effect=_get_legacy)
+    network_client.vpn_clients.list_vpn_connections = AsyncMock(side_effect=_list_vpn)
+    network_client.speedtest.get_history = AsyncMock(side_effect=_speedtest_history)
+    network_client.devices.get_statistics = AsyncMock(side_effect=_get_stats)
+    network_client.devices.get_port_metrics = AsyncMock(side_effect=_get_port_metrics)
+    network_client.devices.get = AsyncMock(side_effect=_get_details)
+
+    try:
+        data = await device_coord._async_update_data()
+        assert set(data["devices"]) == {"site-a", "site-b"}
+        assert max_in_flight == limit
+        assert called_endpoints == {
+            "devices.get_all",
+            "clients.get_all",
+            "devices.get_legacy_site_devices",
+            "vpn_clients.list_vpn_connections",
+            "speedtest.get_history",
+            "devices.get_statistics",
+            "devices.get_port_metrics",
+            "devices.get",
+        }
+    finally:
+        await device_coord.async_shutdown()
+
+
+@pytest.mark.asyncio
+async def test_device_refresh_cancellation_drains_all_inner_tasks(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """Cancelling a refresh cancels and drains every inner site/device/VPN task."""
+    network_client = _create_mock_network_client()
+    protect_client = _create_mock_protect_client()
+    config_coord = UnifiInsightsConfigCoordinator(
+        hass=hass,
+        network_client=network_client,
+        protect_client=protect_client,
+        entry=mock_config_entry,
+    )
+    config_coord.data["sites"] = {"site-a": {"id": "site-a", "name": "Site A"}}
+    config_coord.data["legacy_site_names"] = {"site-a": "site_a"}
+    device_coord = UnifiInsightsDeviceCoordinator(
+        hass=hass,
+        network_client=network_client,
+        protect_client=protect_client,
+        entry=mock_config_entry,
+        config_coordinator=config_coord,
+    )
+
+    started: set[str] = set()
+    drained: set[str] = set()
+    all_started = asyncio.Event()
+
+    async def _block_until_cancelled(name: str) -> Any:
+        started.add(name)
+        if len(started) == 5:
+            all_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            drained.add(name)
+
+    network_client.devices.get_all = AsyncMock(
+        return_value=[
+            _create_mock_model(
+                {
+                    "id": "gw1",
+                    "name": "GW",
+                    "macAddress": "aa:bb:cc:00:00:01",
+                    "model": "UDM-Pro",
+                    "features": ["accessPoint"],
+                    "state": "ONLINE",
+                }
+            )
+        ]
+    )
+    network_client.clients.get_all = AsyncMock(return_value=[])
+    network_client.devices.get_legacy_site_devices = AsyncMock(
+        return_value=[{"_id": "leg-gw1", "mac": "aa:bb:cc:00:00:01", "type": "udm"}]
+    )
+
+    async def _block_vpn(_site: str) -> Any:
+        return await _block_until_cancelled("vpn")
+
+    async def _block_speedtest(_site: str) -> Any:
+        return await _block_until_cancelled("speedtest")
+
+    async def _block_stats(_sid: str, *, device_id: str) -> Any:
+        return await _block_until_cancelled(f"stats:{device_id}")
+
+    async def _block_ports(_site: str, _mac: str) -> Any:
+        return await _block_until_cancelled("port_metrics")
+
+    async def _block_details(_sid: str, _did: str) -> Any:
+        return await _block_until_cancelled("details")
+
+    network_client.vpn_clients.list_vpn_connections = AsyncMock(side_effect=_block_vpn)
+    network_client.speedtest.get_history = AsyncMock(side_effect=_block_speedtest)
+    network_client.devices.get_statistics = AsyncMock(side_effect=_block_stats)
+    network_client.devices.get_port_metrics = AsyncMock(side_effect=_block_ports)
+    network_client.devices.get = AsyncMock(side_effect=_block_details)
+
+    try:
+        refresh_task = asyncio.create_task(device_coord._async_update_data())
+        await asyncio.wait_for(all_started.wait(), timeout=2.0)
+        refresh_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh_task
+        assert (
+            drained
+            == started
+            == {
+                "vpn",
+                "speedtest",
+                "stats:gw1",
+                "port_metrics",
+                "details",
+            }
+        )
+    finally:
+        await device_coord.async_shutdown()

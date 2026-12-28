@@ -94,7 +94,7 @@ async def test_setup_and_unload_drive_only_unas_console(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     _seed_drive(mock_drive_client)
@@ -140,7 +140,7 @@ async def test_setup_multi_app_preserves_network_mac_over_drive_mac(
             "is_gateway": True,
         }
     ]
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     _seed_drive(mock_drive_client)
@@ -219,7 +219,7 @@ async def test_unload_entry_drive_close_error_is_ignored(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     _seed_drive(mock_drive_client)
@@ -243,7 +243,7 @@ async def test_setup_closes_drive_client_when_first_refresh_fails(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     _seed_drive(mock_drive_client)
@@ -280,7 +280,7 @@ async def test_setup_active_console_treats_drive_html_as_unsupported_without_war
             "is_gateway": True,
         }
     ]
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = UniFiConnectionError(
@@ -314,7 +314,7 @@ async def test_setup_drive_only_console_html_response_still_retries(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = UniFiConnectionError(
@@ -352,7 +352,7 @@ async def test_setup_active_console_drive_timeout_still_retries_partial(
             "is_gateway": True,
         }
     ]
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = UniFiTimeoutError(
@@ -398,7 +398,7 @@ def _network_console_with_drive_html(
 ) -> MockConfigEntry:
     """Return an entry for a Network console whose Drive proxy serves the web UI."""
     _seed_network_console(mock_network_client)
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = UniFiConnectionError(_DRIVE_HTML)
@@ -586,7 +586,9 @@ async def test_setup_retry_closes_validated_drive_client(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiTimeoutError("starting")
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiTimeoutError(
+        "starting"
+    )
     entry = _entry(hass)
 
     assert not await hass.config_entries.async_setup(entry.entry_id)
@@ -607,7 +609,7 @@ async def test_setup_failure_after_drive_coordinator_closes_drive_client(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     entry = _entry(hass)

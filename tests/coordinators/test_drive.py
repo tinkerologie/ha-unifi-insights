@@ -620,6 +620,7 @@ async def test_drive_coordinator_refreshes_system_info_and_caches_on_error(
     )
     await coordinator.async_config_entry_first_refresh()
     assert coordinator.data["system_info"]["device_state"] == "OFFLINE"
+    client.get_system_info.assert_not_awaited()
 
     # Subsequent poll reports ONLINE -> snapshot updates
     client.get_system_info = AsyncMock(
@@ -631,6 +632,7 @@ async def test_drive_coordinator_refreshes_system_info_and_caches_on_error(
     )
     await coordinator.async_refresh()
     assert coordinator.data["system_info"]["device_state"] == "ONLINE"
+    client.get_system_info.assert_awaited_once_with()
 
     # Subsequent optional system info failure preserves last cached system_info
     client.get_system_info = AsyncMock(
@@ -696,3 +698,87 @@ async def test_drive_repair_labels_without_host_keep_short_names(
     assert [i.translation_key for i in issues] == ["drive_pool_failed"]
     # "ab" matches the console name but is too short to count as sensitive.
     assert issues[0].translation_placeholders == {"pool": "ab"}
+
+
+async def test_drive_coordinator_initial_seeds_consumed_once_and_refetched(
+    hass: HomeAssistant,
+) -> None:
+    """Both storage and system_info seeds skip fetch on poll 1 and refetch on poll 2."""
+    entry = _make_entry(hass)
+    seeded_storage = DriveStorageInfo.model_validate(
+        {
+            "pools": [{"id": "pool-seed", "name": "Seeded Pool", "status": "HEALTHY"}],
+            "disks": [],
+        }
+    )
+    seeded_system_info = DriveSystemInfo(
+        mac="AA:BB:CC:DD:EE:FF",
+        name="Seeded UNAS",
+        deviceState="ONLINE",
+    )
+    client = _make_drive_client(
+        storage=DriveStorageInfo(
+            pools=[DriveStoragePool(id="pool-live", name="Live", status="HEALTHY")],
+            disks=[],
+        ),
+        system_info=DriveSystemInfo(
+            mac="AA:BB:CC:DD:EE:FF",
+            name="Live UNAS",
+            deviceState="ONLINE",
+        ),
+    )
+    coordinator = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_system_info=seeded_system_info,
+        initial_storage=seeded_storage,
+    )
+
+    await coordinator.async_config_entry_first_refresh()
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-seed"]
+    assert coordinator.data["system_info"]["name"] == "Seeded UNAS"
+    client.get_storage.assert_not_awaited()
+    client.get_system_info.assert_not_awaited()
+    client.get_device_info.assert_awaited_once_with()
+    client.get_network_io.assert_awaited_once_with()
+    client.get_fan_control.assert_awaited_once_with()
+
+    await coordinator.async_refresh()
+    assert [p["id"] for p in coordinator.data["storage"]["pools"]] == ["pool-live"]
+    assert coordinator.data["system_info"]["name"] == "Live UNAS"
+    client.get_storage.assert_awaited_once_with()
+    client.get_system_info.assert_awaited_once_with()
+    assert client.get_device_info.await_count == 2
+    assert client.get_network_io.await_count == 2
+    assert client.get_fan_control.await_count == 2
+
+
+async def test_drive_coordinator_seeded_storage_enforces_device_info_auth_and_type(
+    hass: HomeAssistant,
+) -> None:
+    """Invalid initial_storage is ignored; auth failure on device_info still fails."""
+    entry = _make_entry(hass)
+    client = _make_drive_client()
+    coordinator_bad = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client,
+        initial_storage="not-a-model",  # type: ignore[arg-type]
+    )
+    await coordinator_bad.async_config_entry_first_refresh()
+    client.get_storage.assert_awaited_once_with()
+
+    client_auth = _make_drive_client()
+    client_auth.get_device_info = AsyncMock(
+        side_effect=UniFiAuthenticationError("Expired", status_code=401)
+    )
+    coordinator_seeded = UnifiInsightsDriveCoordinator(
+        hass,
+        entry,
+        client_auth,
+        initial_storage=DriveStorageInfo(pools=[], disks=[]),
+    )
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator_seeded._async_update_data()
+    client_auth.get_storage.assert_not_awaited()

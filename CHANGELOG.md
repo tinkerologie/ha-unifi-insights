@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce integration startup and refresh latency by running startup application probes concurrently, overlapping initial coordinator refreshes with Config-first failure gating and Device publication/WAN-poller gating, parallelizing Config, Device, Protect, and Access reads under a bounded per-entry Network read semaphore, reusing probed startup payloads and cached Protect NVR host IDs, and batching frontend card bundle digests into a single executor call. [#642](https://github.com/tinkerologie/ha-unifi-insights/issues/642)
+
 ## [2026.12.8] - 2026-12-27
 
 ### Added

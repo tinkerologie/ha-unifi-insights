@@ -106,23 +106,35 @@ Each config entry has the coordinators for its applications. The polling
 interval depends on the data. See
 [ADR-002](./adr/002-multi-coordinator-architecture-behind-a-facade.md).
 
-| Coordinator                             | Module                           | Interval         | Scope                                                                                                                           |
-| --------------------------------------- | -------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `UnifiInsightsConfigCoordinator`        | `coordinators/config.py`         | 5 min            | Sites, WiFi, networks, firewall, ACL, DNS, vouchers, VPN                                                                        |
-| `UnifiInsightsDeviceCoordinator`        | `coordinators/device.py`         | 30 s             | Network device and client metrics                                                                                               |
-| `UnifiInsightsProtectCoordinator`       | `coordinators/protect.py`        | 30 s + WebSocket | Cameras, lights, sensors, chimes, NVR, viewers, liveviews (frames parsed in `protect_ws.py`, reconciled in `protect_events.py`) |
-| `UnifiInsightsAccessCoordinator`        | `coordinators/access.py`         | 30 s + webhook   | Doors, users, emergency status                                                                                                  |
-| `UnifiInsightsInnerSpaceCoordinator`    | `coordinators/innerspace.py`     | 5 min            | Floor plans and placements                                                                                                      |
-| `UnifiInsightsSiteManagerCoordinator`   | `coordinators/site_manager.py`   | 10 min           | Cloud console and ISP metrics (shared per cloud key)                                                                            |
-| `UnifiInsightsMobilityCoordinator`      | `coordinators/mobility.py`       | 5 min (1 h idle) | Mobility workspaces and routers                                                                                                 |
-| `UnifiInsightsCarrierFabricCoordinator` | `coordinators/carrier_fabric.py` | 5 min            | Carrier Fabric organizations (standalone entry)                                                                                 |
-| `UnifiInsightsFacadeCoordinator`        | `coordinators/facade.py`         | push only        | Read view of Config, Device, Protect, InnerSpace, and Site Manager                                                              |
+| Coordinator                             | Module                           | Interval         | Scope                                                                                                                                                             |
+| --------------------------------------- | -------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UnifiInsightsConfigCoordinator`        | `coordinators/config.py`         | 5 min            | Sites, WiFi, networks, firewall, ACL, DNS, vouchers, VPN                                                                                                          |
+| `UnifiInsightsDeviceCoordinator`        | `coordinators/device.py`         | 30 s             | Network device and client metrics (site/telemetry reads in `device_fetch.py`, speedtest in `device_speedtest.py`)                                                 |
+| `UnifiInsightsProtectCoordinator`       | `coordinators/protect.py`        | 30 s + WebSocket | Cameras, lights, sensors, chimes, NVR, viewers, liveviews (poll orchestration in `protect_poll.py`, frames in `protect_ws.py`, reconciled in `protect_events.py`) |
+| `UnifiInsightsAccessCoordinator`        | `coordinators/access.py`         | 30 s + webhook   | Doors, users, emergency status                                                                                                                                    |
+| `UnifiInsightsInnerSpaceCoordinator`    | `coordinators/innerspace.py`     | 5 min            | Floor plans and placements                                                                                                                                        |
+| `UnifiInsightsSiteManagerCoordinator`   | `coordinators/site_manager.py`   | 10 min           | Cloud console and ISP metrics (shared per cloud key)                                                                                                              |
+| `UnifiInsightsMobilityCoordinator`      | `coordinators/mobility.py`       | 5 min (1 h idle) | Mobility workspaces and routers                                                                                                                                   |
+| `UnifiInsightsCarrierFabricCoordinator` | `coordinators/carrier_fabric.py` | 5 min            | Carrier Fabric organizations (standalone entry)                                                                                                                   |
+| `UnifiInsightsFacadeCoordinator`        | `coordinators/facade.py`         | push only        | Read view of Config, Device, Protect, InnerSpace, and Site Manager                                                                                                |
 
 Config, Device, Protect, and InnerSpace use `UnifiInsightsBaseCoordinator`
 from `coordinators/base.py`. The other coordinators extend
 `DataUpdateCoordinator` directly. An authentication failure can raise
 `ConfigEntryAuthFailed` to start reauthentication. A connection or server
 failure can raise `UpdateFailed` to let Home Assistant retry.
+
+During initial entry setup, `coordinators/startup.py` overlaps Config, Device,
+Protect, InnerSpace, Drive, and eligible Access refreshes while keeping Config
+as the mandatory setup gate (see
+[ADR-018](./adr/018-wan-transforms-and-device-speedtest-seams.md)). Device
+starts from Config's private one-shot `StartupSiteView` once sites and legacy
+names resolve and holds snapshot publication, stale-device cleanup, and WAN
+fast-poller activation until Config commits; subsequent polls read Config's
+published mapping per [ADR-010](./adr/010-one-owner-per-write-command.md). The
+Network reads of an entry's Config and Device refreshes share one per-entry
+`asyncio.Semaphore`. The gateway WAN fast poll runs outside it and sends one
+request at a time.
 
 Device, Protect, and InnerSpace use `_remove_stale_device` to remove
 registry entries. Each coordinator has its own rule for stale devices.

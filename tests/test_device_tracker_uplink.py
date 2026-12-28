@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -109,6 +110,7 @@ class TestPaginatedDevicesIntegration:
         api_client.vpn.list_servers = AsyncMock(return_value=[])
 
         config_coordinator = MagicMock()
+        config_coordinator.network_read_semaphore = asyncio.Semaphore(16)
         config_coordinator.data = {
             "sites": {"site-1": {"id": "site-1", "name": "Default"}},
             "legacy_site_names": {"site-1": "default"},

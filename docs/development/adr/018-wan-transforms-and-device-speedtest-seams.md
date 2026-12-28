@@ -60,3 +60,31 @@ pure and has no relative imports. `speedtest_transforms.py` imports only
 standard library modules, `homeassistant.util.dt`, and pure `.wan_transforms`
 helpers. `data_transforms.py` re-exports every public symbol from both modules
 with no breaking changes.
+
+## Amendment (2026-12-28, #642)
+
+Parallelizing startup probes, coordinator refreshes, and per-site/family reads
+required headroom under the [ADR-011](011-platform-modules-and-flat-layout-homes.md)
+non-platform line caps (`coordinators/device.py` was `3,200/3,200`,
+`coordinators/protect.py` was `2,097/2,100`, and `__init__.py` was `1,869/2,000`).
+We record three flat internal seams under `coordinators/`:
+
+1. **`coordinators/device_fetch.py`** — Site-level v1/legacy/VPN fetch,
+   per-device statistics/port-metrics/details reads, and shared leaf-read
+   semaphore coordination for `UnifiInsightsDeviceCoordinator`, mirroring
+   `coordinators/device_speedtest.py`. `UnifiInsightsDeviceCoordinator` remains
+   the sole snapshot and write owner per [ADR-010](010-one-owner-per-write-command.md).
+2. **`coordinators/protect_poll.py`** — Concurrent Protect family poll
+   orchestration, periodic reconcile ticks, and bounded sensor coalescing for
+   `UnifiInsightsProtectCoordinator`. All cache writes remain routed through
+   `protect_events.py` via `_apply()` ([ADR-012](012-pure-protect-state-reconciler.md)).
+3. **`coordinators/startup.py`** — Entry startup task owner
+   (`async_refresh_initial_data` and `AccessStartup`) that overlaps Config,
+   Device, Protect, InnerSpace, Drive, and eligible Access initial refreshes
+   with Config-first error precedence and full task draining on failure or
+   cancellation. During that first refresh only, `UnifiInsightsConfigCoordinator`
+   hands `UnifiInsightsDeviceCoordinator` a private one-shot immutable
+   `StartupSiteView` once sites and legacy site names settle, while Device holds
+   snapshot publication, stale-device cleanup, and 5 s WAN fast-poller
+   activation until Config succeeds. Subsequent Device polls and all write
+   commands continue reading Config's published mapping per ADR-010.

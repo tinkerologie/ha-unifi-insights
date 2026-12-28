@@ -14,7 +14,7 @@ import copy
 import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from homeassistant.const import CONF_API_KEY
@@ -2134,7 +2134,10 @@ class TestUnifiConfigCoordinator:
 
         result = await coordinator._async_update_data()
         mock_fn = getattr(endpoint, list_method)
-        assert [c.args[0] for c in mock_fn.await_args_list] == ["default", "branch"]
+        assert sorted(c.args[0] for c in mock_fn.await_args_list) == [
+            "branch",
+            "default",
+        ]
         assert result[data_key]["default"] == {"rule-1": record1}
         assert result[data_key]["site2"] == {"rule-2": record2}
         assert (data_key, "default") not in coordinator.failed_sections
@@ -2170,7 +2173,10 @@ class TestUnifiConfigCoordinator:
 
         await coordinator._async_update_data()
         mock_fn = getattr(endpoint, list_method)
-        assert [c.args[0] for c in mock_fn.await_args_list] == ["default", "branch"]
+        assert sorted(c.args[0] for c in mock_fn.await_args_list) == [
+            "branch",
+            "default",
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -3091,7 +3097,11 @@ class TestCopyOnWritePublish:
             "1m": {"rx_bytes": 5000, "tx_bytes": 6000},
         }
         calls = client.stats.get_recent_series.await_args_list
-        assert [call.kwargs["period"] for call in calls] == ["DAY", "WEEK", "MONTH"]
+        assert sorted(call.kwargs["period"] for call in calls) == [
+            "DAY",
+            "MONTH",
+            "WEEK",
+        ]
         assert len({call.kwargs["end_ms"] for call in calls}) == 1
         client.reports.get_site_report.assert_not_awaited()
         assert owners.facade.data["internet_activity"][site_id]["1h"] == {
@@ -3213,7 +3223,15 @@ class TestCopyOnWritePublish:
         config._stats_source = None
         config._stats_source_expires_at = 0.0
 
-        await config.async_refresh()
+        # Verify the HA boundary without starting a background config flow
+        # that can still be loading integration dependencies at teardown.
+        handoff = config.arm_startup_site_handoff()
+        with patch.object(
+            config.config_entry, "async_start_reauth_if_available"
+        ) as reauth:
+            await config.async_refresh()
+        reauth.assert_called_once_with(config.hass)
+        assert handoff.cancelled()
 
         # ConfigEntryAuthFailed is what asks Home Assistant for reauth;
         # UpdateFailed would only retry the poll.
@@ -3672,3 +3690,353 @@ class TestSectionBackoffAndStaleVisibility:
         await facade.async_request_refresh()
         assert ("firewall_rules", SITE_ID) not in config.failed_sections
         assert config.section_failure_summary() == []
+
+
+class TestConcurrentConfigRefresh:
+    """Exercise full refreshes over blocked SDK reads without timing assumptions."""
+
+    async def test_prepare_and_one_shot_handoff(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Source and mapping overlap, and only the private reader sees sites early."""
+        client = _create_mock_network_client()
+        initial = client.sites.get_all.return_value
+        mock_config_entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry, options={CONF_SITE_IDS: ["default"]}
+        )
+        config = UnifiInsightsConfigCoordinator(
+            hass, client, None, mock_config_entry, initial_sites=initial
+        )
+        before = config.data
+        source_started = asyncio.Event()
+        mapping_started = asyncio.Event()
+        section_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def source() -> StatisticsSource:
+            source_started.set()
+            await mapping_started.wait()
+            return StatisticsSource(root="LEGACY")
+
+        async def mapping() -> list[dict[str, str]]:
+            mapping_started.set()
+            await source_started.wait()
+            return [{"name": "default"}]
+
+        async def firewall(site_id: str) -> list[Any]:
+            section_started.set()
+            await release.wait()
+            return []
+
+        client.stats.get_source = AsyncMock(side_effect=source)
+        client.sites.get_legacy_all.side_effect = mapping
+        client.firewall.list_rules.side_effect = firewall
+        handoff = config.arm_startup_site_handoff()
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            poll = group.create_task(config._async_update_data())
+            view = await handoff
+            await section_started.wait()
+            assert not poll.done()
+            assert config.data is before
+            assert not before["sites"]
+            assert list(view.sites) == ["default"]
+            assert view.legacy_site_names == {"default": "default"}
+            with pytest.raises(TypeError):
+                view.sites["default"]["name"] = "changed"  # type: ignore[index]
+            with pytest.raises(TypeError):
+                view.legacy_site_names["default"] = "changed"  # type: ignore[index]
+            release.set()
+        client.sites.get_all.assert_not_awaited()
+        assert config.data is not before
+        assert config.data["sites"] == view.sites
+        client.sites.get_legacy_all.side_effect = UniFiConnectionError("down")
+        fallback = config.arm_startup_site_handoff()
+        await config._async_update_data()
+        assert fallback.result().legacy_site_names == view.legacy_site_names
+        client.sites.get_all.return_value = []
+        empty = config.arm_startup_site_handoff()
+        await config._async_update_data()
+        assert not empty.result().sites
+        assert not empty.result().legacy_site_names
+        assert handoff.result() is view
+
+    async def test_handoff_aborted(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Failures and cancellation settle only the handoff belonging to that poll."""
+        client = _create_mock_network_client()
+        config = UnifiInsightsConfigCoordinator(hass, client, None, mock_config_entry)
+        client.sites.get_all.side_effect = UniFiConnectionError("down")
+        failed = config.arm_startup_site_handoff()
+        with pytest.raises(UpdateFailed):
+            await config._async_update_data()
+        assert failed.cancelled()
+
+        started = asyncio.Event()
+
+        async def blocked() -> list[Any]:
+            started.set()
+            await asyncio.Event().wait()
+            return []
+
+        client.sites.get_all.side_effect = blocked
+        cancelled = config.arm_startup_site_handoff()
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            poll = group.create_task(config._async_update_data())
+            await started.wait()
+            poll.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll
+        assert cancelled.cancelled()
+        abandoned = config.arm_startup_site_handoff()
+        abandoned.cancel()
+        client.sites.get_all.side_effect = None
+        await config._async_update_data()
+        assert abandoned.cancelled()
+        assert config.data["sites"]
+
+    async def test_bounded_sites_and_sections(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Three reads overlap across sites, and a fourth must wait for a slot."""
+        client = _create_mock_network_client()
+        limit = asyncio.Semaphore(3)
+        config = UnifiInsightsConfigCoordinator(
+            hass, client, None, mock_config_entry, network_semaphore=limit
+        )
+        assert config.network_read_semaphore is limit
+        active = peak = 0
+        started: list[str] = []
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked(site_id: str) -> list[Any]:
+            nonlocal active, peak
+            started.append(site_id)
+            active += 1
+            peak = max(peak, active)
+            if active == 3:
+                ready.set()
+            await release.wait()
+            active -= 1
+            return []
+
+        client.firewall.list_rules.side_effect = blocked
+        client.vouchers.get_all_pages.side_effect = blocked
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            group.create_task(config._async_update_data())
+            await ready.wait()
+            assert set(started) == {"default", "site2"}
+            assert limit.locked()
+            release.set()
+        assert peak == 3
+        assert len(started) == 4
+        assert not limit.locked()
+
+    async def test_wifi_and_activity_overlap(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Three WiFi reads and three legacy reports can all run together."""
+        client = _create_mock_network_client()
+        client.sites.get_all.return_value = client.sites.get_all.return_value[:1]
+        client.stats.get_source = AsyncMock(
+            return_value=StatisticsSource(root="LEGACY")
+        )
+        config = UnifiInsightsConfigCoordinator(hass, client, None, mock_config_entry)
+        ready = asyncio.Event()
+        calls: list[tuple[Any, ...]] = []
+
+        async def barrier(*args: Any, **kwargs: Any) -> list[Any]:
+            calls.append(args)
+            if len(calls) == 6:
+                ready.set()
+            await ready.wait()
+            return []
+
+        client.wifi.get_all.side_effect = barrier
+        client.clients.get_active_legacy = AsyncMock(side_effect=barrier)
+        client.wifi.get_legacy_configs = AsyncMock(side_effect=barrier)
+        client.reports.get_site_report = AsyncMock(side_effect=barrier)
+        async with asyncio.timeout(3):
+            await config._async_update_data()
+        assert calls.count(("default",)) == 3
+        assert {args[1] for args in calls if len(args) == 2} == {
+            "5minutes",
+            "hourly",
+            "daily",
+        }
+        assert (
+            len(
+                {
+                    call.kwargs["end_ms"]
+                    for call in client.reports.get_site_report.await_args_list
+                }
+            )
+            == 1
+        )
+
+    async def test_reverse_completion_keeps_audit_and_snapshot_order(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Identical changes produce the same published snapshot in either order."""
+
+        async def refresh(first: str) -> dict[str, Any]:
+            client = _create_mock_network_client()
+            config = UnifiInsightsConfigCoordinator(
+                hass, client, None, mock_config_entry
+            )
+            await config._async_update_data()
+            both = asyncio.Event()
+            finished = asyncio.Event()
+
+            async def firewall(site_id: str) -> list[Any]:
+                if site_id == first:
+                    await both.wait()
+                    finished.set()
+                else:
+                    both.set()
+                    await finished.wait()
+                return [
+                    _create_mock_model(
+                        {"id": "rule1", "name": site_id, "enabled": False}
+                    )
+                ]
+
+            client.firewall.list_rules.side_effect = firewall
+            async with asyncio.timeout(3):
+                result = await config._async_update_data()
+            assert list(result["firewall_rules"]) == ["default", "site2"]
+            assert set(result["rule_changes"]) == {"default", "site2"}
+            return result
+
+        assert await refresh("default") == await refresh("site2")
+
+    async def test_auth_wins_after_siblings_finish(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """A malformed section cannot mask a concurrent 401 or leak a pending read."""
+        client = _create_mock_network_client()
+        config = UnifiInsightsConfigCoordinator(hass, client, None, mock_config_entry)
+        before = config.data
+        denied = asyncio.Event()
+        drained = asyncio.Event()
+
+        async def unauthorized(site_id: str) -> list[Any]:
+            denied.set()
+            msg = "Revoked"
+            raise UniFiAuthenticationError(msg, status_code=401)
+
+        async def slow(site_id: str) -> list[Any]:
+            await denied.wait()
+            drained.set()
+            return []
+
+        client.firewall.list_rules.return_value = 123
+        client.routes.list_routes.side_effect = unauthorized
+        client.vouchers.get_all_pages.side_effect = slow
+        async with asyncio.timeout(3):
+            with pytest.raises(ConfigEntryAuthFailed):
+                await config._async_update_data()
+        assert drained.is_set()
+        assert config.data is before
+
+    @pytest.mark.parametrize("mutation", ["create", "delete", "failed_refresh"])
+    async def test_targeted_voucher_refresh_wins_over_older_poll(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry, mutation: str
+    ) -> None:
+        """A delayed inventory cannot undo a concurrent write or its retry state."""
+        client = _create_mock_network_client()
+        client.sites.get_all.return_value = client.sites.get_all.return_value[:1]
+        config = UnifiInsightsConfigCoordinator(hass, client, None, mock_config_entry)
+        await config._async_update_data()
+        voucher = {"id": "new", "name": "Guest"}
+        client.vouchers.create = AsyncMock(return_value=[voucher])
+        client.vouchers.delete = AsyncMock()
+        client.vouchers.get_all_pages.return_value = [voucher]
+        if mutation == "delete":
+            await config.async_generate_voucher(
+                "default", name="Guest", time_limit_minutes=60
+            )
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def inventory(site_id: str) -> list[dict[str, str]]:
+            if not started.is_set():
+                started.set()
+                await release.wait()
+                return [{"id": "stale"}]
+            if mutation == "failed_refresh":
+                msg = "offline"
+                raise UniFiConnectionError(msg)
+            return [voucher] if mutation == "create" else []
+
+        client.vouchers.get_all_pages.side_effect = inventory
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            group.create_task(config._async_update_data())
+            await started.wait()
+            if mutation == "create":
+                config.set_voucher_setting("default", "duration_minutes", 60)
+                await config.async_generate_voucher(
+                    "default",
+                    name="Guest",
+                    time_limit_minutes=config.get_voucher_settings(
+                        "default"
+                    ).duration_minutes,
+                    tx_rate_limit_kbps=100,
+                    rx_rate_limit_kbps=200,
+                    data_usage_limit_mbytes=100,
+                    authorized_guest_limit=1,
+                )
+            elif mutation == "delete":
+                await config.async_delete_voucher("default", "new")
+            else:
+                await config.async_refresh_vouchers("default")
+            release.set()
+        expected = {"new": voucher} if mutation == "create" else {}
+        assert config.data["vouchers"]["default"] == expected
+        assert config.data["latest_vouchers"].get("default") == expected.get("new")
+        assert (("vouchers", "default") in config.failed_sections) == (
+            mutation == "failed_refresh"
+        )
+        failures = [item["section"] for item in config.section_failure_summary()]
+        assert ("vouchers" in failures) == (mutation == "failed_refresh")
+
+    async def test_cancel_drains_nested_reads(
+        self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """Cancellation drains active and queued leaf reads even with a single slot."""
+        client = _create_mock_network_client()
+        sem = asyncio.Semaphore(1)
+        config = UnifiInsightsConfigCoordinator(
+            hass, client, None, mock_config_entry, network_semaphore=sem
+        )
+        before = config.data
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def blocked(site_id: str) -> list[Any]:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+            return []
+
+        client.wifi.get_all.side_effect = blocked
+        handoff = config.arm_startup_site_handoff()
+        assert config.arm_startup_site_handoff() is handoff
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            poll = group.create_task(config._async_update_data())
+            await started.wait()
+            poll.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll
+            assert stopped.is_set()
+            assert not sem.locked()
+            assert config.data is before
+            assert handoff.result().sites
+            client.wifi.get_all.side_effect = None
+            await config._async_update_data()
+            assert config.data is not before

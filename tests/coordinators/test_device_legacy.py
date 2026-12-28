@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Ruaan Deysel
 """Tests for legacy device coordinator methods and rate computation."""
 
+import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,6 +30,7 @@ def mock_device_coordinator(hass: HomeAssistant) -> UnifiInsightsDeviceCoordinat
     entry = MagicMock()
     entry.entry_id = "test_entry"
     config_coordinator = MagicMock()
+    config_coordinator.network_read_semaphore = asyncio.Semaphore(16)
     config_coordinator.get_site = MagicMock(
         return_value={"id": "default", "internalReference": "default"}
     )

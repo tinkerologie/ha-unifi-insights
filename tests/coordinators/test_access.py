@@ -1427,3 +1427,132 @@ async def test_untracked_refresh_queued_behind_active_read_never_reads_after_shu
 
     assert cancelled == [True]
     assert client.doors.get_all.await_count == reads + 1
+
+
+async def test_feature_reads_overlap_concurrently(hass: Any) -> None:
+    """Doors, devices, and emergency reads run concurrently."""
+    started = 0
+    all_started = asyncio.Event()
+
+    async def _barrier(value: Any) -> Any:
+        nonlocal started
+        started += 1
+        if started == 3:
+            all_started.set()
+        await all_started.wait()
+        return value
+
+    async def _read_doors() -> Any:
+        return await _barrier(DOORS)
+
+    async def _read_devices() -> Any:
+        return await _barrier(DEVICES)
+
+    async def _read_emergency() -> Any:
+        return await _barrier(
+            AccessEmergencyStatus.model_validate(
+                {"lockdown": False, "evacuation": False}
+            )
+        )
+
+    client = _client(doors=DOORS, devices=DEVICES)
+    client.doors.get_all = AsyncMock(side_effect=_read_doors)
+    client.devices.get_all = AsyncMock(side_effect=_read_devices)
+    client.emergency.get = AsyncMock(side_effect=_read_emergency)
+    coordinator = UnifiInsightsAccessCoordinator(hass, _entry(hass), client)
+    _shutdown_with_hass(hass, coordinator)
+
+    async with asyncio.timeout(5):
+        data = await coordinator._async_update_data()
+
+    assert "door-gate" in data["doors"]
+    assert "gate-hub" in data["devices"]
+    assert data["emergency"] == {"lockdown": False, "evacuation": False}
+
+
+async def test_401_wins_over_sibling_transient_error(hass: Any) -> None:
+    """A 401 on a later feature expires Access even when an earlier read fails."""
+    client = _client(doors=DOORS, devices=DEVICES)
+    client.doors.get_all = AsyncMock(side_effect=UniFiConnectionError("Down"))
+    client.devices.get_all = AsyncMock(
+        side_effect=UniFiAuthenticationError("Rejected", status_code=401)
+    )
+    coordinator = UnifiInsightsAccessCoordinator(hass, _entry(hass), client)
+    _shutdown_with_hass(hass, coordinator)
+
+    await coordinator.async_refresh()
+
+    assert coordinator.auth_failed
+    assert coordinator.update_interval is None
+
+
+async def test_initial_doors_empty_list_consumed_once_and_refetched(hass: Any) -> None:
+    """An empty initial_doors seed skips doors on poll 1 and refetches on poll 2."""
+    client = _client(doors=DOORS, devices=DEVICES)
+    coordinator = UnifiInsightsAccessCoordinator(
+        hass, _entry(hass), client, initial_doors=[]
+    )
+    _shutdown_with_hass(hass, coordinator)
+
+    await coordinator.async_refresh()
+    assert coordinator.data["doors"] == {}
+    assert "gate-hub" in coordinator.data["devices"]
+    client.doors.get_all.assert_not_awaited()
+    client.devices.get_all.assert_awaited_once()
+    client.emergency.get.assert_awaited_once()
+
+    await coordinator.async_refresh()
+    assert "door-gate" in coordinator.data["doors"]
+    client.doors.get_all.assert_awaited_once()
+
+
+async def test_initial_doors_ignored_when_doors_denied(hass: Any) -> None:
+    """A denied doors feature never populates doors from initial_doors."""
+    client = _client(doors=DOORS, devices=DEVICES)
+    coordinator = UnifiInsightsAccessCoordinator(
+        hass, _entry(hass), client, initial_doors=DOORS
+    )
+    _shutdown_with_hass(hass, coordinator)
+    coordinator._denied.add("doors")
+
+    await coordinator.async_refresh()
+    assert coordinator.data["doors"] == {}
+    client.doors.get_all.assert_not_awaited()
+
+
+async def test_cancelled_sibling_feature_not_masked_by_earlier_error(
+    hass: Any,
+) -> None:
+    """CancelledError from a sibling feature task propagates past sibling errors."""
+    client = _client(doors=DOORS, devices=DEVICES)
+    client.doors.get_all = AsyncMock(side_effect=UniFiConnectionError("Down"))
+    client.devices.get_all = AsyncMock(side_effect=asyncio.CancelledError())
+    coordinator = UnifiInsightsAccessCoordinator(hass, _entry(hass), client)
+    _shutdown_with_hass(hass, coordinator)
+
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator._async_update_data()
+
+
+async def test_403_and_404_denied_concurrently_without_failing_other_features(
+    hass: Any,
+) -> None:
+    """Concurrent 403 and 404 feature denials leave the remaining feature available."""
+    client = _client(
+        emergency=AccessEmergencyStatus.model_validate(
+            {"lockdown": True, "evacuation": False}
+        )
+    )
+    client.doors.get_all = AsyncMock(
+        side_effect=UniFiAuthenticationError("Forbidden", status_code=403)
+    )
+    client.devices.get_all = AsyncMock(
+        side_effect=UniFiResponseError("Not found", status_code=404)
+    )
+    coordinator = await _ready(hass, client)
+
+    assert not coordinator.feature_available("doors")
+    assert not coordinator.feature_available("devices")
+    assert coordinator.feature_available("emergency")
+    assert coordinator.data["emergency"] == {"lockdown": True, "evacuation": False}
+    assert not coordinator.auth_failed
