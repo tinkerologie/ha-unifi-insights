@@ -131,8 +131,10 @@ as the mandatory setup gate (see
 starts from Config's private one-shot `StartupSiteView` once sites and legacy
 names resolve and holds snapshot publication, stale-device cleanup, and WAN
 fast-poller activation until Config commits; subsequent polls read Config's
-published mapping per [ADR-010](./adr/010-one-owner-per-write-command.md). All
-Network leaf reads for an entry share one per-entry `asyncio.Semaphore`.
+published mapping per [ADR-010](./adr/010-one-owner-per-write-command.md). The
+Network reads of an entry's Config and Device refreshes share one per-entry
+`asyncio.Semaphore`. The gateway WAN fast poll runs outside it and sends one
+request at a time.
 
 Device, Protect, and InnerSpace use `_remove_stale_device` to remove
 registry entries. Each coordinator has its own rule for stale devices.
