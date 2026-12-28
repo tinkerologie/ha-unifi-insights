@@ -25,6 +25,7 @@ from custom_components.unifi_insights.coordinators.device_fetch import (
     async_fetch_site_legacy_devices,
     async_fetch_site_v1_data,
     async_fetch_vpn_connections,
+    async_gather_settled,
     async_process_device,
     async_process_site,
     details_due,
@@ -38,6 +39,9 @@ from custom_components.unifi_insights.coordinators.device_fetch import (
 )
 from custom_components.unifi_insights.coordinators.device_inventory import (
     LEGACY_UNVERIFIED,
+)
+from custom_components.unifi_insights.coordinators.device_speedtest import (
+    DeviceSpeedtestHelper,
 )
 
 
@@ -136,6 +140,7 @@ def _make_network_client() -> MagicMock:
     )
     client.devices.get = AsyncMock(return_value=None)
     client.vpn_clients.list_vpn_connections = AsyncMock(return_value=[])
+    client.speedtest.get_history = AsyncMock(return_value=[])
     return client
 
 
@@ -618,8 +623,7 @@ async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
     ]
     client.clients.get_all.return_value = [{"id": "c1", "uplinkDeviceId": "d1"}]
     client.devices.get_legacy_site_devices.return_value = []
-    speedtest = MagicMock()
-    speedtest.async_reconcile_site_gateways = AsyncMock()
+    speedtest = DeviceSpeedtestHelper()
     fallback_sites = {"s1"}
     wan_failures = {"s1": 2}
     reused_calls: list[str] = []
@@ -647,7 +651,8 @@ async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
     assert "s1" not in fallback_sites
     assert "s1" not in wan_failures
     assert reused_calls == []
-    speedtest.async_reconcile_site_gateways.assert_awaited_once()
+    # Non-gateway device does not trigger v2 speedtest history polling.
+    client.speedtest.get_history.assert_not_awaited()
 
     # Empty legacy list on v1 500 re-raises v1 error rather than wiping devices.
     client.devices.get_all.side_effect = UniFiResponseError("500", status_code=500)
@@ -692,3 +697,558 @@ async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
     assert fallback_result.source == "legacy"
     assert fallback_result.device_macs == {"alias-d1": "aa:bb:cc:dd:ee:ff"}
     assert "s1" in fallback_sites
+
+
+@pytest.mark.asyncio
+async def test_async_process_site_overlaps_reads_and_sequences_wan() -> None:
+    """v1 devices, clients, and legacy reads overlap; WAN seq follows permit."""
+    client = _make_network_client()
+    all_entered = asyncio.Event()
+    entered: set[str] = set()
+
+    async def _enter(name: str, payload: list[dict[str, object]]) -> list[object]:
+        entered.add(name)
+        if len(entered) == 3:
+            all_entered.set()
+        await asyncio.wait_for(all_entered.wait(), timeout=2.0)
+        return list(payload)
+
+    async def _get_all_devices(_sid: str) -> list[object]:
+        return await _enter(
+            "devices", [{"id": "d1", "macAddress": "aa:bb:cc:dd:ee:ff"}]
+        )
+
+    async def _get_all_clients(_sid: str) -> list[object]:
+        return await _enter("clients", [{"id": "c1", "uplinkDeviceId": "d1"}])
+
+    async def _get_legacy(_name: str) -> list[object]:
+        return await _enter("legacy", [{"_id": "leg1", "mac": "aa:bb:cc:dd:ee:ff"}])
+
+    client.devices.get_all.side_effect = _get_all_devices
+    client.clients.get_all.side_effect = _get_all_clients
+    client.devices.get_legacy_site_devices.side_effect = _get_legacy
+
+    result = await async_process_site(
+        network_client=client,
+        site_id="s1",
+        legacy_site_name="default",
+        device_legacy_seqs={},
+        next_wan_seq=lambda: 1,
+        aliases={},
+        legacy_fallback_sites=set(),
+        legacy_wan_failures={},
+        reuse_previous_wans=lambda _sid, _devs: None,
+        speedtest=DeviceSpeedtestHelper(),
+        legacy_enricher=_make_enricher(),
+        process_device=AsyncMock(
+            return_value=("d1", {"id": "d1", "macAddress": "aa:bb:cc:dd:ee:ff"}, {})
+        ),
+        fetch_device_details=AsyncMock(return_value=("d1", None, None)),
+        model_to_dict=_model_to_dict,
+        semaphore=asyncio.Semaphore(3),
+    )
+    assert entered == {"devices", "clients", "legacy"}
+    assert result.source == "v1"
+
+    # WAN sequence number must be allocated AFTER acquiring the semaphore permit.
+    sem = asyncio.Semaphore(1)
+    seq = 0
+
+    def _next_seq() -> int:
+        nonlocal seq
+        seq += 1
+        return seq
+
+    client.devices.get_legacy_site_devices = AsyncMock(return_value=[])
+    await sem.acquire()
+    fetch_task = asyncio.create_task(
+        async_fetch_site_legacy_devices(
+            network_client=client,
+            site_id="s1",
+            legacy_site_name="default",
+            next_wan_seq=_next_seq,
+            v1_devices_error=None,
+            semaphore=sem,
+        )
+    )
+    await asyncio.sleep(0)
+    assert seq == 0
+    # A concurrent fast-poll takes seq=1 while legacy fetch waits for a permit.
+    fast_poll_seq = _next_seq()
+    assert fast_poll_seq == 1
+    sem.release()
+    legacy_result = await fetch_task
+    assert legacy_result.seq == 2
+    assert legacy_result.seq > fast_poll_seq
+
+
+@pytest.mark.asyncio
+async def test_async_process_site_v1_500_legacy_failure_and_v1_403_drains_legacy() -> (
+    None
+):
+    """v1 500 + legacy error re-raises v1 error; v1 403 cancels and drains legacy."""
+    client = _make_network_client()
+    v1_500 = UniFiResponseError("500", status_code=HTTPStatus.INTERNAL_SERVER_ERROR)
+    legacy_err = RuntimeError("legacy down")
+    client.devices.get_all.side_effect = v1_500
+    client.devices.get_legacy_site_devices.side_effect = legacy_err
+
+    with pytest.raises(UniFiResponseError) as exc_info:
+        await async_process_site(
+            network_client=client,
+            site_id="s1",
+            legacy_site_name="default",
+            device_legacy_seqs={},
+            next_wan_seq=lambda: 1,
+            aliases={},
+            legacy_fallback_sites=set(),
+            legacy_wan_failures={},
+            reuse_previous_wans=lambda _sid, _devs: None,
+            speedtest=DeviceSpeedtestHelper(),
+            legacy_enricher=_make_enricher(),
+            process_device=AsyncMock(),
+            fetch_device_details=AsyncMock(),
+            model_to_dict=_model_to_dict,
+        )
+    assert exc_info.value is v1_500
+    assert exc_info.value.__cause__ is legacy_err
+
+    # When v1 fails with 403 while legacy is in flight, legacy is cancelled and drained.
+    legacy_started = asyncio.Event()
+    legacy_drained = False
+
+    async def _slow_legacy(_name: str) -> list[dict[str, object]]:
+        nonlocal legacy_drained
+        legacy_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            legacy_drained = True
+        return []
+
+    async def _fail_403(_sid: str) -> list[object]:
+        await legacy_started.wait()
+        err = UniFiResponseError("Forbidden", status_code=HTTPStatus.FORBIDDEN)
+        raise err
+
+    client.devices.get_all.side_effect = _fail_403
+    client.devices.get_legacy_site_devices.side_effect = _slow_legacy
+
+    with pytest.raises(UniFiResponseError) as forbidden_info:
+        await async_process_site(
+            network_client=client,
+            site_id="s1",
+            legacy_site_name="default",
+            device_legacy_seqs={},
+            next_wan_seq=lambda: 2,
+            aliases={},
+            legacy_fallback_sites=set(),
+            legacy_wan_failures={},
+            reuse_previous_wans=lambda _sid, _devs: None,
+            speedtest=DeviceSpeedtestHelper(),
+            legacy_enricher=_make_enricher(),
+            process_device=AsyncMock(),
+            fetch_device_details=AsyncMock(),
+            model_to_dict=_model_to_dict,
+        )
+    assert forbidden_info.value.status_code == HTTPStatus.FORBIDDEN
+    assert legacy_drained is True
+
+
+@pytest.mark.asyncio
+async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details() -> (
+    None
+):
+    """Speedtest history overlaps stats/port metrics/details and reconciles after."""
+    client = _make_network_client()
+    gw_mac = "aa:bb:cc:dd:ee:01"
+    gw_v1: dict[str, object] = {
+        "id": "gw1",
+        "name": "Gateway",
+        "macAddress": gw_mac,
+        "model": "UDM-Pro",
+        "features": ["accessPoint"],
+        "wans": [{"name": "WAN1"}],
+        "active_wan": {"id": "WAN1"},
+    }
+    gw_legacy: dict[str, object] = {
+        "_id": "leg-gw1",
+        "mac": gw_mac,
+        "type": "udm",
+        "speedtest-status": {
+            "xput_download": 900.0,
+            "xput_upload": 450.0,
+            "latency": 5,
+            "rundate": 1_700_000_000,
+        },
+    }
+    v2_record = {
+        "wan_networkgroup": "WAN",
+        "interface_name": "eth8",
+        "download_mbps": 910.0,
+        "upload_mbps": 460.0,
+        "latency_ms": 4.0,
+        "timestamp": 1_700_000_100,
+    }
+    client.devices.get_all.return_value = [dict(gw_v1)]
+    client.clients.get_all.return_value = []
+    client.devices.get_legacy_site_devices.return_value = [dict(gw_legacy)]
+
+    all_four = asyncio.Event()
+    entered: set[str] = set()
+    seen_speedtest_mid_wave: list[bool] = []
+
+    async def _barrier(name: str) -> None:
+        entered.add(name)
+        if len(entered) == 4:
+            all_four.set()
+        await asyncio.wait_for(all_four.wait(), timeout=2.0)
+
+    async def _get_history(_site: str) -> list[dict[str, object]]:
+        await _barrier("speedtest")
+        return [v2_record]
+
+    async def _get_stats(_sid: str, *, device_id: str) -> dict[str, object]:
+        assert device_id == "gw1"
+        await _barrier("stats")
+        return {"cpuUtilizationPct": 12.0}
+
+    async def _get_port_metrics(_site: str, _mac: str) -> object:
+        await _barrier("port_metrics")
+        return SimpleNamespace(
+            port_bytes={},
+            poe_ports={},
+            poe_total_w=None,
+            cpu_utilization_pct=None,
+            memory_utilization_pct=None,
+            uptime_sec=None,
+        )
+
+    async def _get_details(_sid: str, _did: str) -> MagicMock:
+        await _barrier("details")
+        model = MagicMock()
+        model.model_dump.return_value = {"interfaces": {"radios": []}}
+        return model
+
+    client.speedtest.get_history.side_effect = _get_history
+    client.devices.get_statistics.side_effect = _get_stats
+    client.devices.get_port_metrics.side_effect = _get_port_metrics
+    client.devices.get.side_effect = _get_details
+
+    sem = asyncio.Semaphore(6)
+    details_sem = asyncio.Semaphore(4)
+    speedtest = DeviceSpeedtestHelper()
+
+    async def _process_device(
+        site_id: str,
+        device: dict[str, object],
+        clients: list[dict[str, object]],
+        *,
+        legacy_site_name: str | None = None,
+        legacy_device: dict[str, object] | None = None,
+        clients_by_uplink: dict[str, list[dict[str, object]]] | None = None,
+    ) -> tuple[str, dict[str, object], dict[str, object]]:
+        seen_speedtest_mid_wave.append("speedtest" in device)
+        return await async_process_device(
+            network_client=client,
+            get_site=lambda _: None,
+            site_id=site_id,
+            device_dict=device,
+            clients=clients,
+            legacy_site_name=legacy_site_name,
+            legacy_device=legacy_device,
+            clients_by_uplink=clients_by_uplink,
+            previous_stats_by_site={},
+            stats_failures={},
+            reused_stats=set(),
+            model_to_dict=_model_to_dict,
+            is_unsupported_response=_is_unsupported,
+            semaphore=sem,
+        )
+
+    async def _fetch_details(
+        site_id: str, device: dict[str, object], source: str
+    ) -> tuple[str, dict[str, object] | None, object]:
+        seen_speedtest_mid_wave.append("speedtest" in device)
+        return await async_fetch_device_details(
+            network_client=client,
+            site_id=site_id,
+            device=device,
+            source="v1" if source == "v1" else "legacy",
+            radio_details_by_site={},
+            port_details_by_site={},
+            aliases={},
+            last_attempts={},
+            details_semaphore=details_sem,
+            normalize_mac=_normalize_mac,
+            model_to_dict=_model_to_dict,
+            is_unsupported_response=_is_unsupported,
+            monotonic=lambda: 100.0,
+            semaphore=sem,
+        )
+
+    result = await async_process_site(
+        network_client=client,
+        site_id="s1",
+        legacy_site_name="default",
+        device_legacy_seqs={},
+        next_wan_seq=lambda: 1,
+        aliases={},
+        legacy_fallback_sites=set(),
+        legacy_wan_failures={},
+        reuse_previous_wans=lambda _sid, _devs: None,
+        speedtest=speedtest,
+        legacy_enricher=_make_enricher(),
+        process_device=_process_device,
+        fetch_device_details=_fetch_details,
+        model_to_dict=_model_to_dict,
+        semaphore=sem,
+    )
+
+    assert entered == {"speedtest", "stats", "port_metrics", "details"}
+    # Neither device stats nor details saw a mid-wave speedtest mutation.
+    assert seen_speedtest_mid_wave == [False, False]
+    assert "speedtest" in result.devices["gw1"]
+    assert "speedtest_by_wan" in result.devices["gw1"]
+
+    # Compare reconciled output against direct async_reconcile_site_gateways().
+    direct_helper = DeviceSpeedtestHelper()
+    direct_device = dict(gw_v1)
+    direct_client = _make_network_client()
+    direct_client.speedtest.get_history.return_value = [v2_record]
+    await direct_helper.async_reconcile_site_gateways(
+        network_client=direct_client,
+        site_id="s1",
+        legacy_site_name="default",
+        devices=[direct_device],
+        legacy_device_for=lambda _d: dict(gw_legacy),
+        semaphore=sem,
+    )
+    assert result.devices["gw1"]["speedtest"] == direct_device["speedtest"]
+    assert (
+        result.devices["gw1"]["speedtest_by_wan"] == direct_device["speedtest_by_wan"]
+    )
+    # Also verify non-gateway early return on async_reconcile_site_gateways.
+    await direct_helper.async_reconcile_site_gateways(
+        network_client=direct_client,
+        site_id="s1",
+        legacy_site_name=None,
+        devices=[{"id": "sw1"}],
+        legacy_device_for=lambda _d: None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_speedtest_v2_latch_is_monotonic_under_concurrent_sites() -> None:
+    """A 404/405 latch to False is never flipped back to True by an in-flight site."""
+    helper = DeviceSpeedtestHelper()
+    client = _make_network_client()
+    both_entered = asyncio.Event()
+    latched_false = asyncio.Event()
+    entered: list[str] = []
+
+    async def _get_history(site_name: str) -> list[dict[str, object]]:
+        entered.append(site_name)
+        if len(entered) == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2.0)
+        if site_name == "site_a":
+            err = UniFiResponseError("Not Found", status_code=HTTPStatus.NOT_FOUND)
+            raise err
+        await asyncio.wait_for(latched_false.wait(), timeout=2.0)
+        return [{"interface_name": "WAN1", "download_mbps": 100.0}]
+
+    client.speedtest.get_history.side_effect = _get_history
+
+    async def _run_site_a() -> list[object] | None:
+        res = await helper.async_fetch_v2_history(client, "sa", "site_a")
+        latched_false.set()
+        return res
+
+    res_a, res_b = await asyncio.gather(
+        _run_site_a(),
+        helper.async_fetch_v2_history(client, "sb", "site_b"),
+    )
+    assert res_a is None
+    assert res_b == [{"interface_name": "WAN1", "download_mbps": 100.0}]
+    assert helper.v2_supported is False
+
+
+@pytest.mark.asyncio
+async def test_async_process_device_overlaps_stats_and_port_metrics() -> None:
+    """get_statistics and get_port_metrics overlap; v1 stats win and auth propagates."""
+    client = _make_network_client()
+    both_entered = asyncio.Event()
+    port_metrics_done = asyncio.Event()
+    entered: set[str] = set()
+
+    async def _stats(_sid: str, *, device_id: str) -> dict[str, object]:
+        assert device_id == "d1"
+        entered.add("stats")
+        if len(entered) == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2.0)
+        # Finish port_metrics first to prove v1 precedence is order-independent.
+        await asyncio.wait_for(port_metrics_done.wait(), timeout=2.0)
+        return {
+            "cpuUtilizationPct": 25.0,
+            "memoryUtilizationPct": 40.0,
+            "uptimeSec": 100,
+        }
+
+    async def _ports(_site: str, _mac: str) -> object:
+        entered.add("port_metrics")
+        if len(entered) == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2.0)
+        port_metrics_done.set()
+        return SimpleNamespace(
+            port_bytes={1: SimpleNamespace(rx_bytes=10, tx_bytes=20)},
+            poe_ports={1: 5.0},
+            poe_total_w=5.0,
+            cpu_utilization_pct=99.0,
+            memory_utilization_pct=88.0,
+            uptime_sec=999,
+        )
+
+    client.devices.get_statistics.side_effect = _stats
+    client.devices.get_port_metrics.side_effect = _ports
+
+    _, _, stats = await async_process_device(
+        network_client=client,
+        get_site=lambda _: None,
+        site_id="s1",
+        device_dict={"id": "d1", "mac": "aa:bb:cc:dd:ee:ff"},
+        clients=[],
+        legacy_site_name="default",
+        legacy_device=None,
+        clients_by_uplink={},
+        previous_stats_by_site={},
+        stats_failures={},
+        reused_stats=set(),
+        model_to_dict=_model_to_dict,
+        is_unsupported_response=_is_unsupported,
+        semaphore=asyncio.Semaphore(2),
+    )
+    assert entered == {"stats", "port_metrics"}
+    assert stats["cpuUtilizationPct"] == 25.0
+    assert stats["memoryUtilizationPct"] == 40.0
+    assert stats["uptimeSec"] == 100
+    assert "cpu_utilization_pct" not in stats
+    assert "memory_utilization_pct" not in stats
+    assert "uptime_sec" not in stats
+    assert stats["poe_total_w"] == 5.0
+
+    # Port metrics failure is absorbed without affecting v1 stats.
+    client.devices.get_statistics = AsyncMock(return_value={"cpuUtilizationPct": 15.0})
+    client.devices.get_port_metrics = AsyncMock(side_effect=RuntimeError("boom"))
+    _, _, absorbed = await async_process_device(
+        network_client=client,
+        get_site=lambda _: None,
+        site_id="s1",
+        device_dict={"id": "d1", "mac": "aa:bb:cc:dd:ee:ff"},
+        clients=[],
+        legacy_site_name="default",
+        legacy_device=None,
+        clients_by_uplink={},
+        previous_stats_by_site={},
+        stats_failures={},
+        reused_stats=set(),
+        model_to_dict=_model_to_dict,
+        is_unsupported_response=_is_unsupported,
+    )
+    assert absorbed["cpuUtilizationPct"] == 15.0
+
+    # Auth error from get_statistics cancels and drains in-flight get_port_metrics.
+    port_started = asyncio.Event()
+    port_drained = False
+
+    async def _slow_ports(_site: str, _mac: str) -> object:
+        nonlocal port_drained
+        port_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            port_drained = True
+        return None
+
+    async def _auth_fail(_sid: str, *, device_id: str) -> dict[str, object]:
+        assert device_id == "d1"
+        await port_started.wait()
+        err = UniFiAuthenticationError("revoked")
+        raise err
+
+    client.devices.get_statistics.side_effect = _auth_fail
+    client.devices.get_port_metrics.side_effect = _slow_ports
+
+    with pytest.raises(UniFiAuthenticationError):
+        await async_process_device(
+            network_client=client,
+            get_site=lambda _: None,
+            site_id="s1",
+            device_dict={"id": "d1", "mac": "aa:bb:cc:dd:ee:ff"},
+            clients=[],
+            legacy_site_name="default",
+            legacy_device=None,
+            clients_by_uplink={},
+            previous_stats_by_site={},
+            stats_failures={},
+            reused_stats=set(),
+            model_to_dict=_model_to_dict,
+            is_unsupported_response=_is_unsupported,
+        )
+    assert port_drained is True
+
+
+@pytest.mark.asyncio
+async def test_async_gather_settled_drains_on_error_and_cancellation() -> None:
+    """async_gather_settled drains sibling tasks on both errors and cancellation."""
+    assert await async_gather_settled([]) == []
+
+    # Task 0 pending while task 1 raises: task 0 is drained and task 1's error wins.
+    t0_started = asyncio.Event()
+    t0_drained = False
+
+    async def _pending_sibling() -> str:
+        nonlocal t0_drained
+        t0_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            t0_drained = True
+        return "never"
+
+    async def _failing_sibling() -> str:
+        await t0_started.wait()
+        err = ValueError("boom")
+        raise err
+
+    with pytest.raises(ValueError, match="boom"):
+        await async_gather_settled((_pending_sibling(), _failing_sibling()))
+    assert t0_drained is True
+
+    # Outer cancellation drains inner tasks under both return_exceptions modes.
+    for return_exceptions in (False, True):
+        started = asyncio.Event()
+        drained = False
+
+        async def _inner(ev: asyncio.Event = started) -> None:
+            nonlocal drained
+            ev.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                drained = True
+
+        outer = asyncio.create_task(
+            async_gather_settled((_inner(),), return_exceptions=return_exceptions)
+        )
+        await started.wait()
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        assert drained is True

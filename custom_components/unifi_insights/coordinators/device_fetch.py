@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -27,10 +27,11 @@ from custom_components.unifi_insights.data_transforms import (
 )
 
 from .device_inventory import LEGACY_UNVERIFIED, LegacyMacs
+from .device_speedtest import is_gateway_for_speedtest
 from .gateway_wan_poll import record_legacy_wan_seqs
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Coroutine, Iterable, Mapping
 
     from unifi_official_api.network import UniFiNetworkClient
 
@@ -92,6 +93,45 @@ class SiteLegacyFetchResult(NamedTuple):
     devices: list[dict[str, Any]]
     failed: bool
     seq: int
+    error: Exception | None = None
+
+
+async def async_gather_settled(
+    coros: Iterable[Coroutine[Any, Any, Any]],
+    *,
+    return_exceptions: bool = False,
+) -> list[Any]:
+    """
+    Run coroutines concurrently, cancelling and draining all on error or cancellation.
+
+    Unlike bare ``asyncio.gather``, every created task is guaranteed to have
+    completed (cancelled and awaited) before this function returns or raises.
+    """
+    loop = asyncio.get_running_loop()
+    tasks: list[asyncio.Task[Any]] = [loop.create_task(coro) for coro in coros]
+    if not tasks:
+        return []
+    try:
+        if return_exceptions:
+            return await asyncio.gather(*tasks, return_exceptions=True)
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            failed = next(
+                task
+                for task in tasks
+                if task in done and (task.cancelled() or task.exception() is not None)
+            )
+            failed.result()
+        return [task.result() for task in tasks]
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def fill_missing_stat(
@@ -235,6 +275,7 @@ async def async_fetch_vpn_connections(
     network_client: UniFiNetworkClient,
     site_id: str,
     legacy_site_name: str | None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, dict[str, Any]] | None:
     """
     Return the site's live VPN connections keyed by network_id.
@@ -248,9 +289,10 @@ async def async_fetch_vpn_connections(
     if legacy_site_name is None:
         return None
     try:
-        connections = await network_client.vpn_clients.list_vpn_connections(
-            legacy_site_name
-        )
+        async with semaphore or nullcontext():
+            connections = await network_client.vpn_clients.list_vpn_connections(
+                legacy_site_name
+            )
     except Exception as err:
         _LOGGER.debug(
             "Device coordinator: VPN connections unavailable for site %s: %s",
@@ -266,6 +308,7 @@ async def async_fetch_site_v1_data(
     network_client: UniFiNetworkClient,
     site_id: str,
     legacy_site_name: str | None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> SiteV1FetchResult:
     """
     Fetch v1 devices and clients in parallel with HTTP 500 fallback gating.
@@ -275,11 +318,18 @@ async def async_fetch_site_v1_data(
     succeeded. When v1 devices returns HTTP 500 and a classic site name is
     available, a concurrent clients failure is retried once.
     """
-    devices_task = network_client.devices.get_all(site_id)
-    clients_task = network_client.clients.get_all(site_id)
 
-    devices_result, clients_result = await asyncio.gather(
-        devices_task, clients_task, return_exceptions=True
+    async def _fetch_devices() -> list[Any]:
+        async with semaphore or nullcontext():
+            return await network_client.devices.get_all(site_id)
+
+    async def _fetch_clients() -> list[Any]:
+        async with semaphore or nullcontext():
+            return await network_client.clients.get_all(site_id)
+
+    devices_result, clients_result = await async_gather_settled(
+        (_fetch_devices(), _fetch_clients()),
+        return_exceptions=True,
     )
 
     v1_devices_error: UniFiResponseError | None = None
@@ -316,7 +366,7 @@ async def async_fetch_site_v1_data(
             "after v1 devices failure; retrying clients",
             site_id,
         )
-        clients_models = await network_client.clients.get_all(site_id)
+        clients_models = await _fetch_clients()
     else:
         clients_models = clients_result
 
@@ -334,16 +384,21 @@ async def async_fetch_site_legacy_devices(
     legacy_site_name: str | None,
     next_wan_seq: Callable[[], int],
     v1_devices_error: UniFiResponseError | None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> SiteLegacyFetchResult:
     """Fetch classic ``/stat/device`` records for one site with WAN sequencing."""
     if legacy_site_name is None:
         return SiteLegacyFetchResult(devices=[], failed=False, seq=0)
 
-    legacy_seq = next_wan_seq()
+    legacy_seq = 0
     try:
-        legacy_devices = await network_client.devices.get_legacy_site_devices(
-            legacy_site_name
-        )
+        async with semaphore or nullcontext():
+            # Allocate the WAN sequence after acquiring the read permit so full
+            # refresh reads stay ordered against concurrent fast polls.
+            legacy_seq = next_wan_seq()
+            legacy_devices = await network_client.devices.get_legacy_site_devices(
+                legacy_site_name
+            )
     except Exception as err:
         _LOGGER.debug(
             "Device coordinator: Failed to fetch legacy device data "
@@ -357,7 +412,7 @@ async def async_fetch_site_legacy_devices(
             # refresh fails and the previous device state is kept,
             # rather than wiping the device registry with empty data.
             raise v1_devices_error from err
-        return SiteLegacyFetchResult(devices=[], failed=True, seq=legacy_seq)
+        return SiteLegacyFetchResult(devices=[], failed=True, seq=legacy_seq, error=err)
 
     return SiteLegacyFetchResult(devices=legacy_devices, failed=False, seq=legacy_seq)
 
@@ -377,6 +432,7 @@ async def async_process_device(
     reused_stats: set[str],
     model_to_dict: Callable[[Any], dict[str, Any]],
     is_unsupported_response: Callable[[Exception], bool],
+    semaphore: asyncio.Semaphore | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """
     Process a single device and its stats.
@@ -388,83 +444,102 @@ async def async_process_device(
     device_name = device_dict.get("name", device_id)
 
     try:
-        # Get device statistics. A device keyed on its MAC (the API sent
-        # no id) cannot be looked up by id, so only legacy metrics apply.
-        stats: dict[str, Any] = {}
-        if not device_id_is_mac(device_dict):
-            stats_model = await network_client.devices.get_statistics(
-                site_id, device_id=device_id
-            )
-            stats = model_to_dict(stats_model) if stats_model else {}
-
-        # Use the library client for legacy per-port PoE/byte metrics & system stats
-        try:
-            device_mac = (
-                device_dict.get("mac")
-                or device_dict.get("macAddress")
-                or device_dict.get("mac_address")
-            )
-
-            site_name = legacy_site_name or site_id
-            if not legacy_site_name:
-                try:
-                    site_obj = get_site(site_id)
-                    if isinstance(site_obj, dict):
-                        site_name = (
-                            site_obj.get("internalReference")
-                            or site_obj.get("internal_reference")
-                            or site_name
-                        )
-                except Exception as err:
-                    _LOGGER.debug(
-                        "Device coordinator: Unable to resolve internal "
-                        "site reference for %s: %s",
-                        site_id,
-                        err,
+        device_mac = (
+            device_dict.get("mac")
+            or device_dict.get("macAddress")
+            or device_dict.get("mac_address")
+        )
+        site_name = legacy_site_name or site_id
+        if not legacy_site_name:
+            try:
+                site_obj = get_site(site_id)
+                if isinstance(site_obj, dict):
+                    site_name = (
+                        site_obj.get("internalReference")
+                        or site_obj.get("internal_reference")
+                        or site_name
                     )
-
-            if device_mac and site_name:
-                metrics = await network_client.devices.get_port_metrics(
-                    site_name, device_mac
+            except Exception as err:
+                _LOGGER.debug(
+                    "Device coordinator: Unable to resolve internal "
+                    "site reference for %s: %s",
+                    site_id,
+                    err,
                 )
 
-                if metrics.port_bytes:
-                    stats["port_bytes"] = {
-                        idx: {"rx_bytes": pb.rx_bytes, "tx_bytes": pb.tx_bytes}
-                        for idx, pb in metrics.port_bytes.items()
-                    }
-
-                if metrics.poe_ports:
-                    stats["poe_ports"] = dict(metrics.poe_ports)
-
-                if metrics.poe_total_w is not None:
-                    stats["poe_total_w"] = metrics.poe_total_w
-
-                fill_missing_stat(
-                    stats,
-                    "cpu_utilization_pct",
-                    CPU_STAT_KEYS,
-                    metrics.cpu_utilization_pct,
-                    float,
+        async def _fetch_v1_stats() -> dict[str, Any]:
+            async with semaphore or nullcontext():
+                stats_model = await network_client.devices.get_statistics(
+                    site_id, device_id=device_id
                 )
-                fill_missing_stat(
-                    stats,
-                    "memory_utilization_pct",
-                    MEMORY_STAT_KEYS,
-                    metrics.memory_utilization_pct,
-                    float,
+            return model_to_dict(stats_model) if stats_model else {}
+
+        async def _fetch_port_metrics(target_site: str, target_mac: str) -> Any | None:
+            try:
+                async with semaphore or nullcontext():
+                    return await network_client.devices.get_port_metrics(
+                        target_site, target_mac
+                    )
+            except Exception as err:
+                _LOGGER.debug(
+                    "Legacy PoE/metrics fetch failed: %s",
+                    err,
                 )
-                fill_missing_stat(
-                    stats,
-                    "uptime_sec",
-                    UPTIME_STAT_KEYS,
-                    metrics.uptime_sec,
-                    int,
-                )
-        except Exception as err:
-            _LOGGER.debug(
-                "Legacy PoE/metrics fetch failed: %s",
-                err,
+                return None
+
+        # Run v1 statistics and legacy port metrics concurrently under the
+        # shared leaf-read semaphore; MAC-keyed devices have no v1 UUID.
+        fetch_v1 = not device_id_is_mac(device_dict)
+        coros: list[Coroutine[Any, Any, Any]] = []
+        if fetch_v1:
+            coros.append(_fetch_v1_stats())
+        fetch_ports = False
+        if device_mac and site_name:
+            fetch_ports = True
+            coros.append(_fetch_port_metrics(site_name, device_mac))
+
+        read_results = await async_gather_settled(coros)
+        idx = 0
+        stats: dict[str, Any] = read_results[idx] if fetch_v1 else {}
+        if fetch_v1:
+            idx += 1
+        metrics = read_results[idx] if fetch_ports else None
+
+        # Apply legacy per-port metrics after both reads settle so v1 stats
+        # keep precedence over legacy CPU/memory/uptime readings.
+        if metrics is not None:
+            if metrics.port_bytes:
+                stats["port_bytes"] = {
+                    port_idx: {"rx_bytes": pb.rx_bytes, "tx_bytes": pb.tx_bytes}
+                    for port_idx, pb in metrics.port_bytes.items()
+                }
+
+            if metrics.poe_ports:
+                stats["poe_ports"] = dict(metrics.poe_ports)
+
+            if metrics.poe_total_w is not None:
+                stats["poe_total_w"] = metrics.poe_total_w
+
+            fill_missing_stat(
+                stats,
+                "cpu_utilization_pct",
+                CPU_STAT_KEYS,
+                metrics.cpu_utilization_pct,
+                float,
+            )
+            fill_missing_stat(
+                stats,
+                "memory_utilization_pct",
+                MEMORY_STAT_KEYS,
+                metrics.memory_utilization_pct,
+                float,
+            )
+            fill_missing_stat(
+                stats,
+                "uptime_sec",
+                UPTIME_STAT_KEYS,
+                metrics.uptime_sec,
+                int,
             )
 
         if isinstance(legacy_device, dict):
@@ -545,6 +620,7 @@ async def async_fetch_device_details(
     model_to_dict: Callable[[Any], dict[str, Any]],
     is_unsupported_response: Callable[[Exception], bool],
     monotonic: Callable[[], float],
+    semaphore: asyncio.Semaphore | None = None,
 ) -> tuple[str, dict[str, Any] | None, OfficialPortDetails | None]:
     """Poll one official response for both radio settings and port inventory."""
     device_id: str = device["id"]
@@ -591,6 +667,7 @@ async def async_fetch_device_details(
         async with (
             asyncio.timeout(SCAN_INTERVAL_DEVICE.total_seconds()),
             details_semaphore,
+            semaphore or nullcontext(),
         ):
             last_attempts[(site_id, device_id)] = monotonic()
             model = await network_client.devices.get(site_id, device_id)
@@ -643,19 +720,26 @@ async def async_process_site(
     process_device: Callable[..., Any],
     fetch_device_details: Callable[[str, dict[str, Any], Literal["v1", "legacy"]], Any],
     model_to_dict: Callable[[Any], dict[str, Any]],
+    semaphore: asyncio.Semaphore | None = None,
 ) -> SiteProcessResult:
     """Process a single site's devices and clients (v1 with legacy fallback)."""
-    v1_fetch = await async_fetch_site_v1_data(
-        network_client=network_client,
-        site_id=site_id,
-        legacy_site_name=legacy_site_name,
-    )
-    legacy_fetch = await async_fetch_site_legacy_devices(
-        network_client=network_client,
-        site_id=site_id,
-        legacy_site_name=legacy_site_name,
-        next_wan_seq=next_wan_seq,
-        v1_devices_error=v1_fetch.v1_devices_error,
+    v1_fetch, legacy_fetch = await async_gather_settled(
+        (
+            async_fetch_site_v1_data(
+                network_client=network_client,
+                site_id=site_id,
+                legacy_site_name=legacy_site_name,
+                semaphore=semaphore,
+            ),
+            async_fetch_site_legacy_devices(
+                network_client=network_client,
+                site_id=site_id,
+                legacy_site_name=legacy_site_name,
+                next_wan_seq=next_wan_seq,
+                v1_devices_error=None,
+                semaphore=semaphore,
+            ),
+        )
     )
 
     legacy_devices = legacy_fetch.devices
@@ -667,6 +751,11 @@ async def async_process_site(
     # When v1 devices failed with HTTP 500, use legacy devices as the
     # primary device list, mapped to v1-shaped dicts.
     if v1_fetch.v1_devices_error is not None:
+        if legacy_fetch.failed:
+            # Both v1 and legacy failed. Re-raise the v1 error so the
+            # refresh fails and the previous device state is kept,
+            # rather than wiping the device registry with empty data.
+            raise v1_fetch.v1_devices_error from legacy_fetch.error
         if not legacy_devices:
             # The legacy endpoint served nothing useful. It cannot be
             # distinguished from an empty site, so fail the refresh and
@@ -777,19 +866,19 @@ async def async_process_site(
             ):
                 wan_interfaces[str(dev_id)] = ifaces
 
+    def _legacy_device_for(dev: dict[str, Any]) -> dict[str, Any] | None:
+        return legacy_enricher.legacy_device_for(dev, legacy_devices_by_mac)
+
+    gateway_devices: list[dict[str, Any]] = []
     if legacy_failed:
         reuse_previous_wans(site_id, devices)
     else:
         legacy_wan_failures.pop(site_id, None)
-        await speedtest.async_reconcile_site_gateways(
-            network_client=network_client,
-            site_id=site_id,
-            legacy_site_name=legacy_site_name,
-            devices=devices,
-            legacy_device_for=lambda dev: legacy_enricher.legacy_device_for(
-                dev, legacy_devices_by_mac
-            ),
-        )
+        gateway_devices = [
+            device
+            for device in devices
+            if is_gateway_for_speedtest(device, _legacy_device_for(device))
+        ]
 
     legacy_macs: LegacyMacs = None
     if legacy_site_name is not None:
@@ -825,16 +914,14 @@ async def async_process_site(
         if isinstance(uplink_id, str) and uplink_id:
             clients_by_uplink.setdefault(uplink_id, []).append(client)
 
-    # Process devices in parallel (get stats)
-    tasks = [
+    # Overlap per-device stats, details, and v2 speedtest history reads.
+    device_coros = [
         process_device(
             site_id,
             device,
             clients,
             legacy_site_name=legacy_site_name,
-            legacy_device=legacy_enricher.legacy_device_for(
-                device, legacy_devices_by_mac
-            ),
+            legacy_device=_legacy_device_for(device),
             clients_by_uplink=clients_by_uplink,
         )
         for device in devices
@@ -845,15 +932,41 @@ async def async_process_site(
         for device in devices
         if isinstance(device.get("id"), str) and device["id"]
     }
-    results, detail_results = await asyncio.gather(
-        asyncio.gather(*tasks),
-        asyncio.gather(
-            *(
-                fetch_device_details(site_id, device, source)
-                for device in detail_devices.values()
+    detail_coros = [
+        fetch_device_details(site_id, device, source)
+        for device in detail_devices.values()
+    ]
+    wave_coros: list[Coroutine[Any, Any, Any]] = [*device_coros, *detail_coros]
+    fetch_speedtest = False
+    if gateway_devices and legacy_site_name is not None:
+        fetch_speedtest = True
+        wave_coros.append(
+            speedtest.async_fetch_v2_history(
+                network_client,
+                site_id,
+                legacy_site_name,
+                semaphore=semaphore,
             )
-        ),
+        )
+    wave_results = await async_gather_settled(wave_coros)
+    n_devices = len(device_coros)
+    n_details = len(detail_coros)
+    results = wave_results[:n_devices]
+    detail_results = wave_results[n_devices : n_devices + n_details]
+    v2_records: list[Any] | None = (
+        wave_results[n_devices + n_details] if fetch_speedtest else None
     )
+
+    # Reconcile gateway speedtest fields only after the concurrent wave settles
+    # so device dicts are never mutated while device/details tasks read them.
+    if gateway_devices:
+        speedtest.reconcile_site_gateways(
+            site_id=site_id,
+            legacy_site_name=legacy_site_name,
+            gateway_devices=gateway_devices,
+            legacy_device_for=_legacy_device_for,
+            v2_records=v2_records,
+        )
 
     # Organize results
     devices_dict = {}

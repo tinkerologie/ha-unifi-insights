@@ -60,6 +60,7 @@ from custom_components.unifi_insights.topology import (
 )
 
 from .base import CommandFailure, UnifiInsightsBaseCoordinator, async_execute_command
+from .config import DEFAULT_NETWORK_READ_CONCURRENCY
 from .config_sections import verified_legacy_site_name
 from .device_fetch import (
     MAX_STATS_REUSE_POLLS,
@@ -67,6 +68,7 @@ from .device_fetch import (
     SiteProcessResult,
     async_fetch_device_details,
     async_fetch_vpn_connections,
+    async_gather_settled,
     async_process_device,
     async_process_site,
     fill_missing_stat,
@@ -876,6 +878,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         # details interval rather than the faster statistics poll.
         self._radio_details_last_attempt: dict[tuple[str, str], float] = {}
         self._details_semaphore = asyncio.Semaphore(DEVICE_DETAILS_CONCURRENCY)
+        self._fallback_read_semaphore = asyncio.Semaphore(
+            DEFAULT_NETWORK_READ_CONCURRENCY
+        )
         # Successful outlet writes the controller has not reported back yet
         # (#376), committed at snapshot publication.
         self._pending_outlet_writes: dict[PendingOutletKey, PendingOutletWrite] = {}
@@ -903,7 +908,12 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
     @property
     def network_read_semaphore(self) -> asyncio.Semaphore:
         """Return the entry's shared budget for individual Network reads."""
-        return self.config_coordinator.network_read_semaphore
+        semaphore = getattr(self.config_coordinator, "network_read_semaphore", None)
+        return (
+            semaphore
+            if isinstance(semaphore, asyncio.Semaphore)
+            else self._fallback_read_semaphore
+        )
 
     def arm_startup_overlap(
         self,
@@ -1544,6 +1554,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             network_client=self.network_client,
             site_id=site_id,
             legacy_site_name=legacy_site_name,
+            semaphore=self.network_read_semaphore,
         )
 
     async def _process_device(
@@ -1576,6 +1587,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             reused_stats=self._reused_stats,
             model_to_dict=self._model_to_dict,
             is_unsupported_response=self._is_unsupported_response,
+            semaphore=self.network_read_semaphore,
         )
 
     async def _fetch_device_details(
@@ -1596,6 +1608,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             model_to_dict=self._model_to_dict,
             is_unsupported_response=self._is_unsupported_response,
             monotonic=time.monotonic,
+            semaphore=self.network_read_semaphore,
         )
 
     async def _process_site(
@@ -1628,6 +1641,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             process_device=self._process_device,
             fetch_device_details=self._fetch_device_details,
             model_to_dict=self._model_to_dict,
+            semaphore=self.network_read_semaphore,
         )
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -1724,10 +1738,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 else view.legacy_site_names
             )
 
-            # Process all sites in parallel
+            # Process all sites and optional VPN connections in parallel,
+            # draining every inner task if the refresh is cancelled.
             fallback_published_seqs = self._gateway_wan_poller.published_seqs_snapshot()
             device_legacy_seqs: dict[tuple[str, str], int] = {}
-            tasks = [
+            site_coros = [
                 self._process_site(
                     site_id,
                     legacy_site_names.get(site_id),
@@ -1735,14 +1750,17 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 )
                 for site_id in site_ids
             ]
-            vpn_tasks = [
+            vpn_coros = [
                 self._fetch_vpn_connections(site_id, legacy_site_names.get(site_id))
                 for site_id in site_ids
             ]
-            results, vpn_results = await asyncio.gather(
-                asyncio.gather(*tasks, return_exceptions=True),
-                asyncio.gather(*vpn_tasks),
+            combined = await async_gather_settled(
+                [*site_coros, *vpn_coros],
+                return_exceptions=True,
             )
+            site_count = len(site_ids)
+            results: list[SiteProcessResult | BaseException] = combined[:site_count]
+            vpn_results: list[dict[str, dict[str, Any]] | None] = combined[site_count:]
 
             # A site that could not be refreshed fails the whole update, and
             # nothing is written until every site has succeeded. Reporting
