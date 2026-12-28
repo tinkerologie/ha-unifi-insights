@@ -111,6 +111,39 @@ async def test_registers_bundle_once(hass, http, enable_custom_integrations) -> 
     add_js.assert_not_called()
 
 
+async def test_registers_bundle_hashes_in_single_executor_call(
+    hass, http, enable_custom_integrations
+) -> None:
+    """All card bundle SHA-256 digests are computed in one executor call."""
+    expected = _expected_urls()
+    real_executor = hass.async_add_executor_job
+    calls: list[tuple[object, ...]] = []
+
+    def _spy(target: object, *args: object) -> object:
+        calls.append((target, *args))
+        return real_executor(target, *args)
+
+    with (
+        patch.object(hass, "async_add_executor_job", side_effect=_spy),
+        patch.object(frontend, "ResourceStorageCollection", FakeResources),
+    ):
+        await async_register_frontend(hass)
+
+    digest_calls = [
+        call
+        for call in calls
+        if call[0] in (frontend._bundle_digest, frontend._bundle_digests)
+    ]
+    assert digest_calls == [
+        (
+            frontend._bundle_digests,
+            tuple(FRONTEND_PATH / filename for filename in CARD_FILES),
+        )
+    ]
+    resources = hass.data[LOVELACE_DATA].resources
+    assert [item["url"] for item in resources.items] == list(expected.values())
+
+
 async def test_updates_resource_when_bundle_changes(
     hass, http, enable_custom_integrations
 ) -> None:
