@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bump frontend build and lint dependencies (`vite` `8.4.2` → `8.4.6` and `typescript-eslint` `8.72.2` → `8.77.0`), resync `frontend/package-lock.json`, and rebuild the committed Lovelace card and device-groups panel bundles under `custom_components/unifi_insights/frontend/`.
 - Reduce integration startup and refresh latency by running startup application probes concurrently, overlapping initial coordinator refreshes with Config-first failure gating and Device publication/WAN-poller gating, parallelizing Config, Device, Protect, and Access reads under a bounded per-entry Network read semaphore, reusing probed startup payloads and cached Protect NVR host IDs, and batching frontend card bundle digests into a single executor call. [#642](https://github.com/tinkerologie/ha-unifi-insights/issues/642)
 
 ## [2026.12.8] - 2026-12-27
