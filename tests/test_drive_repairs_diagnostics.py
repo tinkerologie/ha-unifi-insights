@@ -62,7 +62,7 @@ def _setup_drive_mocks(
     mock_network_client.sites.get_all.side_effect = UniFiNotFoundError(
         "No Network", status_code=404
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     mock_drive_client.get_storage.side_effect = None
@@ -490,7 +490,7 @@ async def test_drive_diagnostics_redaction_and_absent_when_unconfigured(
     mock_network_client.sites.get_all.return_value = [
         {"id": "default", "name": "Default", "desc": "Default"}
     ]
-    mock_protect_client.cameras.get_all.side_effect = UniFiNotFoundError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiNotFoundError(
         "No Protect", status_code=404
     )
     non_drive_entry = _drive_entry(

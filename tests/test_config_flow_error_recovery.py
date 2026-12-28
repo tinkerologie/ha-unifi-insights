@@ -34,6 +34,7 @@ from custom_components.unifi_insights.const import (
     CONNECTION_TYPE_REMOTE,
     DOMAIN,
 )
+from tests.fixtures.coordinator_clients import protect_list
 from tests.fixtures.innerspace import build_innerspace_project
 
 if TYPE_CHECKING:
@@ -54,7 +55,9 @@ def mock_protect_client_flow():
     """Auto-mock Protect client for config flow tests unless overridden."""
     mock_protect_client = MagicMock()
     mock_protect_client.cameras = MagicMock()
-    mock_protect_client.cameras.get_all = AsyncMock(return_value=[])
+    mock_protect_client.cameras.get_all_result = AsyncMock(
+        return_value=protect_list([])
+    )
     mock_protect_client.nvr = MagicMock()
     mock_protect_client.nvr.get = AsyncMock(return_value=None)
     mock_protect_client.close = AsyncMock()
@@ -954,7 +957,7 @@ async def test_remote_validator_permission_precedence(
     flow = UnifiInsightsConfigFlow()
     flow.hass = hass
     network_cm = _make_client_context(sites_side_effect=network_error)
-    mock_protect_client_flow.cameras.get_all.side_effect = protect_error
+    mock_protect_client_flow.cameras.get_all_result.side_effect = protect_error
     if innerspace_error is not None:
         mock_innerspace_client.get_project.side_effect = innerspace_error
     with patch(

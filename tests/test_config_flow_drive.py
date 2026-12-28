@@ -37,6 +37,7 @@ from custom_components.unifi_insights.const import (
     CONNECTION_TYPE_LOCAL,
     DOMAIN,
 )
+from tests.fixtures.coordinator_clients import protect_list
 from tests.fixtures.innerspace import build_innerspace_project
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ def _unsupported_network_cm() -> MagicMock:
 def _unsupported_protect_cm() -> MagicMock:
     client = MagicMock()
     client.cameras = MagicMock()
-    client.cameras.get_all = AsyncMock(
+    client.cameras.get_all_result = AsyncMock(
         side_effect=UniFiNotFoundError("Not found", status_code=404)
     )
     client.nvr = MagicMock()
@@ -225,7 +226,7 @@ async def test_local_flow_multi_app_prefers_network_and_protect_over_drive(
 
     # When Network is unsupported and Protect has an NVR MAC, Protect wins (2nd).
     prot_client = MagicMock()
-    prot_client.cameras.get_all = AsyncMock(return_value=[])
+    prot_client.cameras.get_all_result = AsyncMock(return_value=protect_list([]))
     prot_client.nvr.get = AsyncMock(
         return_value=MagicMock(
             id="nvr1", mac="22:22:22:22:22:22", name="UNVR", display_name=None

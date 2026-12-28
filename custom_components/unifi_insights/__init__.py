@@ -743,11 +743,16 @@ async def async_setup_entry(
         _LOGGER.debug(
             "Validating Network, Protect, InnerSpace, and Drive API connections"
         )
-        network_probe = await async_probe_network(network_client)
-        protect_probe = await async_probe_protect(protect_api)
-        innerspace_probe = await async_probe_innerspace(innerspace_api)
-        drive_probe = (
-            await async_probe_drive(drive_api) if drive_api is not None else None
+        (
+            network_probe,
+            protect_probe,
+            innerspace_probe,
+            drive_probe,
+        ) = await _async_probe_startup_applications(
+            network_client,
+            protect_api,
+            innerspace_api,
+            drive_api,
         )
         network_available = network_probe.status is ProbeStatus.AVAILABLE
         protect_available = protect_probe.status is ProbeStatus.AVAILABLE
@@ -780,10 +785,7 @@ async def async_setup_entry(
             _LOGGER.info("UniFi InnerSpace API validated successfully")
             innerspace_client = innerspace_api
         else:
-            try:
-                await innerspace_api.close()
-            except Exception as err:
-                _LOGGER.debug("Error closing unused InnerSpace client: %s", err)
+            await _async_close_innerspace(innerspace_api)
         drive_client: UniFiDriveClient | None = None
         if drive_available and drive_api is not None:
             _LOGGER.info("UniFi Drive API validated successfully")
@@ -1207,6 +1209,46 @@ async def _async_close_access(client: UniFiAccessClient) -> None:
         await client.close()
     except Exception as err:
         _LOGGER.debug("Error closing Access client (%s)", type(err).__name__)
+
+
+async def _async_close_innerspace(client: UniFiInnerSpaceClient) -> None:
+    """Close an unused InnerSpace client without blocking setup or teardown."""
+    try:
+        await client.close()
+    except Exception as err:
+        _LOGGER.debug("Error closing unused InnerSpace client: %s", err)
+
+
+async def _async_probe_startup_applications(
+    network_client: UniFiNetworkClient,
+    protect_api: UniFiProtectClient,
+    innerspace_api: UniFiInnerSpaceClient,
+    drive_api: UniFiDriveClient | None,
+) -> tuple[ProbeResult, ProbeResult, ProbeResult, ProbeResult | None]:
+    """Probe startup applications concurrently, draining tasks on error."""
+    tasks: list[asyncio.Task[ProbeResult]] = []
+    try:
+        tasks.append(asyncio.create_task(async_probe_network(network_client)))
+        tasks.append(asyncio.create_task(async_probe_protect(protect_api)))
+        tasks.append(asyncio.create_task(async_probe_innerspace(innerspace_api)))
+        if drive_api is not None:
+            tasks.append(asyncio.create_task(async_probe_drive(drive_api)))
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await _async_close_innerspace(innerspace_api)
+        if drive_api is not None:
+            await _async_close_drive(drive_api)
+        raise
+
+    return (
+        results[0],
+        results[1],
+        results[2],
+        results[3] if drive_api is not None else None,
+    )
 
 
 async def _async_close_drive(client: UniFiDriveClient) -> None:

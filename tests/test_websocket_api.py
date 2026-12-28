@@ -1489,7 +1489,7 @@ async def test_protect_payload_protect_coordinator_none(
     enable_custom_integrations: Any,
 ) -> None:
     """Test Protect payload returns no_protect snapshot when Protect is disabled."""
-    mock_protect_client.cameras.get_all.side_effect = UniFiResponseError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiResponseError(
         "Protect not supported", status_code=404
     )
     mock_config_entry.add_to_hass(hass)

@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
@@ -27,11 +29,20 @@ from unifi_official_api.drive import (
     DriveSystemInfo,
     UniFiDriveClient,
 )
-from unifi_official_api.innerspace import UniFiInnerSpaceClient
+from unifi_official_api.innerspace import (
+    InnerSpaceAccessPoint,
+    InnerSpaceFloorPlan,
+    InnerSpaceInventoryDevice,
+    InnerSpaceProject,
+    InnerSpaceProjectIdentity,
+    InnerSpaceSwitch,
+    UniFiInnerSpaceClient,
+)
 from unifi_official_api.network import UniFiNetworkClient
-from unifi_official_api.protect import UniFiProtectClient
+from unifi_official_api.protect import Camera, ProtectListResult, UniFiProtectClient
 
 from custom_components.unifi_insights.probe import (
+    InnerSpaceProbePayload,
     ProbeResult,
     ProbeStatus,
     _failed_probe,
@@ -48,6 +59,7 @@ from custom_components.unifi_insights.probe import (
     is_malformed_response,
     is_transient_error,
 )
+from tests.fixtures.coordinator_clients import protect_list
 from tests.fixtures.http_fakes import FakeResponse, fake_session
 
 # What unifi-official-api 3.0.0 raises for a successful answer that holds no
@@ -166,10 +178,13 @@ async def test_probe_protect_statuses(
 ) -> None:
     """A camera-free NVR is usable; the NVR probe's own errors are classified."""
     client = MagicMock()
+    expected_result: ProtectListResult[Any] | None = None
     if isinstance(cameras, Exception):
-        client.cameras.get_all = AsyncMock(side_effect=cameras)
+        client.cameras.get_all_result = AsyncMock(side_effect=cameras)
     else:
-        client.cameras.get_all = AsyncMock(return_value=cameras)
+        assert isinstance(cameras, list)
+        expected_result = protect_list(cameras)
+        client.cameras.get_all_result = AsyncMock(return_value=expected_result)
     if isinstance(nvr, Exception):
         client.nvr.get = AsyncMock(side_effect=nvr)
     else:
@@ -180,7 +195,50 @@ async def test_probe_protect_statuses(
     assert result.status is ProbeStatus(expected)
     raised = cameras if isinstance(cameras, Exception) else nvr
     assert result.error is (raised if isinstance(raised, Exception) else None)
-    client.cameras.get_all.assert_awaited_once_with(expected_unsupported=True)
+    if result.status is ProbeStatus.AVAILABLE:
+        assert result.protect_cameras is expected_result
+    else:
+        assert result.protect_cameras is None
+    client.cameras.get_all_result.assert_awaited_once_with(expected_unsupported=True)
+
+
+@pytest.mark.parametrize(
+    ("cameras_result", "nvr"),
+    [
+        (
+            ProtectListResult(
+                records=(
+                    Camera.model_validate(
+                        {"id": "cam-1", "name": "Front", "mac": "00:11:22:33:44:55"}
+                    ),
+                ),
+                skipped=1,
+                shape_valid=True,
+            ),
+            None,
+        ),
+        (
+            ProtectListResult(records=(), skipped=0, shape_valid=False),
+            MagicMock(id="nvr-1"),
+        ),
+    ],
+    ids=["cameras-incomplete", "camera-free-nvr-incomplete"],
+)
+async def test_probe_protect_preserves_completeness_metadata(
+    cameras_result: ProtectListResult[Camera], nvr: object
+) -> None:
+    """Protect probe retains ProtectListResult including .complete for cleanup."""
+    client = MagicMock()
+    client.cameras.get_all_result = AsyncMock(return_value=cameras_result)
+    client.nvr.get = AsyncMock(return_value=nvr)
+
+    result = await async_probe_protect(client)
+
+    assert result.status is ProbeStatus.AVAILABLE
+    assert result.protect_cameras is cameras_result
+    assert result.protect_cameras is not None
+    assert result.protect_cameras.records == cameras_result.records
+    assert result.protect_cameras.complete is False
 
 
 def _response_error_with_json_cause(body: str) -> UniFiResponseError:
@@ -676,16 +734,20 @@ async def test_doors_mean_available() -> None:
     result = await async_probe_access(_client(_doors([{"id": "d1"}])))
     assert result.status is ProbeStatus.AVAILABLE
     assert result.error is None
+    assert result.access_doors is not None
+    assert [door.id for door in result.access_doors] == ["d1"]
 
 
 async def test_no_doors_mean_empty() -> None:
     result = await async_probe_access(_client(_doors([])))
     assert result.status is ProbeStatus.EMPTY
+    assert result.access_doors == []
 
 
 async def test_rejected_token_is_auth_failed() -> None:
     result = await async_probe_access(_client(FakeResponse(401, "{}")))
     assert result.status is ProbeStatus.AUTH_FAILED
+    assert result.access_doors is None
 
 
 async def test_forbidden_token_is_auth_failed() -> None:
@@ -874,6 +936,7 @@ async def test_probe_drive_available_fetches_storage_and_system_info() -> None:
     result = await async_probe_drive(client)
 
     assert result.status is ProbeStatus.AVAILABLE
+    assert result.drive_storage is storage
     assert result.drive_system_info is sys_info
     assert result.error is None
     client.get_storage.assert_awaited_once_with()
@@ -883,12 +946,14 @@ async def test_probe_drive_available_fetches_storage_and_system_info() -> None:
 async def test_probe_drive_available_when_system_info_fails() -> None:
     """Drive remains AVAILABLE even when optional /api/system lookup fails."""
     client = create_autospec(UniFiDriveClient, instance=True, spec_set=True)
-    client.get_storage = AsyncMock(return_value=DriveStorageInfo())
+    storage = DriveStorageInfo()
+    client.get_storage = AsyncMock(return_value=storage)
     client.get_system_info = AsyncMock(side_effect=UniFiNotFoundError("Missing", 404))
 
     result = await async_probe_drive(client)
 
     assert result.status is ProbeStatus.AVAILABLE
+    assert result.drive_storage is storage
     assert result.drive_system_info is None
 
 
@@ -949,6 +1014,7 @@ async def test_probe_drive_does_not_trust_system_info_when_storage_fails(
 
     assert result.status is expected_status
     assert result.error is storage_error
+    assert result.drive_storage is None
     assert result.drive_system_info is None
     client.get_system_info.assert_not_awaited()
 
@@ -998,3 +1064,206 @@ async def test_probe_drive_through_real_client(
     )
     result = await async_probe_drive(client)
     assert result.status is expected_status
+
+
+async def test_probe_innerspace_retains_project_payload_without_fallback() -> None:
+    """Usable project attaches project payload and leaves fallback collections None."""
+    project = InnerSpaceProject(project=InnerSpaceProjectIdentity(id="proj-1"))
+    client = MagicMock()
+    client.get_project = AsyncMock(return_value=project)
+    client.list_floor_plans = AsyncMock()
+    client.list_access_points = AsyncMock()
+    client.list_switches = AsyncMock()
+    client.list_inventory = AsyncMock()
+
+    result = await async_probe_innerspace(client)
+
+    assert result.status is ProbeStatus.AVAILABLE
+    assert result.innerspace_payload == InnerSpaceProbePayload(project=project)
+    assert result.innerspace_payload is not None
+    assert result.innerspace_payload.project is project
+    assert result.innerspace_payload.floor_plans is None
+    assert result.innerspace_payload.access_points is None
+    assert result.innerspace_payload.switches is None
+    assert result.innerspace_payload.inventory is None
+    client.list_floor_plans.assert_not_awaited()
+    client.list_access_points.assert_not_awaited()
+    client.list_switches.assert_not_awaited()
+    client.list_inventory.assert_not_awaited()
+
+
+async def test_probe_innerspace_fallback_concurrent_canonical_order() -> None:
+    """Fallback reads overlap concurrently and settle in canonical endpoint order."""
+    empty_project = InnerSpaceProject()
+    started: dict[str, asyncio.Event] = {
+        name: asyncio.Event()
+        for name in ("floor_plans", "access_points", "switches", "inventory")
+    }
+    release: dict[str, asyncio.Event] = {
+        name: asyncio.Event()
+        for name in ("floor_plans", "access_points", "switches", "inventory")
+    }
+    fp_item = InnerSpaceFloorPlan(id="fp-1", name="Main")
+    inv_item = InnerSpaceInventoryDevice(id="inv-1", name="USW")
+    ap_err = UniFiResponseError("Bad gateway", status_code=502)
+
+    async def _gated(name: str, outcome: object) -> object:
+        started[name].set()
+        await release[name].wait()
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    # Case 1: inventory succeeds first, access_points fails later -> access_points wins
+    # because canonical order is floor_plans -> access_points -> switches -> inventory.
+    client = MagicMock()
+    client.get_project = AsyncMock(return_value=empty_project)
+    client.list_floor_plans = AsyncMock(side_effect=partial(_gated, "floor_plans", []))
+    client.list_access_points = AsyncMock(
+        side_effect=partial(_gated, "access_points", ap_err)
+    )
+    client.list_switches = AsyncMock(side_effect=partial(_gated, "switches", []))
+    client.list_inventory = AsyncMock(
+        side_effect=partial(_gated, "inventory", [inv_item])
+    )
+
+    probe_task = asyncio.create_task(async_probe_innerspace(client))
+    async with asyncio.timeout(5):
+        await asyncio.gather(*(ev.wait() for ev in started.values()))
+        # Release later endpoints first to prove completion order does not matter.
+        release["inventory"].set()
+        release["switches"].set()
+        release["access_points"].set()
+        release["floor_plans"].set()
+        result = await probe_task
+
+    assert result.status is ProbeStatus.UNREACHABLE
+    assert result.error is ap_err
+    assert result.endpoint == "access_points"
+    assert result.http_status == 502
+    assert result.error_type == "UniFiResponseError"
+    assert result.error_category == "http_error"
+    assert result.innerspace_payload is None
+
+    # Case 2: switches fails first, floor_plans succeeds later -> floor_plans wins,
+    # and payload attaches project + successful collections only (switches=None).
+    for ev in (*started.values(), *release.values()):
+        ev.clear()
+    sw_err = UniFiResponseError("Upstream failed", status_code=503)
+    ap_item = InnerSpaceAccessPoint(id="ap-1", name="Office AP")
+    client2 = MagicMock()
+    client2.get_project = AsyncMock(return_value=empty_project)
+    client2.list_floor_plans = AsyncMock(
+        side_effect=partial(_gated, "floor_plans", [fp_item])
+    )
+    client2.list_access_points = AsyncMock(
+        side_effect=partial(_gated, "access_points", [ap_item])
+    )
+    client2.list_switches = AsyncMock(side_effect=partial(_gated, "switches", sw_err))
+    client2.list_inventory = AsyncMock(
+        side_effect=partial(_gated, "inventory", [inv_item])
+    )
+
+    probe_task2 = asyncio.create_task(async_probe_innerspace(client2))
+    async with asyncio.timeout(5):
+        await asyncio.gather(*(ev.wait() for ev in started.values()))
+        release["switches"].set()
+        release["inventory"].set()
+        release["access_points"].set()
+        release["floor_plans"].set()
+        result2 = await probe_task2
+
+    assert result2.status is ProbeStatus.AVAILABLE
+    assert result2.innerspace_payload == InnerSpaceProbePayload(
+        project=empty_project,
+        floor_plans=[fp_item],
+        access_points=[ap_item],
+        switches=None,
+        inventory=[inv_item],
+    )
+
+
+async def test_probe_innerspace_fallback_reraises_cancelled_error() -> None:
+    """A CancelledError in any fallback task is never swallowed."""
+    client = MagicMock()
+    client.get_project = AsyncMock(return_value=InnerSpaceProject())
+    client.list_floor_plans = AsyncMock(
+        return_value=[InnerSpaceFloorPlan(id="fp-1", name="Main")]
+    )
+    client.list_access_points = AsyncMock(return_value=[])
+    client.list_switches = AsyncMock(side_effect=asyncio.CancelledError())
+    client.list_inventory = AsyncMock(return_value=[])
+
+    with pytest.raises(asyncio.CancelledError):
+        await async_probe_innerspace(client)
+
+
+async def test_probe_innerspace_cancellation_drains_pending_fallback_tasks() -> None:
+    """Cancelling the InnerSpace probe cancels and drains all pending fallback tasks."""
+    started = {
+        name: asyncio.Event()
+        for name in ("floor_plans", "access_points", "switches", "inventory")
+    }
+    drained: set[str] = set()
+
+    async def _block(name: str) -> list[Any]:
+        started[name].set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            drained.add(name)
+        return []  # pragma: no cover
+
+    client = MagicMock()
+    client.get_project = AsyncMock(return_value=InnerSpaceProject())
+    client.list_floor_plans = AsyncMock(side_effect=partial(_block, "floor_plans"))
+    client.list_access_points = AsyncMock(side_effect=partial(_block, "access_points"))
+    client.list_switches = AsyncMock(side_effect=partial(_block, "switches"))
+    client.list_inventory = AsyncMock(side_effect=partial(_block, "inventory"))
+
+    task = asyncio.create_task(async_probe_innerspace(client))
+    async with asyncio.timeout(5):
+        await asyncio.gather(*(ev.wait() for ev in started.values()))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert drained == {"floor_plans", "access_points", "switches", "inventory"}
+
+
+def test_probe_result_repr_excludes_startup_payloads() -> None:
+    """Startup payload fields are excluded from ProbeResult repr for log safety."""
+    result = ProbeResult(
+        ProbeStatus.AVAILABLE,
+        drive_storage=DriveStorageInfo(
+            pools=[DriveStoragePool(id="secret-pool-id", status="HEALTHY")]
+        ),
+        protect_cameras=protect_list(
+            [
+                Camera.model_validate(
+                    {
+                        "id": "secret-cam-id",
+                        "name": "Secret Cam",
+                        "mac": "00:11:22:33:44:55",
+                    }
+                )
+            ]
+        ),
+        innerspace_payload=InnerSpaceProbePayload(
+            project=InnerSpaceProject(
+                project=InnerSpaceProjectIdentity(id="secret-proj-id")
+            ),
+            switches=[InnerSpaceSwitch(id="secret-sw-id", name="Secret Switch")],
+        ),
+        access_doors=[],
+    )
+    rendered = repr(result)
+    for secret in ("secret-pool-id", "secret-cam-id", "secret-proj-id", "secret-sw-id"):
+        assert secret not in rendered
+    for field_name in (
+        "drive_storage",
+        "protect_cameras",
+        "innerspace_payload",
+        "access_doors",
+    ):
+        assert field_name not in rendered

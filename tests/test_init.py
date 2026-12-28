@@ -1,7 +1,9 @@
 # Copyright 2026 UniFi Insights contributors
 """Tests for the UniFi Insights integration initialization."""
 
+import asyncio
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -54,8 +56,13 @@ from custom_components.unifi_insights.data_transforms import (
     owner_available,
     site_section_available,
 )
-from custom_components.unifi_insights.probe import ProbeResult, ProbeStatus
+from custom_components.unifi_insights.probe import (
+    InnerSpaceProbePayload,
+    ProbeResult,
+    ProbeStatus,
+)
 from tests.fixtures.assertions import require_not_none
+from tests.fixtures.coordinator_clients import protect_list
 from tests.fixtures.facade_data import with_sections
 from tests.fixtures.mobility_responses import (
     OFFICE_ROUTER_ID,
@@ -122,7 +129,7 @@ async def test_setup_legacy_credential_identity_without_console_mac(
         {"id": site_id, "name": "Synthetic site"}
     ]
     mock_network_client.devices.get_all.return_value = []
-    mock_protect_client.cameras.get_all.return_value = []
+    mock_protect_client.cameras.get_all_result.return_value = protect_list([])
     mock_protect_client.nvr.get.return_value = None
 
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
@@ -184,7 +191,7 @@ async def test_setup_entry_auth_failed(
     mock_network_client.sites.get_all.side_effect = UniFiAuthenticationError(
         "Invalid API key"
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiAuthenticationError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiAuthenticationError(
         "Invalid API key"
     )
 
@@ -208,7 +215,7 @@ async def test_setup_entry_connection_error(
     mock_network_client.sites.get_all.side_effect = UniFiConnectionError(
         "Cannot connect"
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiConnectionError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiConnectionError(
         "Cannot connect"
     )
 
@@ -232,7 +239,7 @@ async def test_setup_entry_timeout_error(
     mock_network_client.sites.get_all.side_effect = UniFiTimeoutError(
         "Connection timeout"
     )
-    mock_protect_client.cameras.get_all.side_effect = UniFiTimeoutError(
+    mock_protect_client.cameras.get_all_result.side_effect = UniFiTimeoutError(
         "Connection timeout"
     )
 
@@ -253,7 +260,9 @@ async def test_setup_entry_protect_unavailable(
     enable_custom_integrations,
 ) -> None:
     """Test setup succeeds even if Protect is unavailable."""
-    mock_protect_client.cameras.get_all.side_effect = Exception("Protect unavailable")
+    mock_protect_client.cameras.get_all_result.side_effect = Exception(
+        "Protect unavailable"
+    )
 
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
@@ -397,7 +406,7 @@ async def test_setup_entry_no_sites_found(
     """Test setup fails when no sites and no protect NVR are found."""
     # Return empty list - no sites found
     mock_network_client.sites.get_all.return_value = []
-    mock_protect_client.cameras.get_all.return_value = []
+    mock_protect_client.cameras.get_all_result.return_value = protect_list([])
     mock_protect_client.nvr.get.return_value = None
 
     mock_config_entry.add_to_hass(hass)
@@ -611,7 +620,9 @@ async def test_unload_entry_network_only_skips_protect_stop_and_close(
     enable_custom_integrations,
 ) -> None:
     """Test unload of a real Network-only setup skips Protect stop and close."""
-    mock_protect_client.cameras.get_all.side_effect = Exception("Protect unavailable")
+    mock_protect_client.cameras.get_all_result.side_effect = Exception(
+        "Protect unavailable"
+    )
 
     mock_config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
@@ -1197,9 +1208,10 @@ def _set_network(client: MagicMock, behaviour: object) -> None:
 
 def _set_protect(client: MagicMock, cameras: object, nvr: object = None) -> None:
     if isinstance(cameras, Exception):
-        client.cameras.get_all = AsyncMock(side_effect=cameras)
+        client.cameras.get_all_result = AsyncMock(side_effect=cameras)
     else:
-        client.cameras.get_all = AsyncMock(return_value=cameras)
+        assert isinstance(cameras, list)
+        client.cameras.get_all_result = AsyncMock(return_value=protect_list(cameras))
     if isinstance(nvr, Exception):
         client.nvr.get = AsyncMock(side_effect=nvr)
     else:
@@ -1529,7 +1541,7 @@ async def test_setup_entry_innerspace_only_console(
 ) -> None:
     """An InnerSpace-only console loads and closes cleanly."""
     mock_network_client.sites.get_all.return_value = []
-    mock_protect_client.cameras.get_all.return_value = []
+    mock_protect_client.cameras.get_all_result.return_value = protect_list([])
     mock_protect_client.nvr.get.return_value = None
 
     mock_innerspace_client.get_project.return_value = InnerSpaceProject(
@@ -1571,7 +1583,7 @@ async def test_setup_entry_innerspace_only_flow_shaped_entry_backfills_console_i
 ) -> None:
     """An InnerSpace-only flow-created entry backfills safe host as CONF_CONSOLE_ID."""
     mock_network_client.sites.get_all.return_value = []
-    mock_protect_client.cameras.get_all.return_value = []
+    mock_protect_client.cameras.get_all_result.return_value = protect_list([])
     mock_protect_client.nvr.get.return_value = None
 
     mock_innerspace_client.get_project.return_value = InnerSpaceProject(
@@ -2543,3 +2555,252 @@ def test_innerspace_403_with_protect_only_is_informational(
         len([r for r in caplog.records if "InnerSpace refused" in r.getMessage()]) == 1
     )
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_setup_startup_probes_run_concurrently_and_keep_diagnostics_bounded(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    *,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_drive_client: MagicMock,
+    mock_local_auth: MagicMock,
+    enable_custom_integrations: Any,
+) -> None:
+    """Network, Protect, InnerSpace, and Drive probes overlap concurrently at setup."""
+    started = {
+        name: asyncio.Event() for name in ("network", "protect", "innerspace", "drive")
+    }
+    release = asyncio.Event()
+    innerspace_project = InnerSpaceProject(
+        project=InnerSpaceProjectIdentity(id="proj-concurrent")
+    )
+
+    async def _probe_network(_client: Any) -> ProbeResult:
+        started["network"].set()
+        await release.wait()
+        return ProbeResult(
+            ProbeStatus.AVAILABLE,
+            sites=[MagicMock(id="default", name="Default")],
+        )
+
+    async def _probe_protect(_client: Any) -> ProbeResult:
+        started["protect"].set()
+        await release.wait()
+        return ProbeResult(
+            ProbeStatus.AVAILABLE,
+            protect_cameras=protect_list([]),
+        )
+
+    async def _probe_innerspace(_client: Any) -> ProbeResult:
+        started["innerspace"].set()
+        await release.wait()
+        return ProbeResult(
+            ProbeStatus.AVAILABLE,
+            innerspace_payload=InnerSpaceProbePayload(project=innerspace_project),
+        )
+
+    async def _probe_drive(_client: Any) -> ProbeResult:
+        started["drive"].set()
+        await release.wait()
+        return ProbeResult(ProbeStatus.UNSUPPORTED)
+
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.unifi_insights.async_probe_network",
+            side_effect=_probe_network,
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_protect",
+            side_effect=_probe_protect,
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_innerspace",
+            side_effect=_probe_innerspace,
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_drive",
+            side_effect=_probe_drive,
+        ),
+    ):
+        setup_task = asyncio.create_task(
+            hass.config_entries.async_setup(mock_config_entry.entry_id)
+        )
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(ev.wait() for ev in started.values()))
+            release.set()
+            assert await setup_task
+
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert set(mock_config_entry.runtime_data.innerspace_probe.keys()) == {
+        "status",
+        "endpoint",
+        "http_status",
+        "error_type",
+        "error_category",
+        "key_accepted_elsewhere",
+    }
+    assert mock_config_entry.runtime_data.innerspace_probe["status"] == "available"
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_setup_startup_probes_cancel_and_drain_before_closing_clients(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    *,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_drive_client: MagicMock,
+    mock_local_auth: MagicMock,
+    enable_custom_integrations: Any,
+) -> None:
+    """Cancelling setup during probing drains all probe tasks before closing clients."""
+    started = {
+        name: asyncio.Event() for name in ("network", "protect", "innerspace", "drive")
+    }
+    events: list[str] = []
+
+    async def _block(name: str, _client: Any) -> ProbeResult:
+        started[name].set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append(f"drained:{name}")
+        return ProbeResult(ProbeStatus.UNSUPPORTED)  # pragma: no cover
+
+    async def _close_innerspace() -> None:
+        events.append("closed:innerspace")
+
+    async def _close_drive() -> None:
+        events.append("closed:drive")
+
+    mock_innerspace_client.close = AsyncMock(side_effect=_close_innerspace)
+    mock_drive_client.close = AsyncMock(side_effect=_close_drive)
+    mock_config_entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.unifi_insights.async_probe_network",
+            side_effect=partial(_block, "network"),
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_protect",
+            side_effect=partial(_block, "protect"),
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_innerspace",
+            side_effect=partial(_block, "innerspace"),
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_drive",
+            side_effect=partial(_block, "drive"),
+        ),
+    ):
+        setup_task = asyncio.create_task(
+            hass.config_entries.async_setup(mock_config_entry.entry_id)
+        )
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(ev.wait() for ev in started.values()))
+            setup_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await setup_task
+
+    drain_indices = [
+        events.index(f"drained:{name}")
+        for name in ("network", "protect", "innerspace", "drive")
+    ]
+    close_indices = [
+        events.index("closed:innerspace"),
+        events.index("closed:drive"),
+    ]
+    assert max(drain_indices) < min(close_indices)
+
+
+@pytest.mark.parametrize("is_local", [True, False], ids=["local", "remote"])
+async def test_setup_startup_probes_unexpected_error_drains_siblings_and_closes(
+    hass: HomeAssistant,
+    *,
+    mock_network_client: MagicMock,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_drive_client: MagicMock,
+    mock_local_auth: MagicMock,
+    enable_custom_integrations: Any,
+    is_local: bool,
+) -> None:
+    """An unexpected probe exception drains sibling tasks and closes clients."""
+    sibling_names = (
+        ("network", "innerspace", "drive") if is_local else ("network", "innerspace")
+    )
+    started = {name: asyncio.Event() for name in sibling_names}
+    events: list[str] = []
+
+    async def _block(name: str, _client: Any) -> ProbeResult:
+        started[name].set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append(f"drained:{name}")
+        return ProbeResult(ProbeStatus.UNSUPPORTED)  # pragma: no cover
+
+    err = UniFiConnectionError("unexpected probe crash")
+
+    async def _fail_protect(_client: Any) -> ProbeResult:
+        await asyncio.gather(*(ev.wait() for ev in started.values()))
+        raise err
+
+    async def _close_innerspace() -> None:
+        events.append("closed:innerspace")
+
+    async def _close_drive() -> None:
+        events.append("closed:drive")
+
+    mock_innerspace_client.close = AsyncMock(side_effect=_close_innerspace)
+    mock_drive_client.close = AsyncMock(side_effect=_close_drive)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test Probe Error",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_LOCAL if is_local else "remote",
+            CONF_HOST: "https://192.168.1.1",
+            CONF_API_KEY: "test-key",
+            CONF_VERIFY_SSL: False,
+            **({} if is_local else {CONF_CONSOLE_ID: "console-remote"}),
+        },
+        unique_id=f"probe-err-{is_local}",
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.unifi_insights.async_probe_network",
+            side_effect=partial(_block, "network"),
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_protect",
+            side_effect=_fail_protect,
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_innerspace",
+            side_effect=partial(_block, "innerspace"),
+        ),
+        patch(
+            "custom_components.unifi_insights.async_probe_drive",
+            side_effect=partial(_block, "drive"),
+        ),
+    ):
+        async with asyncio.timeout(5):
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    drain_indices = [events.index(f"drained:{name}") for name in sibling_names]
+    assert max(drain_indices) < events.index("closed:innerspace")
+    if is_local:
+        assert max(drain_indices) < events.index("closed:drive")
+    else:
+        assert "closed:drive" not in events
