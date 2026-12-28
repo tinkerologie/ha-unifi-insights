@@ -1160,8 +1160,8 @@ async def _async_setup_access(
     session: ClientSession,
     *,
     verify_ssl: bool,
-    access: AccessStartup | None = None,
-) -> tuple[UniFiAccessClient | None, UnifiInsightsAccessCoordinator | None]:
+    access: AccessStartup,
+) -> None:
     """
     Set up optional Access without changing the existing application gate.
 
@@ -1170,13 +1170,11 @@ async def _async_setup_access(
     and unsupported or unexpected probe answers close the client. A 401 during
     the first refresh also closes it.
     """
-    access = access or AccessStartup()
     await _async_connect_access(
         hass, entry, session, verify_ssl=verify_ssl, access=access
     )
     if access.client is not None:
         await _async_start_access(hass, entry, access, access.client)
-    return access.client, access.coordinator
 
 
 async def _async_connect_access(

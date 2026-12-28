@@ -147,7 +147,6 @@ class StartupSiteView:
 
     sites: Mapping[str, Mapping[str, Any]]
     legacy_site_names: Mapping[str, str]
-    legacy_mapping_failed: bool
 
 
 @dataclass(slots=True)
@@ -321,8 +320,6 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
         handoff: asyncio.Future[StartupSiteView] | None,
         sites: dict[str, dict[str, Any]],
         names: dict[str, str],
-        *,
-        mapping_failed: bool,
     ) -> None:
         """Expose detached copies without publishing an incomplete snapshot."""
         if handoff is not None and not handoff.done():
@@ -335,7 +332,6 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
                         }
                     ),
                     MappingProxyType(dict(names)),
-                    mapping_failed,
                 )
             )
 
@@ -929,7 +925,7 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
             sites = self._filter_selected_sites(all_sites)
 
             if not sites:
-                self._resolve_startup_sites(handoff, sites, {}, mapping_failed=False)
+                self._resolve_startup_sites(handoff, sites, {})
                 self._internet_activity_no_data_sites.clear()
                 self._stats_site_ids = {}
                 self._failed_sections.clear()
@@ -993,7 +989,6 @@ class UnifiInsightsConfigCoordinator(UnifiInsightsBaseCoordinator):
                 handoff,
                 sites,
                 published_legacy_site_names,
-                mapping_failed=legacy_mapping_failed,
             )
 
             now_ms = int(datetime.now(tz=UTC).timestamp() * 1000)

@@ -47,6 +47,7 @@ from custom_components.unifi_insights.coordinators.access import (
     ACCESS_DEBOUNCE_SECONDS,
     UnifiInsightsAccessCoordinator,
 )
+from custom_components.unifi_insights.coordinators.startup import AccessStartup
 from custom_components.unifi_insights.entity import access_unique_id
 from tests.fixtures.access import DEVICES, DOORS, NAMESPACE, _client
 from tests.test_access_webhook import _sign, _unlock_event
@@ -123,12 +124,18 @@ def _add_access_entry(hass, entry, *, console_id: bool = True) -> None:
 
 async def _setup_access_directly(hass, entry, client):
     """Run the Access setup step with a client double and no platform forwarding."""
+    access = AccessStartup()
     with patch(
         "custom_components.unifi_insights.UniFiAccessClient", return_value=client
     ):
-        return await _async_setup_access(
-            hass, entry, async_get_clientsession(hass), verify_ssl=False
+        await _async_setup_access(
+            hass,
+            entry,
+            async_get_clientsession(hass),
+            verify_ssl=False,
+            access=access,
         )
+    return access.client, access.coordinator
 
 
 @pytest.mark.parametrize(

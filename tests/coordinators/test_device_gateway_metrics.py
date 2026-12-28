@@ -1,6 +1,7 @@
 # Copyright 2026 UniFi Insights contributors
 """Tests for Issue #151 (legacy device metrics) and gateway model prefixes."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,8 +17,10 @@ from custom_components.unifi_insights.const import (
 )
 from custom_components.unifi_insights.coordinators.device import (
     UnifiInsightsDeviceCoordinator,
-    _legacy_system_stats,
-    _merge_legacy_system_stats,
+)
+from custom_components.unifi_insights.coordinators.device_fetch import (
+    legacy_system_stats,
+    merge_legacy_system_stats,
 )
 from custom_components.unifi_insights.data_transforms import get_site_gateway_id
 
@@ -116,6 +119,7 @@ class TestLegacyDeviceStatsExtraction:
         entry = MagicMock()
         entry.entry_id = "test_entry"
         config_coordinator = MagicMock()
+        config_coordinator.network_read_semaphore = asyncio.Semaphore(16)
 
         coordinator = UnifiInsightsDeviceCoordinator(
             hass=hass,
@@ -224,7 +228,7 @@ class TestGatewayModelPrefixes:
             "uptime": 12345,
         }
 
-        _merge_legacy_system_stats(stats, legacy_device)
+        merge_legacy_system_stats(stats, legacy_device)
 
         assert stats["cpuUtilizationPct"] == 45.2
         assert stats["memoryUtilizationPct"] == 60.1
@@ -242,7 +246,7 @@ class TestGatewayModelPrefixes:
             "uptime": 99999,
         }
 
-        _merge_legacy_system_stats(stats, legacy_device)
+        merge_legacy_system_stats(stats, legacy_device)
 
         assert stats["cpuUtilizationPct"] == 10.0
         assert stats["memoryUtilizationPct"] == 20.0
@@ -250,7 +254,7 @@ class TestGatewayModelPrefixes:
 
     def test_legacy_system_stats_reads_system_stats_alias(self):
         """The ``system-stats`` spelling is accepted, falling back to the root."""
-        cpu, mem, uptime = _legacy_system_stats(
+        cpu, mem, uptime = legacy_system_stats(
             {"system-stats": {"cpu": "12.5"}, "mem": "33.0", "uptime": 60}
         )
 
@@ -262,7 +266,7 @@ class TestGatewayModelPrefixes:
         ``sys_stats`` is truthy on real gateways but exposes only raw
         counters, so it must not shadow the ``system-stats`` percentages.
         """
-        cpu, mem, uptime = _legacy_system_stats(
+        cpu, mem, uptime = legacy_system_stats(
             {
                 "sys_stats": {
                     "loadavg_1": "1.58",
@@ -278,7 +282,7 @@ class TestGatewayModelPrefixes:
 
     def test_legacy_system_stats_falls_back_to_sys_stats_keys(self):
         """``sys_stats`` still answers when ``system-stats`` lacks the key."""
-        cpu, mem, uptime = _legacy_system_stats(
+        cpu, mem, uptime = legacy_system_stats(
             {
                 "system-stats": {"cpu": "5.0"},
                 "sys_stats": {"mem": "42.0"},
@@ -290,7 +294,7 @@ class TestGatewayModelPrefixes:
 
     def test_legacy_system_stats_tolerates_non_dict_sys_stats(self):
         """A malformed sys_stats value falls back to the device root."""
-        cpu, mem, uptime = _legacy_system_stats(
+        cpu, mem, uptime = legacy_system_stats(
             {"sys_stats": ["unexpected"], "cpu": "7.5", "mem": "8.5", "uptime": 99}
         )
 
@@ -300,6 +304,6 @@ class TestGatewayModelPrefixes:
         """A non-numeric legacy reading is skipped rather than raising."""
         stats: dict = {}
 
-        _merge_legacy_system_stats(stats, {"sys_stats": {"cpu": "n/a"}})
+        merge_legacy_system_stats(stats, {"sys_stats": {"cpu": "n/a"}})
 
         assert "cpuUtilizationPct" not in stats

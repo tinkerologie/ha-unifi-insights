@@ -7,6 +7,7 @@ import asyncio
 from datetime import timedelta
 from http import HTTPStatus
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -142,6 +143,28 @@ def _make_network_client() -> MagicMock:
     client.vpn_clients.list_vpn_connections = AsyncMock(return_value=[])
     client.speedtest.get_history = AsyncMock(return_value=[])
     return client
+
+
+async def _run_process_site(client: MagicMock, **overrides: Any) -> Any:
+    """Invoke async_process_site with compact unit-test defaults."""
+    kwargs: dict[str, Any] = {
+        "network_client": client,
+        "site_id": "s1",
+        "legacy_site_name": "default",
+        "device_legacy_seqs": {},
+        "next_wan_seq": lambda: 1,
+        "aliases": {},
+        "legacy_fallback_sites": set(),
+        "legacy_wan_failures": {},
+        "reuse_previous_wans": lambda _sid, _devs: None,
+        "speedtest": DeviceSpeedtestHelper(),
+        "legacy_enricher": _make_enricher(),
+        "process_device": AsyncMock(),
+        "fetch_device_details": AsyncMock(),
+        "model_to_dict": _model_to_dict,
+    }
+    kwargs.update(overrides)
+    return await async_process_site(**kwargs)
 
 
 def test_stat_fill_and_legacy_system_stats_precedence() -> None:
@@ -603,36 +626,28 @@ async def test_async_fetch_device_details_success_and_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
-    """async_process_site handles empty legacy list and v1-to-legacy transitions."""
+async def test_async_process_site_v1_empty_legacy_marks_unverified() -> None:
+    """Empty legacy response on healthy v1 poll marks legacy MACs unverified."""
     client = _make_network_client()
     client.devices.get_all.return_value = [
         {"id": "d1", "macAddress": "AA:BB:CC:DD:EE:FF"}
     ]
     client.clients.get_all.return_value = [{"id": "c1", "uplinkDeviceId": "d1"}]
     client.devices.get_legacy_site_devices.return_value = []
-    speedtest = DeviceSpeedtestHelper()
     fallback_sites = {"s1"}
     wan_failures = {"s1": 2}
     reused_calls: list[str] = []
 
-    result = await async_process_site(
-        network_client=client,
-        site_id="s1",
-        legacy_site_name="default",
-        device_legacy_seqs={},
+    result = await _run_process_site(
+        client,
         next_wan_seq=lambda: 7,
-        aliases={},
         legacy_fallback_sites=fallback_sites,
         legacy_wan_failures=wan_failures,
         reuse_previous_wans=lambda sid, _: reused_calls.append(sid),
-        speedtest=speedtest,
-        legacy_enricher=_make_enricher(),
         process_device=AsyncMock(
             return_value=("d1", {"id": "d1", "macAddress": "AA:BB:CC:DD:EE:FF"}, {})
         ),
         fetch_device_details=AsyncMock(return_value=("d1", None, None)),
-        model_to_dict=_model_to_dict,
     )
     assert result.source == "v1"
     assert result.legacy_macs == LEGACY_UNVERIFIED
@@ -642,45 +657,35 @@ async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
     # Non-gateway device does not trigger v2 speedtest history polling.
     client.speedtest.get_history.assert_not_awaited()
 
-    # Empty legacy list on v1 500 re-raises v1 error rather than wiping devices.
-    client.devices.get_all.side_effect = UniFiResponseError("500", status_code=500)
-    with pytest.raises(UniFiResponseError):
-        await async_process_site(
-            network_client=client,
-            site_id="s1",
-            legacy_site_name="default",
-            device_legacy_seqs={},
-            next_wan_seq=lambda: 8,
-            aliases={},
-            legacy_fallback_sites=fallback_sites,
-            legacy_wan_failures=wan_failures,
-            reuse_previous_wans=lambda sid, _: reused_calls.append(sid),
-            speedtest=speedtest,
-            legacy_enricher=_make_enricher(),
-            process_device=AsyncMock(),
-            fetch_device_details=AsyncMock(),
-            model_to_dict=_model_to_dict,
-        )
 
-    # Legacy fallback with devices rewrites aliased IDs and records fallback site.
+@pytest.mark.asyncio
+async def test_async_process_site_v1_500_empty_legacy_raises() -> None:
+    """Empty legacy list on v1 HTTP 500 re-raises v1 error instead of wiping data."""
+    client = _make_network_client()
+    client.devices.get_all.side_effect = UniFiResponseError("500", status_code=500)
+    client.devices.get_legacy_site_devices.return_value = []
+
+    with pytest.raises(UniFiResponseError):
+        await _run_process_site(client, next_wan_seq=lambda: 8)
+
+
+@pytest.mark.asyncio
+async def test_async_process_site_v1_500_legacy_fallback_rewrites_aliases() -> None:
+    """v1 HTTP 500 falls back to legacy devices and preserves aliased IDs."""
+    client = _make_network_client()
+    client.devices.get_all.side_effect = UniFiResponseError("500", status_code=500)
     client.devices.get_legacy_site_devices.return_value = [
         {"_id": "leg1", "mac": "AA:BB:CC:DD:EE:FF"}
     ]
-    fallback_result = await async_process_site(
-        network_client=client,
-        site_id="s1",
-        legacy_site_name="default",
-        device_legacy_seqs={},
+    fallback_sites: set[str] = set()
+
+    fallback_result = await _run_process_site(
+        client,
         next_wan_seq=lambda: 9,
         aliases={"s1": {"aa:bb:cc:dd:ee:ff": "alias-d1"}},
         legacy_fallback_sites=fallback_sites,
-        legacy_wan_failures=wan_failures,
-        reuse_previous_wans=lambda sid, _: reused_calls.append(sid),
-        speedtest=speedtest,
-        legacy_enricher=_make_enricher(),
         process_device=AsyncMock(return_value=("alias-d1", {"id": "alias-d1"}, {})),
         fetch_device_details=AsyncMock(return_value=("alias-d1", None, None)),
-        model_to_dict=_model_to_dict,
     )
     assert fallback_result.source == "legacy"
     assert fallback_result.device_macs == {"alias-d1": "aa:bb:cc:dd:ee:ff"}
@@ -688,8 +693,8 @@ async def test_async_process_site_v1_legacy_unverified_and_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_process_site_overlaps_reads_and_sequences_wan() -> None:
-    """v1 devices, clients, and legacy reads overlap; WAN seq follows permit."""
+async def test_async_process_site_overlaps_v1_and_legacy_reads() -> None:
+    """v1 devices, clients, and legacy site reads execute concurrently."""
     client = _make_network_client()
     all_entered = asyncio.Event()
     entered: set[str] = set()
@@ -716,29 +721,22 @@ async def test_async_process_site_overlaps_reads_and_sequences_wan() -> None:
     client.clients.get_all.side_effect = _get_all_clients
     client.devices.get_legacy_site_devices.side_effect = _get_legacy
 
-    result = await async_process_site(
-        network_client=client,
-        site_id="s1",
-        legacy_site_name="default",
-        device_legacy_seqs={},
-        next_wan_seq=lambda: 1,
-        aliases={},
-        legacy_fallback_sites=set(),
-        legacy_wan_failures={},
-        reuse_previous_wans=lambda _sid, _devs: None,
-        speedtest=DeviceSpeedtestHelper(),
-        legacy_enricher=_make_enricher(),
+    result = await _run_process_site(
+        client,
         process_device=AsyncMock(
             return_value=("d1", {"id": "d1", "macAddress": "aa:bb:cc:dd:ee:ff"}, {})
         ),
         fetch_device_details=AsyncMock(return_value=("d1", None, None)),
-        model_to_dict=_model_to_dict,
         semaphore=asyncio.Semaphore(3),
     )
     assert entered == {"devices", "clients", "legacy"}
     assert result.source == "v1"
 
-    # WAN sequence number must be allocated AFTER acquiring the semaphore permit.
+
+@pytest.mark.asyncio
+async def test_async_fetch_site_legacy_sequences_wan_after_permit() -> None:
+    """WAN sequence number is allocated only after acquiring the read permit."""
+    client = _make_network_client()
     sem = asyncio.Semaphore(1)
     seq = 0
 
@@ -770,10 +768,8 @@ async def test_async_process_site_overlaps_reads_and_sequences_wan() -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_process_site_v1_500_legacy_failure_and_v1_403_drains_legacy() -> (
-    None
-):
-    """v1 500 + legacy error re-raises v1 error; v1 403 cancels and drains legacy."""
+async def test_async_process_site_v1_500_legacy_error_raises_v1_error() -> None:
+    """v1 HTTP 500 combined with legacy failure re-raises the original v1 error."""
     client = _make_network_client()
     v1_500 = UniFiResponseError("500", status_code=HTTPStatus.INTERNAL_SERVER_ERROR)
     legacy_err = RuntimeError("legacy down")
@@ -781,26 +777,15 @@ async def test_async_process_site_v1_500_legacy_failure_and_v1_403_drains_legacy
     client.devices.get_legacy_site_devices.side_effect = legacy_err
 
     with pytest.raises(UniFiResponseError) as exc_info:
-        await async_process_site(
-            network_client=client,
-            site_id="s1",
-            legacy_site_name="default",
-            device_legacy_seqs={},
-            next_wan_seq=lambda: 1,
-            aliases={},
-            legacy_fallback_sites=set(),
-            legacy_wan_failures={},
-            reuse_previous_wans=lambda _sid, _devs: None,
-            speedtest=DeviceSpeedtestHelper(),
-            legacy_enricher=_make_enricher(),
-            process_device=AsyncMock(),
-            fetch_device_details=AsyncMock(),
-            model_to_dict=_model_to_dict,
-        )
+        await _run_process_site(client)
     assert exc_info.value is v1_500
     assert exc_info.value.__cause__ is legacy_err
 
-    # When v1 fails with 403 while legacy is in flight, legacy is cancelled and drained.
+
+@pytest.mark.asyncio
+async def test_async_process_site_v1_403_cancels_and_drains_legacy() -> None:
+    """When v1 fails with 403 while legacy is in flight, legacy drains cleanly."""
+    client = _make_network_client()
     legacy_started = asyncio.Event()
     legacy_drained = False
 
@@ -823,22 +808,7 @@ async def test_async_process_site_v1_500_legacy_failure_and_v1_403_drains_legacy
     client.devices.get_legacy_site_devices.side_effect = _slow_legacy
 
     with pytest.raises(UniFiResponseError) as forbidden_info:
-        await async_process_site(
-            network_client=client,
-            site_id="s1",
-            legacy_site_name="default",
-            device_legacy_seqs={},
-            next_wan_seq=lambda: 2,
-            aliases={},
-            legacy_fallback_sites=set(),
-            legacy_wan_failures={},
-            reuse_previous_wans=lambda _sid, _devs: None,
-            speedtest=DeviceSpeedtestHelper(),
-            legacy_enricher=_make_enricher(),
-            process_device=AsyncMock(),
-            fetch_device_details=AsyncMock(),
-            model_to_dict=_model_to_dict,
-        )
+        await _run_process_site(client, next_wan_seq=lambda: 2)
     assert forbidden_info.value.status_code == HTTPStatus.FORBIDDEN
     assert legacy_drained is True
 
@@ -975,21 +945,11 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
             semaphore=sem,
         )
 
-    result = await async_process_site(
-        network_client=client,
-        site_id="s1",
-        legacy_site_name="default",
-        device_legacy_seqs={},
-        next_wan_seq=lambda: 1,
-        aliases={},
-        legacy_fallback_sites=set(),
-        legacy_wan_failures={},
-        reuse_previous_wans=lambda _sid, _devs: None,
+    result = await _run_process_site(
+        client,
         speedtest=speedtest,
-        legacy_enricher=_make_enricher(),
         process_device=_process_device,
         fetch_device_details=_fetch_details,
-        model_to_dict=_model_to_dict,
         semaphore=sem,
     )
 

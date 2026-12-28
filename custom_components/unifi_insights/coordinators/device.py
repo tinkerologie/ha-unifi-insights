@@ -60,7 +60,6 @@ from custom_components.unifi_insights.topology import (
 )
 
 from .base import CommandFailure, UnifiInsightsBaseCoordinator, async_execute_command
-from .config import DEFAULT_NETWORK_READ_CONCURRENCY
 from .config_sections import verified_legacy_site_name
 from .device_fetch import (
     MAX_STATS_REUSE_POLLS,
@@ -71,9 +70,6 @@ from .device_fetch import (
     async_gather_settled,
     async_process_device,
     async_process_site,
-    fill_missing_stat,
-    legacy_system_stats,
-    merge_legacy_system_stats,
 )
 from .device_inventory import (
     NetworkInventoryEvidence,
@@ -211,11 +207,6 @@ def require_power_cyclable_port(
             },
         )
     return port
-
-
-_fill_missing_stat = fill_missing_stat
-_legacy_system_stats = legacy_system_stats
-_merge_legacy_system_stats = merge_legacy_system_stats
 
 
 def _seed_outlet_overrides(device: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -878,9 +869,6 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         # details interval rather than the faster statistics poll.
         self._radio_details_last_attempt: dict[tuple[str, str], float] = {}
         self._details_semaphore = asyncio.Semaphore(DEVICE_DETAILS_CONCURRENCY)
-        self._fallback_read_semaphore = asyncio.Semaphore(
-            DEFAULT_NETWORK_READ_CONCURRENCY
-        )
         # Successful outlet writes the controller has not reported back yet
         # (#376), committed at snapshot publication.
         self._pending_outlet_writes: dict[PendingOutletKey, PendingOutletWrite] = {}
@@ -908,12 +896,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
     @property
     def network_read_semaphore(self) -> asyncio.Semaphore:
         """Return the entry's shared budget for individual Network reads."""
-        semaphore = getattr(self.config_coordinator, "network_read_semaphore", None)
-        return (
-            semaphore
-            if isinstance(semaphore, asyncio.Semaphore)
-            else self._fallback_read_semaphore
-        )
+        return self.config_coordinator.network_read_semaphore
 
     def arm_startup_overlap(
         self,

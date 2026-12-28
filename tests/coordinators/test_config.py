@@ -3742,7 +3742,6 @@ class TestConcurrentConfigRefresh:
             assert not before["sites"]
             assert list(view.sites) == ["default"]
             assert view.legacy_site_names == {"default": "default"}
-            assert not view.legacy_mapping_failed
             with pytest.raises(TypeError):
                 view.sites["default"]["name"] = "changed"  # type: ignore[index]
             with pytest.raises(TypeError):
@@ -3754,14 +3753,12 @@ class TestConcurrentConfigRefresh:
         client.sites.get_legacy_all.side_effect = UniFiConnectionError("down")
         fallback = config.arm_startup_site_handoff()
         await config._async_update_data()
-        assert fallback.result().legacy_mapping_failed
         assert fallback.result().legacy_site_names == view.legacy_site_names
         client.sites.get_all.return_value = []
         empty = config.arm_startup_site_handoff()
         await config._async_update_data()
         assert not empty.result().sites
         assert not empty.result().legacy_site_names
-        assert not empty.result().legacy_mapping_failed
         assert handoff.result() is view
 
     async def test_handoff_aborted(

@@ -475,11 +475,48 @@ async def test_access_closes_once_after_its_coordinator() -> None:
     ]
 
 
-async def test_device_shares_the_entry_network_read_budget(startup: Startup) -> None:
-    """Device exposes Config's semaphore instead of creating another one."""
+async def test_device_shares_the_entry_network_read_budget(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, startup: Startup
+) -> None:
+    """Device shares Config's semaphore and completes startup on a budget of 1."""
     assert (
         startup.device.network_read_semaphore is startup.config.network_read_semaphore
     )
+
+    budget = asyncio.Semaphore(1)
+    tight_config = UnifiInsightsConfigCoordinator(
+        hass=hass,
+        network_client=startup.client,
+        protect_client=None,
+        entry=mock_config_entry,
+        network_semaphore=budget,
+    )
+    tight_device = UnifiInsightsDeviceCoordinator(
+        hass=hass,
+        network_client=startup.client,
+        protect_client=None,
+        entry=mock_config_entry,
+        config_coordinator=tight_config,
+    )
+    assert tight_device.network_read_semaphore is budget
+
+    await _finish(
+        asyncio.create_task(
+            async_refresh_initial_data(
+                tight_config,
+                tight_device,
+                [],
+                access=AccessStartup(),
+            )
+        )
+    )
+    await tight_device.async_refresh()
+
+    assert tight_config.last_update_success
+    assert tight_device.last_update_success
+    assert GATEWAY_ID in tight_device.data["devices"][SITE]
+    await tight_device.async_shutdown()
+    await tight_config.async_shutdown()
 
 
 async def test_later_refreshes_read_the_published_config(startup: Startup) -> None:
