@@ -383,7 +383,6 @@ async def async_fetch_site_legacy_devices(
     site_id: str,
     legacy_site_name: str | None,
     next_wan_seq: Callable[[], int],
-    v1_devices_error: UniFiResponseError | None,
     semaphore: asyncio.Semaphore | None = None,
 ) -> SiteLegacyFetchResult:
     """Fetch classic ``/stat/device`` records for one site with WAN sequencing."""
@@ -407,11 +406,6 @@ async def async_fetch_site_legacy_devices(
             legacy_site_name,
             err,
         )
-        if v1_devices_error is not None:
-            # Both v1 and legacy failed. Re-raise the v1 error so the
-            # refresh fails and the previous device state is kept,
-            # rather than wiping the device registry with empty data.
-            raise v1_devices_error from err
         return SiteLegacyFetchResult(devices=[], failed=True, seq=legacy_seq, error=err)
 
     return SiteLegacyFetchResult(devices=legacy_devices, failed=False, seq=legacy_seq)
@@ -736,7 +730,6 @@ async def async_process_site(
                 site_id=site_id,
                 legacy_site_name=legacy_site_name,
                 next_wan_seq=next_wan_seq,
-                v1_devices_error=None,
                 semaphore=semaphore,
             ),
         )

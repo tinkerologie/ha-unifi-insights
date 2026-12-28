@@ -353,7 +353,6 @@ async def test_async_fetch_site_legacy_devices() -> None:
         site_id="s1",
         legacy_site_name=None,
         next_wan_seq=next_seq,
-        v1_devices_error=None,
     )
     assert (skipped.devices, skipped.failed, skipped.seq) == ([], False, 0)
     assert seq_calls == 0
@@ -364,21 +363,10 @@ async def test_async_fetch_site_legacy_devices() -> None:
         site_id="s1",
         legacy_site_name="default",
         next_wan_seq=next_seq,
-        v1_devices_error=None,
     )
     assert soft_fail.failed is True
     assert soft_fail.seq == 1
-
-    v1_err = UniFiResponseError("500", status_code=500)
-    with pytest.raises(UniFiResponseError) as exc_info:
-        await async_fetch_site_legacy_devices(
-            network_client=client,
-            site_id="s1",
-            legacy_site_name="default",
-            next_wan_seq=next_seq,
-            v1_devices_error=v1_err,
-        )
-    assert exc_info.value is v1_err
+    assert isinstance(soft_fail.error, RuntimeError)
 
 
 @pytest.mark.asyncio
@@ -767,7 +755,6 @@ async def test_async_process_site_overlaps_reads_and_sequences_wan() -> None:
             site_id="s1",
             legacy_site_name="default",
             next_wan_seq=_next_seq,
-            v1_devices_error=None,
             semaphore=sem,
         )
     )
@@ -1011,32 +998,6 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
     assert seen_speedtest_mid_wave == [False, False]
     assert "speedtest" in result.devices["gw1"]
     assert "speedtest_by_wan" in result.devices["gw1"]
-
-    # Compare reconciled output against direct async_reconcile_site_gateways().
-    direct_helper = DeviceSpeedtestHelper()
-    direct_device = dict(gw_v1)
-    direct_client = _make_network_client()
-    direct_client.speedtest.get_history.return_value = [v2_record]
-    await direct_helper.async_reconcile_site_gateways(
-        network_client=direct_client,
-        site_id="s1",
-        legacy_site_name="default",
-        devices=[direct_device],
-        legacy_device_for=lambda _d: dict(gw_legacy),
-        semaphore=sem,
-    )
-    assert result.devices["gw1"]["speedtest"] == direct_device["speedtest"]
-    assert (
-        result.devices["gw1"]["speedtest_by_wan"] == direct_device["speedtest_by_wan"]
-    )
-    # Also verify non-gateway early return on async_reconcile_site_gateways.
-    await direct_helper.async_reconcile_site_gateways(
-        network_client=direct_client,
-        site_id="s1",
-        legacy_site_name=None,
-        devices=[{"id": "sw1"}],
-        legacy_device_for=lambda _d: None,
-    )
 
 
 @pytest.mark.asyncio

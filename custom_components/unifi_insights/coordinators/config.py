@@ -105,7 +105,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # Shared by the Network readers for one config entry, never by nested gathers.
-DEFAULT_NETWORK_READ_CONCURRENCY: Final = 6
+DEFAULT_NETWORK_READ_CONCURRENCY: Final = 16
 
 # Rule sections fetched through async_fetch_site_rule_section, in fetch order.
 _RULE_SECTIONS: tuple[str, ...] = (

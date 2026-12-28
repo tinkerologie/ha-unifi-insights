@@ -266,42 +266,6 @@ class DeviceSpeedtestHelper:
             else:
                 device.pop("speedtest_by_wan", None)
 
-    async def async_reconcile_site_gateways(
-        self,
-        *,
-        network_client: UniFiNetworkClient,
-        site_id: str,
-        legacy_site_name: str | None,
-        devices: list[dict[str, Any]],
-        legacy_device_for: Callable[[dict[str, Any]], dict[str, Any] | None],
-        semaphore: asyncio.Semaphore | None = None,
-    ) -> None:
-        """Fetch v2 history and reconcile gateway-wide and per-WAN speedtests."""
-        gateway_devices = [
-            device
-            for device in devices
-            if is_gateway_for_speedtest(device, legacy_device_for(device))
-        ]
-        if not gateway_devices:
-            return
-        v2_records = (
-            await self.async_fetch_v2_history(
-                network_client,
-                site_id,
-                legacy_site_name,
-                semaphore=semaphore,
-            )
-            if legacy_site_name is not None
-            else None
-        )
-        self.reconcile_site_gateways(
-            site_id=site_id,
-            legacy_site_name=legacy_site_name,
-            gateway_devices=gateway_devices,
-            legacy_device_for=legacy_device_for,
-            v2_records=v2_records,
-        )
-
     async def async_poll_until_advanced(
         self,
         *,
