@@ -107,7 +107,10 @@ from .coordinators import (
     UnifiInsightsProtectCoordinator,
     UnifiInsightsSiteManagerCoordinator,
 )
-from .coordinators.access import UnifiInsightsAccessCoordinator
+from .coordinators.access import (
+    UnifiInsightsAccessCoordinator,
+    resolve_access_namespace,
+)
 from .coordinators.drive import drive_active_child_identifiers, drive_ready_signal
 from .coordinators.innerspace import floor_plan_has_device
 from .coordinators.mobility import (
@@ -118,6 +121,11 @@ from .coordinators.mobility import (
 from .coordinators.site_manager import (
     async_acquire_site_manager,
     async_release_site_manager,
+)
+from .coordinators.startup import (
+    AccessStartup,
+    async_close_access,
+    async_refresh_initial_data,
 )
 from .data_transforms import nested_dict, tracked_client_macs
 from .data_transforms import normalize_mac as canonical_mac
@@ -886,22 +894,41 @@ async def async_setup_entry(
         )
         entry.async_on_unload(drive_coordinator.async_shutdown)
 
-    # Fetch initial data - config first, then device/protect/innerspace/drive.
+    # Access identities need the console namespace. An entry that has one sets
+    # Access up fully during the refreshes below; otherwise only the probe runs
+    # there, and the coordinator waits for the console identity.
+    access = AccessStartup()
+    prepare_access: Callable[[], Coroutine[Any, Any, object]] | None = None
+    if is_local and entry.data.get(CONF_ACCESS_TOKEN):
+        prepare_access = partial(
+            _async_connect_access
+            if resolve_access_namespace(entry) is None
+            else _async_setup_access,
+            hass,
+            entry,
+            websession,
+            verify_ssl=verify_ssl,
+            access=access,
+        )
+
+    # Fetch initial data together; config stays the mandatory gate.
     _LOGGER.debug("Fetching initial data from coordinators")
     try:
-        await config_coordinator.async_config_entry_first_refresh()
-
-        # Device coordinator needs sites from config coordinator
-        refresh_tasks = [device_coordinator.async_config_entry_first_refresh()]
-        if protect_coordinator:
-            refresh_tasks.append(protect_coordinator.async_config_entry_first_refresh())
-        if innerspace_coordinator:
-            refresh_tasks.append(
-                innerspace_coordinator.async_config_entry_first_refresh()
-            )
-        if drive_coordinator:
-            refresh_tasks.append(drive_coordinator.async_config_entry_first_refresh())
-        await asyncio.gather(*refresh_tasks)
+        await async_refresh_initial_data(
+            config_coordinator,
+            device_coordinator,
+            [
+                coordinator
+                for coordinator in (
+                    protect_coordinator,
+                    innerspace_coordinator,
+                    drive_coordinator,
+                )
+                if coordinator is not None
+            ],
+            access=access,
+            prepare_access=prepare_access,
+        )
     except BaseException:
         if drive_client is not None:
             await _async_close_drive(drive_client)
@@ -1006,15 +1033,9 @@ async def async_setup_entry(
         await protect_coordinator.async_start_websocket()
         entry.async_on_unload(protect_coordinator.async_stop_websocket)
 
-    access_client: UniFiAccessClient | None = None
-    access_coordinator: UnifiInsightsAccessCoordinator | None = None
-    if is_local and entry.data.get(CONF_ACCESS_TOKEN):
-        access_client, access_coordinator = await _async_setup_access(
-            hass,
-            entry,
-            websession,
-            verify_ssl=verify_ssl,
-        )
+    if access.client is not None and access.coordinator is None:
+        await _async_start_access(hass, entry, access, access.client)
+    access_coordinator = access.coordinator
 
     site_manager_fingerprint: str | None = None
     site_manager_coordinator: UnifiInsightsSiteManagerCoordinator | None = None
@@ -1055,7 +1076,7 @@ async def async_setup_entry(
             innerspace_probe=innerspace_probe_record,
             site_manager_fingerprint=site_manager_fingerprint,
             mobility_coordinator=mobility_coordinator,
-            access_client=access_client,
+            access_client=access.client,
             access_coordinator=access_coordinator,
             drive_client=drive_client,
             drive_coordinator=drive_coordinator,
@@ -1133,6 +1154,7 @@ async def _async_setup_access(
     session: ClientSession,
     *,
     verify_ssl: bool,
+    access: AccessStartup | None = None,
 ) -> tuple[UniFiAccessClient | None, UnifiInsightsAccessCoordinator | None]:
     """
     Set up optional Access without changing the existing application gate.
@@ -1142,73 +1164,91 @@ async def _async_setup_access(
     and unsupported or unexpected probe answers close the client. A 401 during
     the first refresh also closes it.
     """
-    client: UniFiAccessClient | None = None
+    access = access or AccessStartup()
+    await _async_connect_access(
+        hass, entry, session, verify_ssl=verify_ssl, access=access
+    )
+    if access.client is not None:
+        await _async_start_access(hass, entry, access, access.client)
+    return access.client, access.coordinator
+
+
+async def _async_connect_access(
+    _hass: HomeAssistant,
+    entry: UnifiInsightsConfigEntry,
+    session: ClientSession,
+    *,
+    verify_ssl: bool,
+    access: AccessStartup,
+) -> None:
+    """Create and probe the Access client; keep it only if Access may be used."""
+    # Cleanup also runs if a later setup step fails. HA runs on_unload callbacks
+    # as concurrent tasks, so the close must follow the coordinator shutdown
+    # inside one coroutine rather than as a separate callback.
+    entry.async_on_unload(access.async_close)
     try:
-        client = UniFiAccessClient(
+        access.client = UniFiAccessClient(
             token=entry.data[CONF_ACCESS_TOKEN],
             host=entry.data.get(CONF_HOST, DEFAULT_API_HOST),
             port=entry.data.get(CONF_ACCESS_PORT, DEFAULT_ACCESS_PORT),
             verify_ssl=verify_ssl,
             session=session,
         )
-        result = await async_probe_access(client)
-        if result.status not in (
-            ProbeStatus.AVAILABLE,
-            ProbeStatus.EMPTY,
-            ProbeStatus.UNREACHABLE,
-        ):
-            _LOGGER.warning(
-                "UniFi Access is unavailable (%s); other applications remain active",
-                result.status,
-            )
-            await _async_close_access(client)
-            return None, None
+        result = await async_probe_access(access.client)
+    except UniFiError as err:
+        await _async_abandon_access(access, err)
+        return
+    if result.status not in (
+        ProbeStatus.AVAILABLE,
+        ProbeStatus.EMPTY,
+        ProbeStatus.UNREACHABLE,
+    ):
+        _LOGGER.warning(
+            "UniFi Access is unavailable (%s); other applications remain active",
+            result.status,
+        )
+        await access.async_close()
+
+
+async def _async_start_access(
+    hass: HomeAssistant,
+    entry: UnifiInsightsConfigEntry,
+    access: AccessStartup,
+    client: UniFiAccessClient,
+) -> None:
+    """Create the Access coordinator, once the console namespace is settled."""
+    try:
         coordinator = UnifiInsightsAccessCoordinator(hass, entry, client)
+        access.coordinator = coordinator
         # Not async_config_entry_first_refresh: that raises on failure and would
         # discard the coordinator. The failed snapshot stays empty and unavailable.
         await coordinator.async_refresh()
-        if coordinator.auth_failed:
-            await _async_close_access(client)
-            return None, None
-        if not coordinator.last_update_success and coordinator.namespace is None:
-            # Entities need a namespace-backed listener to poll and recover.
-            _LOGGER.warning(
-                "UniFi Access is unavailable and has no console identity; "
-                "other applications remain active"
-            )
-            await _async_close_access(client)
-            return None, None
-        if not coordinator.last_update_success:
-            _LOGGER.warning(
-                "UniFi Access is unreachable at startup; its door entities appear "
-                "when the console responds"
-            )
-
-        # Cleanup also runs if platform forwarding subsequently fails. HA runs
-        # on_unload callbacks as concurrent tasks, so the close must follow the
-        # shutdown inside one coroutine rather than as a separate callback.
-        async def _async_teardown_access() -> None:
-            await coordinator.async_shutdown()
-            await _async_close_access(client)
-
-        entry.async_on_unload(_async_teardown_access)
     except UniFiError as err:
+        await _async_abandon_access(access, err)
+        return
+    if coordinator.auth_failed:
+        await access.async_close()
+    elif not coordinator.last_update_success and coordinator.namespace is None:
+        # Entities need a namespace-backed listener to poll and recover.
         _LOGGER.warning(
-            "UniFi Access setup failed (%s); other applications remain active",
-            type(err).__name__,
+            "UniFi Access is unavailable and has no console identity; "
+            "other applications remain active"
         )
-        if client is not None:
-            await _async_close_access(client)
-        return None, None
-    return client, coordinator
+        await access.async_close()
+    elif not coordinator.last_update_success:
+        _LOGGER.warning(
+            "UniFi Access is unreachable at startup; its door entities appear "
+            "when the console responds"
+        )
 
 
-async def _async_close_access(client: UniFiAccessClient) -> None:
-    """Close the optional client without exposing secrets or blocking teardown."""
-    try:
-        await client.close()
-    except Exception as err:
-        _LOGGER.debug("Error closing Access client (%s)", type(err).__name__)
+async def _async_abandon_access(access: AccessStartup, err: UniFiError) -> None:
+    """Give up on optional Access after an unexpected client error."""
+    _LOGGER.warning(
+        "UniFi Access setup failed (%s); other applications remain active",
+        type(err).__name__,
+    )
+    await access.async_close()
 
 
 async def _async_close_innerspace(client: UniFiInnerSpaceClient) -> None:
@@ -1302,7 +1342,7 @@ async def async_unload_entry(
             await data.access_coordinator.async_shutdown()
         await async_unload_access_webhook(hass, entry)
         if data.access_client:
-            await _async_close_access(data.access_client)
+            await async_close_access(data.access_client)
         # Stop the WebSocket (and await its background task) *before*
         # closing the client below - stopping it after would leave the
         # loop trying to use an already-closed session for whatever

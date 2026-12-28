@@ -60,6 +60,7 @@ from custom_components.unifi_insights.topology import (
 )
 
 from .base import CommandFailure, UnifiInsightsBaseCoordinator, async_execute_command
+from .config_sections import verified_legacy_site_name
 from .device_fetch import (
     MAX_STATS_REUSE_POLLS,
     LegacySiteEnricher,
@@ -98,7 +99,7 @@ if TYPE_CHECKING:
         OfficialPortDetails,
     )
 
-    from .config import UnifiInsightsConfigCoordinator
+    from .config import StartupSiteView, UnifiInsightsConfigCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -796,6 +797,13 @@ def outlet_payload_is_safe(
     return True
 
 
+class StartupOverlap(NamedTuple):
+    """What one Device refresh needs to run while Config is still refreshing."""
+
+    site_handoff: asyncio.Future[StartupSiteView]
+    commit_gate: asyncio.Future[None]
+
+
 class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
     """
     Coordinator for fast-changing device data (30 second updates).
@@ -830,6 +838,9 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             adaptive_backoff=True,
         )
         self.config_coordinator = config_coordinator
+        # Armed for the first refresh only; the view lives for that refresh.
+        self._startup_overlap: StartupOverlap | None = None
+        self._startup_view: StartupSiteView | None = None
         # Track sites operating on legacy fallback to avoid spamming the log
         self._legacy_fallback_sites: set[str] = set()
         # Inventory evidence is committed together with the published snapshot.
@@ -890,6 +901,48 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         }
 
     @property
+    def network_read_semaphore(self) -> asyncio.Semaphore:
+        """Return the entry's shared budget for individual Network reads."""
+        return self.config_coordinator.network_read_semaphore
+
+    def arm_startup_overlap(
+        self,
+        site_handoff: asyncio.Future[StartupSiteView],
+        commit_gate: asyncio.Future[None],
+    ) -> None:
+        """
+        Let the next refresh, and only that one, overlap Config's first refresh.
+
+        It reads its sites from ``site_handoff`` instead of the config
+        coordinator, which has published nothing yet, and publishes nothing
+        before ``commit_gate`` resolves. The caller resolves the gate once
+        Config has succeeded, or cancels the refresh.
+        """
+        self._startup_overlap = StartupOverlap(site_handoff, commit_gate)
+
+    async def _async_take_startup_view(
+        self, overlap: StartupOverlap
+    ) -> StartupSiteView | None:
+        """Return Config's private site view, or None to read its published data."""
+        # Unlike a plain await, this does not cancel the future with this task,
+        # and does not take a cancelled future for a cancelled refresh.
+        await asyncio.wait([overlap.site_handoff])
+        if not overlap.site_handoff.cancelled():
+            return overlap.site_handoff.result()
+        # Config ended without a view. If it failed, the startup owner cancels
+        # this refresh here; otherwise its published sites are complete.
+        await overlap.commit_gate
+        return None
+
+    def _get_site(self, site_id: str) -> dict[str, Any] | None:
+        """Return a site from the startup view while one is in use, else Config."""
+        if self._startup_view is None:
+            return self.config_coordinator.get_site(site_id)
+        # The site readers accept only a real dict, not the view's read-only map.
+        site = self._startup_view.sites.get(site_id)
+        return None if site is None else dict(site)
+
+    @property
     def v2_speedtest_supported(self) -> bool | None:
         """Return whether v2 per-WAN speedtest history is supported, or None."""
         return self._speedtest.v2_supported
@@ -929,6 +982,12 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
     def _resolve_gateway_legacy_site_name(self, site_id: str) -> str | None:
         """Resolve a classic site name via ConfigCoordinator's ADR-010 rule."""
+        if self._startup_view is not None:
+            # The same order as resolve_legacy_site_name: verified name first.
+            name = verified_legacy_site_name(
+                self._get_site(site_id)
+            ) or self._startup_view.legacy_site_names.get(site_id)
+            return name if name and name.strip() else None
         try:
             return self.config_coordinator.resolve_legacy_site_name(
                 site_id, verified_only=False
@@ -938,6 +997,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
     async def async_shutdown(self) -> None:
         """Cancel active watchers/fast-pollers and clear state before shutdown."""
+        self._startup_overlap = None
         await self._gateway_wan_poller.async_shutdown()
         await self._speedtest.async_shutdown(self._publish_speedtest_in_progress)
         await super().async_shutdown()
@@ -1504,7 +1564,7 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
         """
         return await async_process_device(
             network_client=self.network_client,
-            get_site=self.config_coordinator.get_site,
+            get_site=self._get_site,
             site_id=site_id,
             device_dict=device_dict,
             clients=clients,
@@ -1572,9 +1632,17 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch device data from API."""
+        overlap, self._startup_overlap = self._startup_overlap, None
         try:
+            if overlap is not None:
+                self._startup_view = await self._async_take_startup_view(overlap)
+            view = self._startup_view
             # Get site IDs from config coordinator
-            site_ids = self.config_coordinator.get_site_ids()
+            site_ids = (
+                self.config_coordinator.get_site_ids()
+                if view is None
+                else list(view.sites)
+            )
 
             # Drop data for sites no longer polled so their entities stop
             # reporting last-known values. Site-level fetch failures below
@@ -1619,6 +1687,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
                 _LOGGER.debug(
                     "Device coordinator: No sites available from config coordinator"
                 )
+                if overlap is not None:
+                    await overlap.commit_gate
                 self._available = True
                 self._pending_outlet_writes = {}
                 self._pending_led_writes = {}
@@ -1648,7 +1718,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             # The config coordinator's published mapping (ADR-010), not a
             # classic site lookup of our own: last-good during a lookup
             # outage, pruned to the selected sites.
-            legacy_site_names = self.config_coordinator.legacy_site_names
+            legacy_site_names = (
+                self.config_coordinator.legacy_site_names
+                if view is None
+                else view.legacy_site_names
+            )
 
             # Process all sites in parallel
             fallback_published_seqs = self._gateway_wan_poller.published_seqs_snapshot()
@@ -1844,6 +1918,11 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             }
             self._speedtest.prune_devices(polled_device_keys)
 
+            if overlap is not None:
+                # Hold everything visible outside this refresh (the snapshot,
+                # registry cleanup, the WAN timer) until Config has succeeded.
+                await overlap.commit_gate
+
             self._available = True
             self._pending_outlet_writes = pending_outlet_writes
             self._pending_led_writes = pending_led_writes
@@ -1889,6 +1968,8 @@ class UnifiInsightsDeviceCoordinator(UnifiInsightsBaseCoordinator):
             raise
         except Exception as err:
             self._handle_generic_error(err)
+        finally:
+            self._startup_view = None
 
         # Should never reach here due to raises above
         return self.data  # pragma: no cover
