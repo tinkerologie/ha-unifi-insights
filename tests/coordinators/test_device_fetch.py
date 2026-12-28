@@ -659,6 +659,28 @@ async def test_async_process_site_v1_empty_legacy_marks_unverified() -> None:
 
 
 @pytest.mark.asyncio
+async def test_async_process_site_id_less_device_publishes_no_wan_interfaces() -> None:
+    """A device without an id is never keyed into the published WAN interfaces."""
+    client = _make_network_client()
+    client.devices.get_all.return_value = [
+        {"macAddress": "aa:bb:cc:dd:ee:01"},
+        {"id": "gw", "macAddress": "aa:bb:cc:dd:ee:02"},
+    ]
+    client.devices.get_legacy_site_devices.return_value = [
+        {"_id": "leg1", "mac": "aa:bb:cc:dd:ee:01", "wan1": {"ifname": "eth7"}},
+        {"_id": "leg2", "mac": "aa:bb:cc:dd:ee:02", "wan1": {"ifname": "eth8"}},
+    ]
+
+    result = await _run_process_site(
+        client,
+        process_device=AsyncMock(return_value=("gw", {"id": "gw"}, {})),
+        fetch_device_details=AsyncMock(return_value=("gw", None, None)),
+    )
+
+    assert result.wan_interfaces == {"gw": {"WAN1": "eth8"}}
+
+
+@pytest.mark.asyncio
 async def test_async_process_site_v1_500_empty_legacy_raises() -> None:
     """Empty legacy list on v1 HTTP 500 re-raises v1 error instead of wiping data."""
     client = _make_network_client()

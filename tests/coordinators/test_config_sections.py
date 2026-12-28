@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unifi_official_api import UniFiAuthenticationError
+from unifi_official_api import UniFiAuthenticationError, UniFiTimeoutError
 from unifi_official_api.network.models.report import SiteReportBucket
 from unifi_official_api.network.models.stats import StatsSeries, StatsSeriesBucket
 
@@ -25,6 +25,7 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     async_call_site_report,
     async_fetch_site_internet_activity,
     async_fetch_site_modern_internet_activity,
+    async_gather_reads,
     async_update_site_internet_activity,
     is_predefined_firewall_rule,
     map_legacy_stats_site_ids,
@@ -1070,3 +1071,32 @@ async def test_modern_periods_overlap_with_independent_denial_flags() -> None:
     assert periods == {"DAY", "WEEK", "MONTH"}
     assert result.status["reason"] == "permission_denied"
     assert list(result.status["counts"]) == ["DAY", "WEEK"]
+
+
+@pytest.mark.parametrize("with_auth_error", [False, True])
+@pytest.mark.asyncio
+async def test_async_gather_reads_drains_siblings_and_prefers_reauth(
+    *,
+    with_auth_error: bool,
+) -> None:
+    """A failed read waits for its siblings, and only reauth outranks it."""
+    timeout = UniFiTimeoutError("read timed out")
+    denied = UniFiAuthenticationError("denied", status_code=401)
+    finished: list[str] = []
+
+    async def fail(err: Exception) -> None:
+        raise err
+
+    async def slow() -> None:
+        await asyncio.sleep(0)
+        finished.append("slow")
+
+    reads = [fail(timeout), slow()]
+    if with_auth_error:
+        reads.append(fail(denied))
+
+    with pytest.raises((UniFiTimeoutError, UniFiAuthenticationError)) as raised:
+        await async_gather_reads(*reads)
+
+    assert raised.value is (denied if with_auth_error else timeout)
+    assert finished == ["slow"]
