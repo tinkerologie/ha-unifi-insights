@@ -132,23 +132,26 @@ async def _setup_access_directly(hass, entry, client):
 
 
 @pytest.mark.parametrize(
-    "doors_side_effect",
+    ("doors_side_effect", "devices_side_effect"),
     [
         # The probe itself is unreachable.
-        UniFiConnectionError("Unavailable"),
-        UniFiResponseError("Busy", status_code=503),
-        # The probe answers, then the first refresh loses the console.
-        [DOORS, UniFiConnectionError("Unavailable")],
+        (UniFiConnectionError("Unavailable"), None),
+        (UniFiResponseError("Busy", status_code=503), None),
+        # The probe answers (seeding doors), then the first refresh loses the console.
+        (None, UniFiConnectionError("Unavailable")),
     ],
     ids=["probe-unreachable", "probe-server-error", "first-fetch-unreachable"],
 )
 async def test_transient_access_outage_keeps_coordinator_for_recovery(
-    hass, mock_config_entry, doors_side_effect
+    hass, mock_config_entry, doors_side_effect, devices_side_effect
 ):
     """An outage at startup keeps the failed coordinator and its client open."""
     _add_access_entry(hass, mock_config_entry)
     client = _client(doors=DOORS, devices=DEVICES)
-    client.doors.get_all.side_effect = doors_side_effect
+    if doors_side_effect is not None:
+        client.doors.get_all.side_effect = doors_side_effect
+    if devices_side_effect is not None:
+        client.devices.get_all.side_effect = devices_side_effect
 
     client_out, coordinator = await _setup_access_directly(
         hass, mock_config_entry, client
@@ -180,16 +183,37 @@ async def test_access_token_rejected_after_probe_closes_client(hass, mock_config
     """A token rejected by the first read is permanent, so Access is closed."""
     _add_access_entry(hass, mock_config_entry)
     client = _client(doors=DOORS, devices=DEVICES)
-    client.doors.get_all.side_effect = [
-        DOORS,
-        UniFiAuthenticationError("Rejected", status_code=401),
-    ]
+    client.devices.get_all.side_effect = UniFiAuthenticationError(
+        "Rejected", status_code=401
+    )
 
     assert await _setup_access_directly(hass, mock_config_entry, client) == (
         None,
         None,
     )
+    client.doors.get_all.assert_awaited_once()
     client.close.assert_awaited_once()
+
+
+async def test_access_setup_reuses_probed_doors_on_first_refresh(
+    hass, mock_config_entry
+):
+    """Doors fetched by the Access probe are reused on the first refresh."""
+    _add_access_entry(hass, mock_config_entry)
+    client = _client(doors=DOORS, devices=DEVICES)
+
+    client_out, coordinator = await _setup_access_directly(
+        hass, mock_config_entry, client
+    )
+
+    assert client_out is client
+    assert coordinator is not None
+    assert coordinator.last_update_success
+    assert set(coordinator.data["doors"]) == {door.id for door in DOORS}
+    client.doors.get_all.assert_awaited_once()
+    client.devices.get_all.assert_awaited_once()
+    client.emergency.get.assert_awaited_once()
+    client.close.assert_not_awaited()
 
 
 async def test_empty_access_console_is_retained_without_entities(

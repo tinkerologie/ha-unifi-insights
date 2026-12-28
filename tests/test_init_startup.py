@@ -13,8 +13,9 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from unifi_official_api import UniFiAuthenticationError, UniFiConnectionError
-from unifi_official_api.drive import DriveStorageInfo
+from unifi_official_api.drive import DriveStorageInfo, DriveSystemInfo
 from unifi_official_api.innerspace import InnerSpaceProject, InnerSpaceProjectIdentity
+from unifi_official_api.protect.models import NVR
 
 from custom_components.unifi_insights import async_setup_entry
 from custom_components.unifi_insights.const import CONF_ACCESS_TOKEN, CONF_CONSOLE_ID
@@ -341,3 +342,31 @@ async def test_failure_is_never_an_exception_group(
         await _finish(async_setup_entry(hass, console.entry))
 
     console.assert_clients_closed_once()
+
+
+async def test_setup_reuses_probed_seeds_and_cached_nvr_host_id(
+    hass: HomeAssistant,
+    console: Console,
+    mock_protect_client: MagicMock,
+    mock_innerspace_client: MagicMock,
+    mock_drive_client: MagicMock,
+) -> None:
+    """Probed Protect, InnerSpace, Drive, Access payloads and NVR ID are reused."""
+    console.add_entry(hass, console_id=NAMESPACE)
+    mock_protect_client.nvr.get = AsyncMock(
+        return_value=NVR.model_validate({"id": "nvr-cached-1", "name": "UNVR"})
+    )
+    mock_drive_client.get_system_info = AsyncMock(
+        return_value=DriveSystemInfo(name="unas")
+    )
+    console.release()
+
+    assert await _finish(hass.config_entries.async_setup(console.entry.entry_id))
+
+    mock_protect_client.cameras.get_all_result.assert_awaited_once()
+    mock_protect_client.get_host_id.assert_not_awaited()
+    mock_innerspace_client.get_project.assert_awaited_once()
+    mock_drive_client.get_storage.assert_awaited_once()
+    mock_drive_client.get_system_info.assert_awaited_once()
+    console.access.doors.get_all.assert_awaited_once()
+    assert await hass.config_entries.async_unload(console.entry.entry_id)

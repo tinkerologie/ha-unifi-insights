@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
     from unifi_official_api.access import UniFiAccessClient
+    from unifi_official_api.access.models import AccessDoor
 
     from .access import UnifiInsightsAccessCoordinator
     from .config import UnifiInsightsConfigCoordinator
@@ -44,11 +45,13 @@ class AccessStartup:
 
     client: UniFiAccessClient | None = None
     coordinator: UnifiInsightsAccessCoordinator | None = None
+    initial_doors: list[AccessDoor] | None = None
 
     async def async_close(self) -> None:
         """Shut the coordinator down, then close the client, at most once."""
         client, self.client = self.client, None
         coordinator, self.coordinator = self.coordinator, None
+        self.initial_doors = None
         try:
             if coordinator is not None:
                 await coordinator.async_shutdown()

@@ -335,6 +335,7 @@ def _async_schedule_drive_rediscovery(
                     hass,
                     entry,
                     client=client,
+                    initial_storage=probe.drive_storage,
                     initial_system_info=probe.drive_system_info,
                 )
                 await coordinator.async_refresh()
@@ -866,6 +867,7 @@ async def async_setup_entry(
             protect_client=protect_client,
             entry=entry,
             site_id=protect_site_id,
+            initial_cameras=protect_probe.protect_cameras,
         )
 
     # 4. InnerSpace coordinator - slow updates (5 minutes) for floor plans & inventory
@@ -879,6 +881,7 @@ async def async_setup_entry(
             entry=entry,
             device_coordinator=device_coordinator,
             protect_coordinator=protect_coordinator,
+            initial_payload=innerspace_probe.innerspace_payload,
         )
 
     # 5. Drive coordinator - fast updates (30 seconds) for local UNAS/Drive
@@ -888,6 +891,9 @@ async def async_setup_entry(
             hass=hass,
             entry=entry,
             client=drive_client,
+            initial_storage=(
+                drive_probe.drive_storage if drive_probe is not None else None
+            ),
             initial_system_info=(
                 drive_probe.drive_system_info if drive_probe is not None else None
             ),
@@ -1208,6 +1214,8 @@ async def _async_connect_access(
             result.status,
         )
         await access.async_close()
+        return
+    access.initial_doors = result.access_doors
 
 
 async def _async_start_access(
@@ -1217,8 +1225,14 @@ async def _async_start_access(
     client: UniFiAccessClient,
 ) -> None:
     """Create the Access coordinator, once the console namespace is settled."""
+    initial_doors, access.initial_doors = access.initial_doors, None
     try:
-        coordinator = UnifiInsightsAccessCoordinator(hass, entry, client)
+        coordinator = UnifiInsightsAccessCoordinator(
+            hass,
+            entry,
+            client,
+            initial_doors=initial_doors,
+        )
         access.coordinator = coordinator
         # Not async_config_entry_first_refresh: that raises on failure and would
         # discard the coordinator. The failed snapshot stays empty and unavailable.

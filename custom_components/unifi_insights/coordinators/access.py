@@ -229,6 +229,7 @@ class UnifiInsightsAccessCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.hass,
             self._async_fetch(),
             name=f"{DOMAIN}_access_read",
+            eager_start=True,
         )
         self._read_tasks.add(read)
         read.add_done_callback(self._read_tasks.discard)
@@ -247,20 +248,23 @@ class UnifiInsightsAccessCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             feature_order.append("doors")
             tasks.append(
                 asyncio.create_task(
-                    self._async_feature("doors", self.client.doors.get_all)
+                    self._async_feature("doors", self.client.doors.get_all),
+                    eager_start=True,
                 )
             )
 
         feature_order.append("devices")
         tasks.append(
             asyncio.create_task(
-                self._async_feature("devices", self.client.devices.get_all)
+                self._async_feature("devices", self.client.devices.get_all),
+                eager_start=True,
             )
         )
         feature_order.append("emergency")
         tasks.append(
             asyncio.create_task(
-                self._async_feature("emergency", self.client.emergency.get)
+                self._async_feature("emergency", self.client.emergency.get),
+                eager_start=True,
             )
         )
 
