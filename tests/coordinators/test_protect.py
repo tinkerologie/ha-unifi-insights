@@ -2272,6 +2272,89 @@ class TestUnifiProtectCoordinator:
         assert coordinator._protect_websocket.subscribe_with_callback.await_count == 2
 
     @pytest.mark.asyncio
+    async def test_async_start_websocket_reuses_cached_nvr_id(
+        self, coordinator: UnifiInsightsProtectCoordinator
+    ):
+        """Test async_start_websocket uses cached NVR id without calling get_host_id."""
+        coordinator.data["nvrs"] = {
+            "nvr-cached": {"id": "nvr-cached", "name": "UNVR Pro"}
+        }
+        require_not_none(coordinator.protect_client).get_host_id = AsyncMock(
+            side_effect=AssertionError("get_host_id should not be called")
+        )
+        coordinator._protect_websocket.subscribe_with_callback = AsyncMock()
+
+        await coordinator.async_start_websocket()
+
+        assert coordinator.websocket_task is not None
+        assert coordinator.events_websocket_task is not None
+        require_mock(
+            require_not_none(coordinator.protect_client).get_host_id
+        ).assert_not_called()
+        await coordinator.websocket_task
+        await coordinator.events_websocket_task
+
+        coordinator._protect_websocket.subscribe_with_callback.assert_any_await(
+            "nvr-cached",
+            coordinator._site_id,
+            "devices",
+            coordinator._on_websocket_message,
+            reconnect=True,
+            on_connection_state_change=coordinator._on_devices_connection_state_change,
+        )
+        coordinator._protect_websocket.subscribe_with_callback.assert_any_await(
+            "nvr-cached",
+            coordinator._site_id,
+            "events",
+            coordinator._on_websocket_event_message,
+            reconnect=True,
+            on_connection_state_change=coordinator._on_events_connection_state_change,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "cached_nvrs",
+        [
+            pytest.param({}, id="empty"),
+            pytest.param({"nvr1": {"name": "UNVR"}}, id="missing-id"),
+            pytest.param({"nvr1": {"id": ""}}, id="empty-id"),
+            pytest.param({"nvr1": {"id": None}}, id="none-id"),
+            pytest.param({"nvr1": "not-a-dict"}, id="non-dict-entry"),
+            pytest.param(None, id="non-dict-nvrs"),
+        ],
+    )
+    async def test_async_start_websocket_falls_back_when_cached_nvr_lacks_id(
+        self,
+        coordinator: UnifiInsightsProtectCoordinator,
+        cached_nvrs: Any,
+    ):
+        """Test async_start_websocket falls back to get_host_id when cache has no id."""
+        coordinator.data["nvrs"] = cached_nvrs
+        require_not_none(coordinator.protect_client).get_host_id = AsyncMock(
+            return_value="nvr-fallback"
+        )
+        coordinator._protect_websocket.subscribe_with_callback = AsyncMock()
+
+        await coordinator.async_start_websocket()
+
+        require_mock(
+            require_not_none(coordinator.protect_client).get_host_id
+        ).assert_awaited_once()
+        assert coordinator.websocket_task is not None
+        assert coordinator.events_websocket_task is not None
+        await coordinator.websocket_task
+        await coordinator.events_websocket_task
+
+        coordinator._protect_websocket.subscribe_with_callback.assert_any_await(
+            "nvr-fallback",
+            coordinator._site_id,
+            "devices",
+            coordinator._on_websocket_message,
+            reconnect=True,
+            on_connection_state_change=coordinator._on_devices_connection_state_change,
+        )
+
+    @pytest.mark.asyncio
     async def test_async_start_websocket_already_running(
         self, coordinator: UnifiInsightsProtectCoordinator
     ):
@@ -4058,6 +4141,122 @@ class TestUnifiProtectCoordinator:
             await coordinator._fetch_cameras()
 
         assert coordinator.data["cameras"] == {}
+
+    @pytest.mark.asyncio
+    async def test_fetch_cameras_consumes_populated_initial_cameras_seed_once(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """One-shot initial_cameras seed is normalized and consumed without REST I/O."""
+        seed_cam = _create_mock_model(
+            {
+                "id": "cam_seed",
+                "name": "Seeded Cam",
+                "featureFlags": {"smartDetectTypes": ["person"]},
+            }
+        )
+        polled_cam = _create_mock_model({"id": "cam_polled", "name": "Polled Cam"})
+        protect_client = _create_mock_protect_client()
+        protect_client.cameras.get_all_result = AsyncMock(
+            return_value=protect_list([polled_cam])
+        )
+        coord = UnifiInsightsProtectCoordinator(
+            hass=hass,
+            network_client=_create_mock_network_client(),
+            protect_client=protect_client,
+            entry=mock_config_entry,
+            initial_cameras=protect_list([seed_cam]),
+        )
+        try:
+            await coord._fetch_cameras()
+
+            protect_client.cameras.get_all_result.assert_not_awaited()
+            assert coord._initial_cameras is None
+            assert set(coord.data["cameras"]) == {"cam_seed"}
+            assert coord.data["cameras"]["cam_seed"]["smartDetectTypes"] == ["person"]
+
+            await coord._fetch_cameras()
+
+            protect_client.cameras.get_all_result.assert_awaited_once()
+            assert set(coord.data["cameras"]) == {"cam_polled"}
+        finally:
+            await coord.async_shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_fetch_cameras_consumes_empty_initial_cameras_seed_and_complete_flag(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        *,
+        complete: bool,
+    ) -> None:
+        """Empty ProtectListResult seed is reused and preserves .complete semantics."""
+        polled_cam = _create_mock_model({"id": "cam_after", "name": "Later Cam"})
+        protect_client = _create_mock_protect_client()
+        protect_client.cameras.get_all_result = AsyncMock(
+            return_value=protect_list([polled_cam])
+        )
+        coord = UnifiInsightsProtectCoordinator(
+            hass=hass,
+            network_client=_create_mock_network_client(),
+            protect_client=protect_client,
+            entry=mock_config_entry,
+            initial_cameras=protect_list([], skipped=0 if complete else 1),
+        )
+        try:
+            coord.data["cameras"] = {"cam_old": {"id": "cam_old"}}
+
+            await coord._fetch_cameras()
+
+            protect_client.cameras.get_all_result.assert_not_awaited()
+            assert coord._initial_cameras is None
+            assert coord._events.families["cameras"].empty_fetches == (
+                1 if complete else 0
+            )
+
+            await coord._fetch_cameras()
+
+            protect_client.cameras.get_all_result.assert_awaited_once()
+            assert set(coord.data["cameras"]) == {"cam_after"}
+        finally:
+            await coord.async_shutdown()
+
+    @pytest.mark.asyncio
+    async def test_fetch_cameras_clears_malformed_initial_cameras_seed_for_retry(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """A failing initial_cameras seed stays cleared so retries hit the API."""
+        bad_cam = MagicMock()
+        bad_cam.model_dump = MagicMock(side_effect=RuntimeError("malformed seed"))
+        good_cam = _create_mock_model({"id": "cam_ok", "name": "Recovered Cam"})
+        protect_client = _create_mock_protect_client()
+        protect_client.cameras.get_all_result = AsyncMock(
+            return_value=protect_list([good_cam])
+        )
+        coord = UnifiInsightsProtectCoordinator(
+            hass=hass,
+            network_client=_create_mock_network_client(),
+            protect_client=protect_client,
+            entry=mock_config_entry,
+            initial_cameras=protect_list([bad_cam]),
+        )
+        try:
+            with pytest.raises(RuntimeError, match="malformed seed"):
+                await coord._fetch_cameras()
+
+            assert coord._initial_cameras is None
+            protect_client.cameras.get_all_result.assert_not_awaited()
+
+            await coord._fetch_cameras()
+
+            protect_client.cameras.get_all_result.assert_awaited_once()
+            assert set(coord.data["cameras"]) == {"cam_ok"}
+        finally:
+            await coord.async_shutdown()
 
     @pytest.mark.asyncio
     async def test_fetch_lights_preserves_cache_on_transient_empty(

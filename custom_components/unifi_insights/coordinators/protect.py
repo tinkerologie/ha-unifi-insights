@@ -101,7 +101,11 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from unifi_official_api.network import UniFiNetworkClient
-    from unifi_official_api.protect import UniFiProtectClient
+    from unifi_official_api.protect import (
+        Camera,
+        ProtectListResult,
+        UniFiProtectClient,
+    )
 
     from .protect_events import (
         ReconcilerInput,
@@ -228,6 +232,8 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         protect_client: UniFiProtectClient | None,
         entry: ConfigEntry,
         site_id: str = "default",
+        *,
+        initial_cameras: ProtectListResult[Camera] | None = None,
     ) -> None:
         """Initialize the Protect coordinator."""
         base_interval = base_poll_interval(
@@ -248,6 +254,7 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
         # WebSocket generations and per-family counters, owned by the pure
         # reconciler (`protect_events`). Only `_apply` writes it.
         self._events: ReconcilerState = initial_state()
+        self._initial_cameras: ProtectListResult[Camera] | None = initial_cameras
         # Families whose list endpoint has answered successfully at least
         # once. A 404 from one of these is a transient/removed-device signal
         # for the reconciler, not "this Protect is too old".
@@ -384,6 +391,19 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             )
         )
 
+    def _cached_nvr_host_id(self) -> str | None:
+        """Return the cached NVR ``id`` from coordinator data, if available."""
+        nvrs = self.data.get("nvrs")
+        if isinstance(nvrs, dict):
+            for nvr in nvrs.values():
+                if (
+                    isinstance(nvr, dict)
+                    and isinstance(nvr_id := nvr.get("id"), str)
+                    and nvr_id
+                ):
+                    return nvr_id
+        return None
+
     async def async_start_websocket(self) -> None:
         """
         Start the real-time Protect WebSocket subscription.
@@ -400,16 +420,18 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
             _LOGGER.debug("Protect coordinator: WebSocket already running")
             return
 
-        try:
-            host_id = await self.protect_client.get_host_id()
-        except Exception as err:
-            _LOGGER.warning(
-                "Protect coordinator: Unable to resolve host_id for WebSocket "
-                "subscription, falling back to %s polling only: %s",
-                SCAN_INTERVAL_PROTECT,
-                err,
-            )
-            return
+        host_id = self._cached_nvr_host_id()
+        if host_id is None:
+            try:
+                host_id = await self.protect_client.get_host_id()
+            except Exception as err:
+                _LOGGER.warning(
+                    "Protect coordinator: Unable to resolve host_id for WebSocket "
+                    "subscription, falling back to %s polling only: %s",
+                    SCAN_INTERVAL_PROTECT,
+                    err,
+                )
+                return
 
         self.websocket_task = self.hass.async_create_background_task(
             self._protect_websocket.subscribe_with_callback(
@@ -881,9 +903,14 @@ class UnifiInsightsProtectCoordinator(UnifiInsightsBaseCoordinator):
 
         _LOGGER.debug("Protect coordinator: Fetching cameras")
         stamp = begin_request(self._events, "cameras", self._now())
+        seed, self._initial_cameras = self._initial_cameras, None
         outcome: RestOutcome
         try:
-            result = await self.protect_client.cameras.get_all_result()
+            result = (
+                seed
+                if seed is not None
+                else await self.protect_client.cameras.get_all_result()
+            )
             # Rebuild the dict from the API response so cameras removed from
             # Protect disappear from coordinator data (enables stale cleanup).
             cameras: dict[str, Any] = {}

@@ -95,11 +95,19 @@ class _FakePollHost:
         self.global_alarm_after_probe: bool | None = None
         self.sirens_after_fetch: dict[str, Any] | None = None
         self.profiles_after_fetch: dict[str, Any] | None = None
-        self.fail_on: dict[str, Exception] = {}
+        self.fail_on: dict[str, BaseException] = {}
+        self.hooks: dict[str, Any] = {}
         self.sensor_fetch_hook: Any = None
 
     def _record(self, name: str) -> None:
         self.calls.append(name)
+        if err := self.fail_on.get(name):
+            raise err
+
+    async def _run_step(self, name: str) -> None:
+        self.calls.append(name)
+        if hook := self.hooks.get(name):
+            await hook()
         if err := self.fail_on.get(name):
             raise err
 
@@ -132,7 +140,7 @@ class _FakePollHost:
         self, *, notify: bool = True, raise_on_error: bool = False
     ) -> None:
         self.sensor_refresh_args.append((notify, raise_on_error))
-        self._record("async_refresh_sensors")
+        await self._run_step("async_refresh_sensors")
 
     async def _reconcile_nvr_arm_mode(self) -> None:
         self._record("reconcile_nvr_arm_mode")
@@ -144,50 +152,50 @@ class _FakePollHost:
         self._record("reconcile_external_arm_profiles")
 
     async def _fetch_cameras(self) -> None:
-        self._record("cameras")
+        await self._run_step("cameras")
 
     async def _fetch_lights(self) -> None:
-        self._record("lights")
+        await self._run_step("lights")
 
     async def _fetch_nvr(self) -> bool:
-        self._record("nvr")
+        await self._run_step("nvr")
         if self.nvr_after_fetch is not None:
             self.data["nvrs"] = self.nvr_after_fetch
         return self.nvr_published
 
     async def _probe_global_alarm_manager(self) -> None:
-        self._record("probe_gam")
+        await self._run_step("probe_gam")
         if self.global_alarm_after_probe is not None:
             self.data["global_alarm_manager"] = self.global_alarm_after_probe
 
     async def _fetch_chimes(self) -> None:
-        self._record("chimes")
+        await self._run_step("chimes")
 
     async def _fetch_viewers(self) -> None:
-        self._record("viewers")
+        await self._run_step("viewers")
 
     async def _fetch_liveviews(self) -> None:
-        self._record("liveviews")
+        await self._run_step("liveviews")
 
     async def _fetch_fobs(self) -> None:
-        self._record("fobs")
+        await self._run_step("fobs")
 
     async def _fetch_link_stations(self) -> None:
-        self._record("link_stations")
+        await self._run_step("link_stations")
 
     async def _fetch_alarm_hubs(self) -> None:
-        self._record("alarm_hubs")
+        await self._run_step("alarm_hubs")
 
     async def _fetch_sirens(self) -> None:
-        self._record("sirens")
+        await self._run_step("sirens")
         if self.sirens_after_fetch is not None:
             self.data["sirens"] = self.sirens_after_fetch
 
     async def _fetch_speakers(self) -> None:
-        self._record("speakers")
+        await self._run_step("speakers")
 
     async def _fetch_external_arm_profiles(self) -> None:
-        self._record("external_arm_profiles")
+        await self._run_step("external_arm_profiles")
         if self.profiles_after_fetch is not None:
             self.data["external_arm_profiles"] = self.profiles_after_fetch
 
@@ -235,20 +243,26 @@ class TestProtectPollOrchestration:
         assert host.successes == 0
 
     @pytest.mark.asyncio
-    async def test_serial_fetch_order_and_boundaries(self) -> None:
-        """Families run serially inside PollStarted/PollCompleted boundaries."""
+    async def test_poll_boundaries_and_nvr_chain_order(self) -> None:
+        """All families run inside PollStarted/PollCompleted with NVR chain ordered."""
         host = _FakePollHost(external_alarm_manager=False)
         result = await async_run_protect_poll(host)
 
         assert result is host.data
         assert host.sensor_refresh_args == [(False, True)]
-        assert host.calls == [
-            f"apply:{PollStarted.__name__}",
+        assert host.calls[0] == f"apply:{PollStarted.__name__}"
+        assert host.calls[-2:] == [
+            "mark_poll_complete",
+            f"apply:{PollCompleted.__name__}",
+        ]
+        middle = host.calls[1:-2]
+        expected_steps = [
             "cameras",
             "lights",
             "async_refresh_sensors",
             "nvr",
             "probe_gam",
+            "disable_external_arm_profiles",
             "chimes",
             "viewers",
             "liveviews",
@@ -257,21 +271,249 @@ class TestProtectPollOrchestration:
             "alarm_hubs",
             "sirens",
             "speakers",
-            "disable_external_arm_profiles",
-            "mark_poll_complete",
-            f"apply:{PollCompleted.__name__}",
         ]
+        assert sorted(middle) == sorted(expected_steps)
+        assert (
+            middle.index("nvr")
+            < middle.index("probe_gam")
+            < middle.index("disable_external_arm_profiles")
+        )
         assert host.successes == 1
         assert host.failures == []
 
     @pytest.mark.asyncio
     async def test_external_arm_profiles_fetched_when_enabled(self) -> None:
-        """External arm profiles are fetched instead of disabled when enabled."""
+        """External arm profiles are fetched after NVR and GAM probe when enabled."""
         host = _FakePollHost(external_alarm_manager=True)
         await async_run_protect_poll(host)
 
         assert "external_arm_profiles" in host.calls
         assert "disable_external_arm_profiles" not in host.calls
+        assert (
+            host.calls.index("nvr")
+            < host.calls.index("probe_gam")
+            < host.calls.index("external_arm_profiles")
+        )
+
+    @pytest.mark.asyncio
+    async def test_independent_families_run_concurrently_while_nvr_chain_is_serial(
+        self,
+    ) -> None:
+        """All 12 family tasks overlap while NVR -> GAM -> profiles stays serial."""
+        host = _FakePollHost(external_alarm_manager=True)
+        top_level_families = (
+            "cameras",
+            "lights",
+            "async_refresh_sensors",
+            "nvr",
+            "chimes",
+            "viewers",
+            "liveviews",
+            "fobs",
+            "link_stations",
+            "alarm_hubs",
+            "sirens",
+            "speakers",
+        )
+        started: dict[str, asyncio.Event] = {
+            name: asyncio.Event() for name in top_level_families
+        }
+        release_top_level = asyncio.Event()
+        gam_started = asyncio.Event()
+        release_gam = asyncio.Event()
+
+        def _make_barrier(name: str) -> Any:
+            async def _hook() -> None:
+                started[name].set()
+                await release_top_level.wait()
+
+            return _hook
+
+        for family in top_level_families:
+            host.hooks[family] = _make_barrier(family)
+
+        async def _gam_hook() -> None:
+            gam_started.set()
+            await release_gam.wait()
+
+        host.hooks["probe_gam"] = _gam_hook
+
+        async with asyncio.timeout(5):
+            poll_task = asyncio.create_task(async_run_protect_poll(host))
+            for event in started.values():
+                await event.wait()
+
+            # PollStarted ran first; NVR followers and PollCompleted have not run yet.
+            assert host.calls[0] == f"apply:{PollStarted.__name__}"
+            assert "probe_gam" not in host.calls
+            assert "external_arm_profiles" not in host.calls
+            assert "mark_poll_complete" not in host.calls
+            assert f"apply:{PollCompleted.__name__}" not in host.calls
+
+            release_top_level.set()
+            await gam_started.wait()
+            assert "external_arm_profiles" not in host.calls
+            assert "mark_poll_complete" not in host.calls
+
+            release_gam.set()
+            await poll_task
+
+        assert (
+            host.calls.index("nvr")
+            < host.calls.index("probe_gam")
+            < host.calls.index("external_arm_profiles")
+            < host.calls.index("mark_poll_complete")
+            < host.calls.index(f"apply:{PollCompleted.__name__}")
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "auth_err",
+        [
+            pytest.param(ConfigEntryAuthFailed("bad auth"), id="config_entry_auth"),
+            pytest.param(
+                UniFiAuthenticationError("unauth", status_code=401),
+                id="unifi_auth",
+            ),
+        ],
+    )
+    async def test_siblings_settle_and_auth_error_beats_transient_error(
+        self, auth_err: Exception
+    ) -> None:
+        """All sibling tasks finish before poll exit and auth errors win over others."""
+        host = _FakePollHost()
+        cameras_failed = asyncio.Event()
+        sibling_finished = asyncio.Event()
+
+        async def _cameras_hook() -> None:
+            cameras_failed.set()
+
+        async def _lights_hook() -> None:
+            await cameras_failed.wait()
+
+        async def _speakers_hook() -> None:
+            await cameras_failed.wait()
+            await asyncio.sleep(0)
+            sibling_finished.set()
+
+        host.hooks["cameras"] = _cameras_hook
+        host.hooks["lights"] = _lights_hook
+        host.hooks["speakers"] = _speakers_hook
+        host.fail_on["cameras"] = UniFiTimeoutError("cameras timed out")
+        host.fail_on["lights"] = auth_err
+
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_run_protect_poll(host)
+
+        assert sibling_finished.is_set()
+        assert "mark_poll_complete" not in host.calls
+        assert f"apply:{PollCompleted.__name__}" not in host.calls
+        assert host.successes == 0
+        assert host._poll_cycles._active_cycles == 0
+
+    @pytest.mark.asyncio
+    async def test_error_precedence_base_exception_and_declared_family_order(
+        self,
+    ) -> None:
+        """BaseException beats auth; equal-priority errors follow declared order."""
+        # 1. Non-Exception BaseException beats ConfigEntryAuthFailed.
+        host_cancel = _FakePollHost()
+        host_cancel.fail_on["cameras"] = ConfigEntryAuthFailed("expired")
+        host_cancel.fail_on["sirens"] = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await async_run_protect_poll(host_cancel)
+        assert "mark_poll_complete" not in host_cancel.calls
+        assert f"apply:{PollCompleted.__name__}" not in host_cancel.calls
+        assert host_cancel._poll_cycles._active_cycles == 0
+
+        # 2. Declared family order among equal-priority auth errors (lights < sensors).
+        host_auth = _FakePollHost()
+        host_auth.fail_on["lights"] = UniFiAuthenticationError(
+            "lights auth", status_code=401
+        )
+        host_auth.fail_on["async_refresh_sensors"] = ConfigEntryAuthFailed(
+            "sensors auth"
+        )
+        with pytest.raises(ConfigEntryAuthFailed, match="lights auth"):
+            await async_run_protect_poll(host_auth)
+        assert "handle_auth_error" in host_auth.calls
+
+        # 3. Declared family order among non-auth errors even when a later
+        # family fails first.
+        host_order = _FakePollHost()
+        chimes_failed = asyncio.Event()
+
+        async def _lights_wait_hook() -> None:
+            await chimes_failed.wait()
+
+        async def _chimes_fail_hook() -> None:
+            chimes_failed.set()
+
+        host_order.hooks["lights"] = _lights_wait_hook
+        host_order.hooks["chimes"] = _chimes_fail_hook
+        host_order.fail_on["lights"] = UniFiConnectionError("lights conn")
+        host_order.fail_on["chimes"] = UniFiTimeoutError("chimes timeout")
+
+        with pytest.raises(RuntimeError, match="conn:lights conn"):
+            await async_run_protect_poll(host_order)
+        assert host_order.calls[-1] == "handle_connection_error"
+        assert "mark_poll_complete" not in host_order.calls
+        assert f"apply:{PollCompleted.__name__}" not in host_order.calls
+
+    @pytest.mark.asyncio
+    async def test_external_cancellation_cancels_and_drains_all_family_tasks(
+        self,
+    ) -> None:
+        """Cancelling the poll cancels and drains every in-flight family task."""
+        host = _FakePollHost()
+        top_level_families = (
+            "cameras",
+            "lights",
+            "async_refresh_sensors",
+            "nvr",
+            "chimes",
+            "viewers",
+            "liveviews",
+            "fobs",
+            "link_stations",
+            "alarm_hubs",
+            "sirens",
+            "speakers",
+        )
+        started: dict[str, asyncio.Event] = {
+            name: asyncio.Event() for name in top_level_families
+        }
+        drained: set[str] = set()
+        never = asyncio.Event()
+
+        def _make_cancellable(name: str) -> Any:
+            async def _hook() -> None:
+                started[name].set()
+                try:
+                    await never.wait()
+                finally:
+                    # Yield once during cleanup to prove the poll awaits draining.
+                    await asyncio.sleep(0)
+                    drained.add(name)
+
+            return _hook
+
+        for family in top_level_families:
+            host.hooks[family] = _make_cancellable(family)
+
+        async with asyncio.timeout(5):
+            poll_task = asyncio.create_task(async_run_protect_poll(host))
+            for event in started.values():
+                await event.wait()
+
+            poll_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll_task
+
+        assert drained == set(top_level_families)
+        assert "mark_poll_complete" not in host.calls
+        assert f"apply:{PollCompleted.__name__}" not in host.calls
+        assert host._poll_cycles._active_cycles == 0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -345,6 +587,8 @@ class TestProtectPollOrchestration:
             assert host.calls[-1] == expected_handler
         assert host._poll_cycles._active_cycles == 0
         assert host.successes == 0
+        assert "mark_poll_complete" not in host.calls
+        assert f"apply:{PollCompleted.__name__}" not in host.calls
 
 
 class TestProtectReconcileAndSensorRefresh:

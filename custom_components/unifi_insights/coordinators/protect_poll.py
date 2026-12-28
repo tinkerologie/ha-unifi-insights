@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
@@ -20,7 +21,7 @@ from .polling import PollOutcome, is_backoff_eligible_error
 from .protect_events import PollCompleted, PollStarted
 
 if TYPE_CHECKING:
-    import asyncio
+    from collections.abc import Sequence
     from typing import Protocol
 
     from homeassistant.config_entries import ConfigEntry
@@ -107,8 +108,72 @@ _LOGGER = logging.getLogger(__name__)
 MAX_SENSOR_REFRESH_LOOP_ITERATIONS: Final = 2
 
 
+async def _fetch_nvr_chain(host: ProtectPollHost) -> None:
+    """Run the NVR-dependent poll steps in strict sequence."""
+    await host._fetch_nvr()
+    await host._probe_global_alarm_manager()
+    if host._any_nvr_uses_external_alarm_manager():
+        await host._fetch_external_arm_profiles()
+    else:
+        host._disable_external_arm_profiles()
+
+
+def _select_family_error(results: Sequence[Any]) -> BaseException | None:
+    """
+    Choose which settled family error should represent a failed poll cycle.
+
+    Precedence:
+    1. Non-``Exception`` ``BaseException`` (for example ``CancelledError``)
+    2. Auth failures (``ConfigEntryAuthFailed`` / ``UniFiAuthenticationError``)
+    3. First remaining ``Exception`` in declared family order
+    """
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, Exception):
+            return result
+    for result in results:
+        if isinstance(result, (ConfigEntryAuthFailed, UniFiAuthenticationError)):
+            return result
+    for result in results:
+        if isinstance(result, Exception):
+            return result
+    return None
+
+
+async def _run_family_fetches(host: ProtectPollHost) -> None:
+    """Run independent Protect family fetches concurrently and settle all tasks."""
+    tasks: list[asyncio.Task[Any]] = [
+        asyncio.create_task(host._fetch_cameras()),
+        asyncio.create_task(host._fetch_lights()),
+        # Fetch sensors (coordinated through async_refresh_sensors).
+        # raise_on_error=True ensures sustained /sensors outages fail the poll.
+        asyncio.create_task(
+            host.async_refresh_sensors(notify=False, raise_on_error=True)
+        ),
+        asyncio.create_task(_fetch_nvr_chain(host)),
+        asyncio.create_task(host._fetch_chimes()),
+        asyncio.create_task(host._fetch_viewers()),
+        asyncio.create_task(host._fetch_liveviews()),
+        # Fetch Protect 7.3.70 security devices
+        asyncio.create_task(host._fetch_fobs()),
+        asyncio.create_task(host._fetch_link_stations()),
+        asyncio.create_task(host._fetch_alarm_hubs()),
+        asyncio.create_task(host._fetch_sirens()),
+        asyncio.create_task(host._fetch_speakers()),
+    ]
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    if (err := _select_family_error(results)) is not None:
+        raise err
+
+
 async def async_run_protect_poll(host: ProtectPollHost) -> dict[str, Any]:
-    """Run one full Protect poll cycle with serial family fetches."""
+    """Run one full Protect poll cycle with concurrent family fetches."""
     if not host.protect_client:
         _LOGGER.debug("Protect coordinator: No Protect client available")
         return host.data
@@ -121,27 +186,7 @@ async def async_run_protect_poll(host: ProtectPollHost) -> dict[str, Any]:
         # `_fetch_cameras` rebuilds the cameras from REST.
         host._apply(PollStarted())
 
-        await host._fetch_cameras()
-        await host._fetch_lights()
-        # Fetch sensors (coordinated through async_refresh_sensors).
-        # raise_on_error=True ensures sustained /sensors outages fail the poll.
-        await host.async_refresh_sensors(notify=False, raise_on_error=True)
-        await host._fetch_nvr()
-        await host._probe_global_alarm_manager()
-        await host._fetch_chimes()
-        await host._fetch_viewers()
-        await host._fetch_liveviews()
-
-        # Fetch Protect 7.3.70 security devices
-        await host._fetch_fobs()
-        await host._fetch_link_stations()
-        await host._fetch_alarm_hubs()
-        await host._fetch_sirens()
-        await host._fetch_speakers()
-        if host._any_nvr_uses_external_alarm_manager():
-            await host._fetch_external_arm_profiles()
-        else:
-            host._disable_external_arm_profiles()
+        await _run_family_fetches(host)
 
         host._mark_poll_complete()
 
