@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.9] - 2026-12-29
+
 ### Changed
 
 - Upgrade the frontend Node.js version pin in `frontend/.nvmrc` (used by local development and CI) from Node.js 22 (Maintenance LTS, EOL April 2027) to Node.js 26 (Active LTS, supported through April 2029).
