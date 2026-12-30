@@ -46,6 +46,9 @@ the right one:
    applied only to client and Wi-Fi records. A client is named after its owner,
    while a device, site or camera name is what makes a report readable, so
    `name` is **not** redacted globally.
+   `VPN_CLIENT_SAFE_KEYS` works the other way round: a VPN client record holds
+   passwords, keys and whole configuration files, so only the listed fields
+   keep their value.
 3. `_anonymize_macs()` - a final pass over the assembled payload that replaces
    every MAC-shaped value, and every value under a known MAC key, with a
    placeholder that is stable within one report. Key lists cannot keep up with

@@ -1,5 +1,5 @@
 # Copyright 2026 UniFi Insights contributors
-"""Test fixtures for port forward and traffic rule responses.
+"""Test fixtures for port forward, traffic rule and VPN client responses.
 
 Sources:
 - Port forward keys are taken from a live Network 11 probe (2026-10-09),
@@ -11,6 +11,8 @@ Sources:
 - Static route keys mirror the sirkirby/unifi-network-rules PRD sample cross-checked
   with go-unifi Routing.json; reference-derived, not live-observed (0 records on
   Network 11, 2026-10-12).
+- VPN client keys are taken from live Network 11 networkconf records (2026-12-28),
+  except the two separate WireGuard key fields, which no live record held.
 Values in records are synthetic unless noted.
 """
 
@@ -235,6 +237,36 @@ def static_route_next_hop_record(**overrides: Any) -> dict[str, Any]:
         "gateway_type": "default",
         "gateway_device": "aa:bb:cc:dd:ee:ff",
         "static-route_distance": "",
+    }
+    record.update(overrides)
+    return record
+
+
+# What a classic networkconf record holds besides the published fields. Each value
+# is one line, so a test can look for it in a JSON dump.
+VPN_CLIENT_CREDENTIALS: dict[str, str] = {
+    "openvpn_username": "fake-vpn-user",
+    "x_openvpn_password": "fake-vpn-password",
+    "openvpn_configuration": "remote fake-openvpn-profile 1194",
+    "wireguard_client_configuration_file": "[Interface] PrivateKey = fake-wg-file",
+    "x_wireguard_private_key": "fake-wg-private-key",
+    "wireguard_client_preshared_key": "fake-wg-preshared-key",
+}
+
+
+def vpn_client_record(**overrides: Any) -> dict[str, Any]:
+    """Return a synthetic VPN client record that carries its credentials."""
+    record: dict[str, Any] = {
+        "_id": "vpn-1",
+        "site_id": "classic-site-id",
+        "name": "Travel VPN",
+        "purpose": "vpn-client",
+        "vpn_type": "openvpn-client",
+        "enabled": True,
+        "ip_subnet": "192.0.2.9/24",
+        "openvpn_id": 1,
+        "remote_host": "vpn.example.com",
+        **VPN_CLIENT_CREDENTIALS,
     }
     record.update(overrides)
     return record

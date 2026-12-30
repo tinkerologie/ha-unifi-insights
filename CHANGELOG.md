@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.10] - 2026-12-30
+
+### Security
+
+- Keep VPN client credentials out of the diagnostics download and out of the integration's stored data. Since 2026.9.0, a diagnostics file from a console with a UniFi VPN client could include that VPN's username, password, keys and configuration file in plain text. If you shared such a file, change those VPN credentials. The integration now stores only the fields its VPN client switch shows, and diagnostics hide every other field.
+
 ### Changed
 
 - Bump `unifi-official-api[talkback]` from `3.10.2` to `3.11.1` (`parse_port_metrics()` helper, `get_legacy_network_config_bundle()` single-read config bundle, omitted `rest/networkconf` response bodies in DEBUG logs and error envelopes, hardened `VpnClient` repr, and expanded `SENSITIVE_CREDENTIAL_KEYS` redaction).
