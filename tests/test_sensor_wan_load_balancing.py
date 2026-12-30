@@ -14,7 +14,8 @@ from unifi_official_api.network.models import LegacyWanConfig
 
 from custom_components.unifi_insights.const import DOMAIN
 from custom_components.unifi_insights.coordinators.config_sections import (
-    async_fetch_site_wan_configs,
+    SiteNetworkConfig,
+    async_fetch_site_network_config,
 )
 from custom_components.unifi_insights.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -22,6 +23,7 @@ from custom_components.unifi_insights.diagnostics import (
 from custom_components.unifi_insights.wan_load_balancing import (
     site_wan_load_balancing,
 )
+from tests.fixtures.coordinator_clients import network_config_bundle
 from tests.test_sensor_wan_geo import (
     _GATEWAY_ID,
     _GATEWAY_MAC,
@@ -95,7 +97,9 @@ async def test_weighted_then_failover_then_transient_failure(
     """Weighted 75/25 reports weights; failover reports roles; errors keep prior."""
     network = _network_client_with_legacy({})
     network.devices.get_legacy_site_devices.return_value = [_DUAL_WAN_LEGACY]
-    network.networks.get_legacy_wan_configs.return_value = _weighted(75, 25)
+    network.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(wan_configs=_weighted(75, 25))
+    )
     await _setup_network_entry(hass, mock_config_entry, network)
 
     mode = _entity_id(entity_registry, f"default_{_GATEWAY_ID}_multi_wan_mode")
@@ -123,21 +127,25 @@ async def test_weighted_then_failover_then_transient_failure(
     published = config_coordinator.data["wan_configs"]
     assert "never-published" not in repr(published)
 
-    network.networks.get_legacy_wan_configs.return_value = _configs(
-        {
-            "_id": "wan-a",
-            "wan_networkgroup": "WAN",
-            "wan_load_balance_type": "failover-only",
-            "wan_load_balance_weight": 75,
-            "wan_failover_priority": 1,
-        },
-        {
-            "_id": "wan-b",
-            "wan_networkgroup": "WAN2",
-            "wan_load_balance_type": "failover-only",
-            "wan_load_balance_weight": 25,
-            "wan_failover_priority": 2,
-        },
+    network.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(
+            wan_configs=_configs(
+                {
+                    "_id": "wan-a",
+                    "wan_networkgroup": "WAN",
+                    "wan_load_balance_type": "failover-only",
+                    "wan_load_balance_weight": 75,
+                    "wan_failover_priority": 1,
+                },
+                {
+                    "_id": "wan-b",
+                    "wan_networkgroup": "WAN2",
+                    "wan_load_balance_type": "failover-only",
+                    "wan_load_balance_weight": 25,
+                    "wan_failover_priority": 2,
+                },
+            )
+        )
     )
     await config_coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -146,15 +154,19 @@ async def test_weighted_then_failover_then_transient_failure(
     assert _state(hass, weight1) == STATE_UNKNOWN
     assert _state(hass, role2) == "backup"
 
-    network.networks.get_legacy_wan_configs.side_effect = RuntimeError("timeout")
+    network.networks.get_legacy_network_config_bundle.side_effect = RuntimeError(
+        "timeout"
+    )
     await config_coordinator.async_refresh()
     await hass.async_block_till_done()
     assert _state(hass, mode) == "failover"
     assert _state(hass, role2) == "backup"
 
     # Diagnostics redact the user-authored WAN names and IDs.
-    network.networks.get_legacy_wan_configs.side_effect = None
-    network.networks.get_legacy_wan_configs.return_value = _weighted(75, 25)
+    network.networks.get_legacy_network_config_bundle.side_effect = None
+    network.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(wan_configs=_weighted(75, 25))
+    )
     await config_coordinator.async_refresh()
     await hass.async_block_till_done()
     diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
@@ -187,7 +199,9 @@ async def test_invalid_weights_report_unknown(
     """Weights that do not total 100 percent are unknown, mode still known."""
     network = _network_client_with_legacy({})
     network.devices.get_legacy_site_devices.return_value = [_DUAL_WAN_LEGACY]
-    network.networks.get_legacy_wan_configs.return_value = _weighted(60, 60)
+    network.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(wan_configs=_weighted(60, 60))
+    )
     await _setup_network_entry(hass, mock_config_entry, network)
 
     mode = _entity_id(entity_registry, f"default_{_GATEWAY_ID}_multi_wan_mode")
@@ -209,7 +223,7 @@ async def test_unsupported_controller_reports_unknown_mode(
     """A controller that never answers leaves the mode unknown, not guessed."""
     network = _network_client_with_legacy({})
     network.devices.get_legacy_site_devices.return_value = [_DUAL_WAN_LEGACY]
-    network.networks.get_legacy_wan_configs.side_effect = RuntimeError("404")
+    network.networks.get_legacy_network_config_bundle.side_effect = RuntimeError("404")
     await _setup_network_entry(hass, mock_config_entry, network)
 
     mode = _entity_id(entity_registry, f"default_{_GATEWAY_ID}_multi_wan_mode")
@@ -235,7 +249,9 @@ async def test_single_wan_gateway_has_no_balancing_entities(
             "uplink": {"ip": "198.51.100.7", "name": "eth8", "up": True},
         }
     ]
-    network.networks.get_legacy_wan_configs.return_value = _weighted(100, 0)
+    network.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(wan_configs=_weighted(100, 0))
+    )
     await _setup_network_entry(hass, mock_config_entry, network)
 
     for unique_id in (
@@ -246,50 +262,100 @@ async def test_single_wan_gateway_has_no_balancing_entities(
         assert entity_registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
 
 
-async def test_fetch_site_wan_configs_paths() -> None:
+async def test_fetch_site_network_config_paths() -> None:
     """The fetch skips unmapped sites, re-raises auth errors and keeps prior."""
     client = MagicMock()
-    prior = {"wan-a": {"id": "wan-a"}}
+    prior_vpns = {"tun-a": {"id": "tun-a"}}
+    prior_wan = {"wan-a": {"id": "wan-a"}}
 
-    assert (
-        await async_fetch_site_wan_configs(client, dict, "s", None, prior=prior) == {}
-    )
+    assert await async_fetch_site_network_config(
+        client,
+        dict,
+        "s",
+        None,
+        legacy_mapping_failed=False,
+        prior_site_vpns=prior_vpns,
+        prior_wan_configs=prior_wan,
+    ) == SiteNetworkConfig(vpn_clients={}, site_vpns={}, wan_configs={})
 
-    client.networks.get_legacy_wan_configs = AsyncMock(
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
         side_effect=UniFiAuthenticationError("denied")
     )
     with pytest.raises(UniFiAuthenticationError):
-        await async_fetch_site_wan_configs(client, dict, "s", "default", prior=prior)
-
-    # A failed classic site mapping keeps the prior configs.
-    assert (
-        await async_fetch_site_wan_configs(
-            client, dict, "s", None, prior=prior, legacy_mapping_failed=True
+        await async_fetch_site_network_config(
+            client,
+            dict,
+            "s",
+            "default",
+            legacy_mapping_failed=False,
+            prior_site_vpns=prior_vpns,
+            prior_wan_configs=prior_wan,
         )
-        is prior
-    )
 
-    # HTTP 403 is an unsupported optional section, not a reauth.
-    client.networks.get_legacy_wan_configs = AsyncMock(
+    # A failed classic site mapping keeps the prior VPNs and WAN configs.
+    mapped_failure = await async_fetch_site_network_config(
+        client,
+        dict,
+        "s",
+        None,
+        legacy_mapping_failed=True,
+        prior_site_vpns=prior_vpns,
+        prior_wan_configs=prior_wan,
+    )
+    assert mapped_failure.vpn_clients == {}
+    assert mapped_failure.site_vpns is prior_vpns
+    assert mapped_failure.wan_configs is prior_wan
+
+    # HTTP 403 on the shared networkconf endpoint raises auth error just as
+    # the VPN reads did.
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
         side_effect=UniFiAuthenticationError("forbidden", status_code=403)
     )
-    assert (
-        await async_fetch_site_wan_configs(client, dict, "s", "default", prior=prior)
-        == {}
-    )
+    with pytest.raises(UniFiAuthenticationError):
+        await async_fetch_site_network_config(
+            client,
+            dict,
+            "s",
+            "default",
+            legacy_mapping_failed=False,
+            prior_site_vpns=prior_vpns,
+            prior_wan_configs=prior_wan,
+        )
 
-    client.networks.get_legacy_wan_configs = AsyncMock(side_effect=OSError("down"))
-    assert (
-        await async_fetch_site_wan_configs(client, dict, "s", "default", prior=prior)
-        is prior
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        side_effect=OSError("down")
     )
+    failed = await async_fetch_site_network_config(
+        client,
+        dict,
+        "s",
+        "default",
+        legacy_mapping_failed=False,
+        prior_site_vpns=prior_vpns,
+        prior_wan_configs=prior_wan,
+    )
+    assert failed.vpn_clients == {}
+    assert failed.site_vpns is prior_vpns
+    assert failed.wan_configs is prior_wan
 
-    client.networks.get_legacy_wan_configs = AsyncMock(
-        return_value=[{"id": "wan-b"}, {"id": ""}, {"name": "no id"}]
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        return_value=network_config_bundle(
+            wan_configs=[{"id": "wan-b"}, {"id": ""}, {"name": "no id"}]
+        )
     )
-    assert await async_fetch_site_wan_configs(
-        client, dict, "s", "default", prior=prior
-    ) == {"wan-b": {"id": "wan-b"}}
+    assert await async_fetch_site_network_config(
+        client,
+        dict,
+        "s",
+        "default",
+        legacy_mapping_failed=False,
+        prior_site_vpns=prior_vpns,
+        prior_wan_configs=prior_wan,
+    ) == SiteNetworkConfig(
+        vpn_clients={},
+        site_vpns={},
+        wan_configs={"wan-b": {"id": "wan-b"}},
+    )
 
 
 def test_site_lookup_handles_missing_section() -> None:

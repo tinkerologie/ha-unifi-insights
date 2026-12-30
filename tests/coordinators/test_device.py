@@ -7435,7 +7435,7 @@ async def test_device_refresh_cancellation_drains_all_inner_tasks(
 
     async def _block_until_cancelled(name: str) -> Any:
         started.add(name)
-        if len(started) == 5:
+        if len(started) == 6:
             all_started.set()
         try:
             await asyncio.Event().wait()
@@ -7454,7 +7454,18 @@ async def test_device_refresh_cancellation_drains_all_inner_tasks(
                     "features": ["accessPoint"],
                     "state": "ONLINE",
                 }
-            )
+            ),
+            # Omitted from /stat/device so its per-device port_metrics read runs.
+            _create_mock_model(
+                {
+                    "id": "sw1",
+                    "name": "SW",
+                    "macAddress": "aa:bb:cc:00:00:02",
+                    "model": "USW-24",
+                    "features": ["switching"],
+                    "state": "ONLINE",
+                }
+            ),
         ]
     )
     network_client.clients.get_all = AsyncMock(return_value=[])
@@ -7496,6 +7507,7 @@ async def test_device_refresh_cancellation_drains_all_inner_tasks(
                 "vpn",
                 "speedtest",
                 "stats:gw1",
+                "stats:sw1",
                 "port_metrics",
                 "details",
             }

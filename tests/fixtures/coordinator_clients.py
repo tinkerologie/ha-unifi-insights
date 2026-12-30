@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from unifi_official_api.network.models import LegacyNetworkConfigBundle
 from unifi_official_api.protect import ProtectListResult
 
 if TYPE_CHECKING:
@@ -20,6 +21,22 @@ def protect_list(
 ) -> ProtectListResult[Any]:
     """Build a result from a valid list with an optional count of skipped records."""
     return ProtectListResult(records=tuple(records), skipped=skipped, shape_valid=True)
+
+
+def network_config_bundle(
+    *,
+    vpn_clients: Iterable[Any] = (),
+    site_to_site_vpns: Iterable[dict[str, Any]] = (),
+    wan_configs: Iterable[Any] | None = (),
+    wan_error: Any | None = None,
+) -> LegacyNetworkConfigBundle:
+    """Build a ``LegacyNetworkConfigBundle`` for mocked ``rest/networkconf`` reads."""
+    return LegacyNetworkConfigBundle(
+        vpn_clients=list(vpn_clients),
+        site_to_site_vpns=list(site_to_site_vpns),
+        wan_configs=None if wan_configs is None else list(wan_configs),
+        wan_error=wan_error,
+    )
 
 
 def _create_mock_model(data: dict) -> MagicMock:
@@ -118,6 +135,12 @@ def _create_mock_network_client() -> MagicMock:
         ]
     )
     client.routes.update_route = AsyncMock()
+
+    # Networks namespace
+    client.networks = MagicMock()
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        return_value=network_config_bundle()
+    )
 
     # Devices namespace
     client.devices = MagicMock()

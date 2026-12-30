@@ -10,7 +10,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unifi_official_api import UniFiAuthenticationError, UniFiTimeoutError
+from unifi_official_api import (
+    UniFiAuthenticationError,
+    UniFiResponseError,
+    UniFiTimeoutError,
+)
 from unifi_official_api.network.models.report import SiteReportBucket
 from unifi_official_api.network.models.stats import StatsSeries, StatsSeriesBucket
 from unifi_official_api.network.models.vpn_client import VpnClient
@@ -22,16 +26,18 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     SECTION_OUTCOME_UNSUPPORTED,
     WINDOW_1H_MS,
     InternetActivityFetchResult,
+    SiteNetworkConfig,
     aggregate_modern_internet_activity_windows,
     async_call_site_report,
     async_fetch_site_internet_activity,
     async_fetch_site_modern_internet_activity,
-    async_fetch_site_vpn_clients,
+    async_fetch_site_network_config,
     async_gather_reads,
     async_update_site_internet_activity,
     is_predefined_firewall_rule,
     map_legacy_stats_site_ids,
 )
+from tests.fixtures.coordinator_clients import network_config_bundle
 from tests.fixtures.network_rule_responses import (
     VPN_CLIENT_CREDENTIALS,
     vpn_client_record,
@@ -1108,18 +1114,26 @@ async def test_async_gather_reads_drains_siblings_and_prefers_reauth(
     assert finished == ["slow"]
 
 
-async def test_async_fetch_site_vpn_clients_stores_no_credentials() -> None:
+async def test_async_fetch_site_network_config_stores_no_credentials() -> None:
     """A stored VPN client holds its published fields and nothing else."""
     client = MagicMock()
-    client.vpn_clients.list_vpn_clients = AsyncMock(
-        return_value=[VpnClient.model_validate(vpn_client_record())]
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        return_value=network_config_bundle(
+            vpn_clients=[VpnClient.model_validate(vpn_client_record())]
+        )
     )
 
-    clients = await async_fetch_site_vpn_clients(
-        client, lambda model: model.model_dump(by_alias=True), "site-1", "default"
+    result = await async_fetch_site_network_config(
+        client,
+        lambda model: model.model_dump(by_alias=True),
+        "site-1",
+        "default",
+        legacy_mapping_failed=False,
+        prior_site_vpns={},
+        prior_wan_configs={},
     )
 
-    assert clients == {
+    assert result.vpn_clients == {
         "vpn-1": {
             "_id": "vpn-1",
             "name": "Travel VPN",
@@ -1132,4 +1146,221 @@ async def test_async_fetch_site_vpn_clients_stores_no_credentials() -> None:
             "remote_host": "vpn.example.com",
         }
     }
-    assert not VPN_CLIENT_CREDENTIALS.keys() & clients["vpn-1"].keys()
+    assert not VPN_CLIENT_CREDENTIALS.keys() & result.vpn_clients["vpn-1"].keys()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            {
+                "legacy_name": None,
+                "legacy_mapping_failed": True,
+                "side_effect": None,
+                "bundle": None,
+                "expected": "prior",
+                "raises_auth": False,
+                "log_token": None,
+            },
+            id="unmapped_mapping_failed",
+        ),
+        pytest.param(
+            {
+                "legacy_name": None,
+                "legacy_mapping_failed": False,
+                "side_effect": None,
+                "bundle": None,
+                "expected": "empty",
+                "raises_auth": False,
+                "log_token": None,
+            },
+            id="unmapped_mapping_ok",
+        ),
+        pytest.param(
+            {
+                "legacy_name": "default",
+                "legacy_mapping_failed": False,
+                "side_effect": UniFiAuthenticationError(
+                    "secret-auth-401", status_code=401
+                ),
+                "bundle": None,
+                "expected": None,
+                "raises_auth": True,
+                "log_token": None,
+            },
+            id="auth_401_raises",
+        ),
+        pytest.param(
+            {
+                "legacy_name": "default",
+                "legacy_mapping_failed": False,
+                "side_effect": UniFiAuthenticationError(
+                    "secret-auth-403", status_code=403
+                ),
+                "bundle": None,
+                "expected": None,
+                "raises_auth": True,
+                "log_token": None,
+            },
+            id="auth_403_raises",
+        ),
+        pytest.param(
+            {
+                "legacy_name": "default",
+                "legacy_mapping_failed": False,
+                "side_effect": RuntimeError("secret-payload-must-not-log"),
+                "bundle": None,
+                "expected": "prior",
+                "raises_auth": False,
+                "log_token": "RuntimeError",
+            },
+            id="generic_error_keeps_prior",
+        ),
+        pytest.param(
+            {
+                "legacy_name": "default",
+                "legacy_mapping_failed": False,
+                "side_effect": None,
+                "bundle": network_config_bundle(
+                    vpn_clients=[
+                        VpnClient.model_validate(vpn_client_record()),
+                        {"name": "no-id"},
+                    ],
+                    site_to_site_vpns=[{"id": "tun-1", "name": "HQ", "enabled": True}],
+                    wan_configs=[
+                        {"id": "wan-1", "name": "Fiber"},
+                        {"id": ""},
+                        {"name": "missing-id"},
+                    ],
+                ),
+                "expected": "full",
+                "raises_auth": False,
+                "log_token": None,
+            },
+            id="success",
+        ),
+        pytest.param(
+            {
+                "legacy_name": "default",
+                "legacy_mapping_failed": False,
+                "side_effect": None,
+                "bundle": network_config_bundle(
+                    vpn_clients=[VpnClient.model_validate(vpn_client_record())],
+                    site_to_site_vpns=[{"id": "tun-1", "name": "HQ", "enabled": True}],
+                    wan_configs=None,
+                    wan_error=UniFiResponseError("secret-wan-record"),
+                ),
+                "expected": "wan_prior_only",
+                "raises_auth": False,
+                "log_token": "UniFiResponseError",
+            },
+            id="invalid_wan_keeps_prior_wan_only",
+        ),
+    ],
+)
+async def test_async_fetch_site_network_config_result_matrix(
+    caplog: pytest.LogCaptureFixture,
+    case: dict[str, Any],
+) -> None:
+    """Every row of the network config bundle contract behaves as specified."""
+    caplog.set_level(logging.DEBUG)
+    client = MagicMock()
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        side_effect=case["side_effect"],
+        return_value=case["bundle"],
+    )
+    prior_vpns = {"old-tun": {"id": "old-tun"}}
+    prior_wan = {"old-wan": {"id": "old-wan"}}
+
+    def _to_dict(model: Any) -> dict[str, Any]:
+        return (
+            dict(model) if isinstance(model, dict) else model.model_dump(by_alias=True)
+        )
+
+    if case["raises_auth"]:
+        with pytest.raises(UniFiAuthenticationError):
+            await async_fetch_site_network_config(
+                client,
+                _to_dict,
+                "site-1",
+                case["legacy_name"],
+                legacy_mapping_failed=case["legacy_mapping_failed"],
+                prior_site_vpns=prior_vpns,
+                prior_wan_configs=prior_wan,
+            )
+        return
+
+    result = await async_fetch_site_network_config(
+        client,
+        _to_dict,
+        "site-1",
+        case["legacy_name"],
+        legacy_mapping_failed=case["legacy_mapping_failed"],
+        prior_site_vpns=prior_vpns,
+        prior_wan_configs=prior_wan,
+    )
+
+    expected = case["expected"]
+    if expected == "prior":
+        assert result == SiteNetworkConfig({}, prior_vpns, prior_wan)
+    elif expected == "empty":
+        assert result == SiteNetworkConfig({}, {}, {})
+    elif expected == "full":
+        assert list(result.vpn_clients) == ["vpn-1"]
+        assert result.site_vpns == {
+            "tun-1": {"id": "tun-1", "name": "HQ", "enabled": True}
+        }
+        assert result.wan_configs == {"wan-1": {"id": "wan-1", "name": "Fiber"}}
+    elif expected == "wan_prior_only":
+        assert list(result.vpn_clients) == ["vpn-1"]
+        assert result.site_vpns == {
+            "tun-1": {"id": "tun-1", "name": "HQ", "enabled": True}
+        }
+        assert result.wan_configs is prior_wan
+
+    if (log_token := case["log_token"]) is not None:
+        assert log_token in caplog.text
+        assert "site-1" in caplog.text
+        assert "secret-payload-must-not-log" not in caplog.text
+        assert "secret-wan-record" not in caplog.text
+
+
+async def test_async_fetch_site_network_config_isolates_a_bad_vpn_client(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A VPN client with an unusable ID costs the VPN clients and nothing else."""
+    caplog.set_level(logging.DEBUG)
+    client = MagicMock()
+    client.networks.get_legacy_network_config_bundle = AsyncMock(
+        return_value=network_config_bundle(
+            vpn_clients=[
+                VpnClient.model_validate(vpn_client_record()),
+                # The library validates ``_id`` and keeps ``id`` as an extra field.
+                VpnClient.model_validate(
+                    {**vpn_client_record(), "_id": "vpn-2", "id": ["secret-alt"]}
+                ),
+            ],
+            site_to_site_vpns=[{"id": "tun-1", "name": "HQ"}],
+            wan_configs=[{"id": "wan-1", "name": "Fiber"}],
+        )
+    )
+
+    result = await async_fetch_site_network_config(
+        client,
+        lambda model: (
+            model if isinstance(model, dict) else model.model_dump(by_alias=True)
+        ),
+        "site-1",
+        "default",
+        legacy_mapping_failed=False,
+        prior_site_vpns={},
+        prior_wan_configs={},
+    )
+
+    assert result == SiteNetworkConfig(
+        vpn_clients={},
+        site_vpns={"tun-1": {"id": "tun-1", "name": "HQ"}},
+        wan_configs={"wan-1": {"id": "wan-1", "name": "Fiber"}},
+    )
+    assert "VPN clients invalid for site site-1: TypeError" in caplog.text
+    assert "secret-alt" not in caplog.text

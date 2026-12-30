@@ -42,7 +42,7 @@ from custom_components.unifi_insights.coordinators import (
     UnifiInsightsFacadeCoordinator,
     UnifiInsightsProtectCoordinator,
 )
-from tests.fixtures.coordinator_clients import protect_list
+from tests.fixtures.coordinator_clients import network_config_bundle, protect_list
 
 from .library_responses import (
     SAMPLE_DOORBELL_CAMERA,
@@ -166,6 +166,9 @@ def seed_network_client(client: NonCallableMagicMock) -> None:
     ]
     client.devices.get_statistics.return_value = {}
     client.devices.get_port_metrics.return_value = LegacyPortMetrics()
+    client.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle()
+    )
     client.reports.get_site_report.return_value = []
     client.stats.get_source.return_value = StatisticsSource("LEGACY")
     client.stats.get_recent_series.return_value = []

@@ -21,7 +21,7 @@ from tests.fixtures.command_owners import (
     seed_network_client,
     seed_protect_client,
 )
-from tests.fixtures.coordinator_clients import protect_list
+from tests.fixtures.coordinator_clients import network_config_bundle, protect_list
 from tests.fixtures.library_responses import (
     SAMPLE_ALARM_HUB,
     SAMPLE_CLIENT,
@@ -231,9 +231,11 @@ def _network_client() -> NonCallableMagicMock:
     client.routes.list_routes.return_value = [
         {"_id": "route_rule", "description": "Via VPN", "enabled": False}
     ]
-    client.vpn_clients.list_vpn_clients.return_value = [
-        {"_id": "vpn_client", "name": "Office VPN", "enabled": False}
-    ]
+    client.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(
+            vpn_clients=[{"_id": "vpn_client", "name": "Office VPN", "enabled": False}]
+        )
+    )
     client.port_forwards.list_port_forwards.return_value = [port_forward_record()]
     client.traffic_rules.list_traffic_rules.return_value = [traffic_rule_record()]
     client.nat_rules.list_nat_rules.return_value = [nat_rule_record()]

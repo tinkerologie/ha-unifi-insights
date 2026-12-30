@@ -91,6 +91,7 @@ from tests.fixtures.coordinator_clients import (
     _create_mock_model,
     _create_mock_network_client,
     _create_mock_protect_client,
+    network_config_bundle,
 )
 
 if TYPE_CHECKING:
@@ -150,7 +151,7 @@ class TestPublishedLegacyMapping:
         client = seeded_owners.network_client
         before = config.data["legacy_site_names"]
         client.sites.get_legacy_all.side_effect = UniFiConnectionError("down")
-        client.vpn_clients.list_vpn_clients.reset_mock()
+        client.networks.get_legacy_network_config_bundle.reset_mock()
 
         await config.async_refresh()
 
@@ -159,7 +160,7 @@ class TestPublishedLegacyMapping:
         assert config.data["legacy_site_names"] == {SITE_ID: "default"}
         assert config.data["legacy_site_names"] is not before
         # This cycle's section fetches still run without a classic site name.
-        client.vpn_clients.list_vpn_clients.assert_not_awaited()
+        client.networks.get_legacy_network_config_bundle.assert_not_awaited()
 
     async def test_first_lookup_failure_publishes_an_empty_mapping(
         self, hass: HomeAssistant
@@ -369,9 +370,11 @@ def _seed_rules(owners: SeededOwners) -> None:
     client.routes.list_routes.return_value = [
         {"_id": "rule1", "description": "Via VPN", "enabled": False}
     ]
-    client.vpn_clients.list_vpn_clients.return_value = [
-        {"_id": "rule1", "name": "Office VPN", "enabled": False}
-    ]
+    client.networks.get_legacy_network_config_bundle.return_value = (
+        network_config_bundle(
+            vpn_clients=[{"_id": "rule1", "name": "Office VPN", "enabled": False}]
+        )
+    )
     client.port_forwards.list_port_forwards.return_value = [
         {"_id": "rule1", "name": "Game", "enabled": False}
     ]
@@ -665,8 +668,8 @@ class TestRuleReconciliation:
             (
                 "async_set_vpn_client_enabled",
                 "vpn_clients",
-                "vpn_clients",
-                "list_vpn_clients",
+                "networks",
+                "get_legacy_network_config_bundle",
             ),
         ],
     )
@@ -1515,8 +1518,10 @@ class TestUnifiConfigCoordinator:
                 {"essid": "MainWiFi", "is_wired": True},
             ]
         )
-        client.vpn_clients.list_vpn_clients = AsyncMock(
-            return_value=[{"_id": "vpn1", "name": "Office"}, {"name": "no id"}]
+        client.networks.get_legacy_network_config_bundle = AsyncMock(
+            return_value=network_config_bundle(
+                vpn_clients=[{"_id": "vpn1", "name": "Office"}, {"name": "no id"}]
+            )
         )
         client.firewall.list_rules = AsyncMock(
             return_value=[_create_mock_model({"name": "rule without id"})]
@@ -1578,8 +1583,8 @@ class TestUnifiConfigCoordinator:
         self, coordinator: UnifiInsightsConfigCoordinator
     ) -> None:
         """Test VPN clients are optional when the endpoint is unavailable."""
-        coordinator.network_client.vpn_clients.list_vpn_clients = AsyncMock(
-            side_effect=Exception("VPN clients endpoint unavailable")
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(side_effect=Exception("VPN clients endpoint unavailable"))
         )
 
         result = await coordinator._async_update_data()
@@ -1588,6 +1593,26 @@ class TestUnifiConfigCoordinator:
         assert "default" in result["sites"]
         assert result["vpn_clients"]["default"] == {}
         assert coordinator._available is True
+
+    @pytest.mark.asyncio
+    async def test_async_update_data_reads_network_config_bundle_once_per_site(
+        self, seeded_owners: SeededOwners
+    ) -> None:
+        """One refresh reads rest/networkconf once via the bundle helper."""
+        client = seeded_owners.network_client
+        client.networks.get_legacy_network_config_bundle.reset_mock()
+        client.vpn_clients.list_vpn_clients.reset_mock()
+        client.vpn_clients.list_site_to_site_vpns.reset_mock()
+        client.networks.get_legacy_wan_configs.reset_mock()
+
+        await seeded_owners.config.async_refresh()
+
+        client.networks.get_legacy_network_config_bundle.assert_awaited_once_with(
+            "default"
+        )
+        client.vpn_clients.list_vpn_clients.assert_not_awaited()
+        client.vpn_clients.list_site_to_site_vpns.assert_not_awaited()
+        client.networks.get_legacy_wan_configs.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_async_update_data_stores_site_to_site_vpns(
@@ -1600,8 +1625,8 @@ class TestUnifiConfigCoordinator:
             "vpn_type": "ipsec-vpn",
             "enabled": True,
         }
-        coordinator.network_client.vpn_clients.list_site_to_site_vpns = AsyncMock(
-            return_value=[tunnel]
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(return_value=network_config_bundle(site_to_site_vpns=[tunnel]))
         )
 
         result = await coordinator._async_update_data()
@@ -1619,13 +1644,13 @@ class TestUnifiConfigCoordinator:
             "vpn_type": "ipsec-vpn",
             "enabled": True,
         }
-        coordinator.network_client.vpn_clients.list_site_to_site_vpns = AsyncMock(
-            return_value=[tunnel]
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(return_value=network_config_bundle(site_to_site_vpns=[tunnel]))
         )
         await coordinator._async_update_data()
 
-        coordinator.network_client.vpn_clients.list_site_to_site_vpns = AsyncMock(
-            side_effect=Exception("networkconf unavailable")
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(side_effect=Exception("networkconf unavailable"))
         )
         result = await coordinator._async_update_data()
 
@@ -1643,8 +1668,8 @@ class TestUnifiConfigCoordinator:
             "vpn_type": "ipsec-vpn",
             "enabled": True,
         }
-        coordinator.network_client.vpn_clients.list_site_to_site_vpns = AsyncMock(
-            return_value=[tunnel]
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(return_value=network_config_bundle(site_to_site_vpns=[tunnel]))
         )
         await coordinator._async_update_data()
 
@@ -1660,8 +1685,8 @@ class TestUnifiConfigCoordinator:
         self, coordinator: UnifiInsightsConfigCoordinator
     ) -> None:
         """An auth error on the tunnel fetch triggers reauth, not last-known."""
-        coordinator.network_client.vpn_clients.list_site_to_site_vpns = AsyncMock(
-            side_effect=UniFiAuthenticationError("Invalid API key")
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(side_effect=UniFiAuthenticationError("Invalid API key"))
         )
 
         with pytest.raises(ConfigEntryAuthFailed):
@@ -1673,8 +1698,8 @@ class TestUnifiConfigCoordinator:
     ) -> None:
         """Test auth error during VPN clients fetch triggers reauth."""
         coordinator.protect_client = None
-        coordinator.network_client.vpn_clients.list_vpn_clients = AsyncMock(
-            side_effect=UniFiAuthenticationError("Invalid API key")
+        coordinator.network_client.networks.get_legacy_network_config_bundle = (
+            AsyncMock(side_effect=UniFiAuthenticationError("Invalid API key"))
         )
 
         with pytest.raises(ConfigEntryAuthFailed):
