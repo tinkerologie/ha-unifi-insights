@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Bump `unifi-official-api[talkback]` from `3.10.2` to `3.11.0` (`parse_port_metrics()` helper and `get_legacy_network_config_bundle()` single-read config bundle).
+
 ## [2026.12.9] - 2026-12-29
 
 ### Changed
