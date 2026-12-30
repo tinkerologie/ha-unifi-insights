@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import unifi_official_api
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from packaging.version import Version
 from pytest_homeassistant.common import MockConfigEntry
 from unifi_official_api.network.endpoints.devices import DevicesEndpoint
 
@@ -53,13 +54,13 @@ def _coordinator_with_site(
 
 
 class TestPaginatedDevicesIntegration:
-    """Verify DeviceCoordinator loads >25 adopted Network devices via 3.10.2."""
+    """Verify DeviceCoordinator loads >25 adopted Network devices via 3.10.2+."""
 
     async def test_refresh_loads_40_paginated_devices(
         self, hass: HomeAssistant
     ) -> None:
         """All 40 adopted devices load via public refresh when pages default to 25."""
-        assert unifi_official_api.__version__ == "3.10.2"
+        assert Version(unifi_official_api.__version__) >= Version("3.10.2")
 
         raw_devices = [
             {
