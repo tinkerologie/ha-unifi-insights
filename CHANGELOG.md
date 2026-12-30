@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Bump `unifi-official-api[talkback]` from `3.10.2` to `3.11.0` (`parse_port_metrics()` helper and `get_legacy_network_config_bundle()` single-read config bundle).
+- Bump `unifi-official-api[talkback]` from `3.10.2` to `3.11.1` (`parse_port_metrics()` helper, `get_legacy_network_config_bundle()` single-read config bundle, omitted `rest/networkconf` response bodies in DEBUG logs and error envelopes, hardened `VpnClient` repr, and expanded `SENSITIVE_CREDENTIAL_KEYS` redaction).
 
 ## [2026.12.9] - 2026-12-29
 
