@@ -23,6 +23,7 @@ from unifi_official_api.const import SENSITIVE_CREDENTIAL_KEYS
 from unifi_official_api.innerspace import InnerSpaceAccessPoint, InnerSpaceFloorPlan
 from unifi_official_api.network import SpeedtestResult, UniFiNetworkClient
 from unifi_official_api.network.models.client import Client
+from unifi_official_api.network.models.vpn_client import VpnClient
 from unifi_official_api.protect import UniFiProtectClient
 from unifi_official_api.protect.models import ExternalArmProfile
 
@@ -87,10 +88,12 @@ from tests.fixtures.mobility_responses import (
     serve_spec_examples,
 )
 from tests.fixtures.network_rule_responses import (
+    VPN_CLIENT_CREDENTIALS,
     nat_rule_record,
     port_forward_record,
     static_route_record,
     traffic_rule_record,
+    vpn_client_record,
 )
 
 if TYPE_CHECKING:
@@ -1065,6 +1068,60 @@ async def test_diagnostics_redacts_static_route_targets(
     assert "aa:bb:cc:dd:ee:ff" not in dumped
     assert "Lab" in dumped
     assert "interface-route" in dumped
+
+
+async def test_diagnostics_redacts_vpn_client_credentials(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    enable_custom_integrations: None,
+) -> None:
+    """
+    Test diagnostics hides VPN credentials even when the data still holds them.
+
+    The Config coordinator drops them before it stores a record; the export
+    must not depend on that.
+    """
+    coordinator = init_integration.runtime_data.coordinator
+    record = VpnClient.model_validate(
+        vpn_client_record(new_console_field="fake-unknown-value")
+    ).model_dump(by_alias=True)
+    assert VPN_CLIENT_CREDENTIALS.items() <= record.items()
+    coordinator.data = with_sections(
+        coordinator.data, vpn_clients={"site-1": {"vpn-1": record}}
+    )
+
+    result = await async_get_config_entry_diagnostics(hass, init_integration)
+
+    dumped = json.dumps(result, default=str)
+    for secret in (
+        *VPN_CLIENT_CREDENTIALS.values(),
+        "fake-unknown-value",
+        "192.0.2.9",
+        "vpn.example.com",
+    ):
+        assert secret not in dumped
+    assert result["data"]["vpn_clients"]["site-1"]["vpn-1"] == {
+        **dict.fromkeys(record, REDACTED),
+        "name": "Travel VPN",
+        "purpose": "vpn-client",
+        "vpn_type": "openvpn-client",
+        "enabled": True,
+        "openvpn_id": 1,
+        "wireguard_id": None,
+    }
+
+
+def test_redact_coordinator_data_hides_malformed_vpn_clients() -> None:
+    """Test a VPN client section of an unexpected shape is replaced whole."""
+    redacted = _redact_coordinator_data(
+        {"vpn_clients": {"site-1": "fake-secret", "site-2": {"vpn-1": ["fake"]}}}
+    )
+    assert redacted == {
+        "vpn_clients": {"site-1": REDACTED, "site-2": {"vpn-1": REDACTED}}
+    }
+    assert _redact_coordinator_data(
+        {"vpn_clients": [{"x_openvpn_password": "fake-secret"}]}
+    ) == {"vpn_clients": REDACTED}
 
 
 async def test_diagnostics_redacts_firewall_policy_filters(

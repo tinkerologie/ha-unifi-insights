@@ -13,6 +13,7 @@ import pytest
 from unifi_official_api import UniFiAuthenticationError, UniFiTimeoutError
 from unifi_official_api.network.models.report import SiteReportBucket
 from unifi_official_api.network.models.stats import StatsSeries, StatsSeriesBucket
+from unifi_official_api.network.models.vpn_client import VpnClient
 
 from custom_components.unifi_insights.coordinators.config_sections import (
     METHOD_MISSING,
@@ -25,10 +26,15 @@ from custom_components.unifi_insights.coordinators.config_sections import (
     async_call_site_report,
     async_fetch_site_internet_activity,
     async_fetch_site_modern_internet_activity,
+    async_fetch_site_vpn_clients,
     async_gather_reads,
     async_update_site_internet_activity,
     is_predefined_firewall_rule,
     map_legacy_stats_site_ids,
+)
+from tests.fixtures.network_rule_responses import (
+    VPN_CLIENT_CREDENTIALS,
+    vpn_client_record,
 )
 
 
@@ -1100,3 +1106,30 @@ async def test_async_gather_reads_drains_siblings_and_prefers_reauth(
 
     assert raised.value is (denied if with_auth_error else timeout)
     assert finished == ["slow"]
+
+
+async def test_async_fetch_site_vpn_clients_stores_no_credentials() -> None:
+    """A stored VPN client holds its published fields and nothing else."""
+    client = MagicMock()
+    client.vpn_clients.list_vpn_clients = AsyncMock(
+        return_value=[VpnClient.model_validate(vpn_client_record())]
+    )
+
+    clients = await async_fetch_site_vpn_clients(
+        client, lambda model: model.model_dump(by_alias=True), "site-1", "default"
+    )
+
+    assert clients == {
+        "vpn-1": {
+            "_id": "vpn-1",
+            "name": "Travel VPN",
+            "purpose": "vpn-client",
+            "vpn_type": "openvpn-client",
+            "enabled": True,
+            "ip_subnet": "192.0.2.9/24",
+            "openvpn_id": 1,
+            "wireguard_id": None,
+            "remote_host": "vpn.example.com",
+        }
+    }
+    assert not VPN_CLIENT_CREDENTIALS.keys() & clients["vpn-1"].keys()

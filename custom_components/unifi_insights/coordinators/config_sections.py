@@ -495,6 +495,25 @@ async def async_fetch_site_routes(
     return routes_dict
 
 
+# The only VPN client fields that are stored. The classic networkconf record
+# also holds the VPN's credentials (password, private keys and whole client
+# configuration files), and the library's model passes unknown keys through.
+_VPN_CLIENT_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "_id",
+        "id",
+        "name",
+        "purpose",
+        "vpn_type",
+        "enabled",
+        "ip_subnet",
+        "openvpn_id",
+        "wireguard_id",
+        "remote_host",
+    }
+)
+
+
 async def async_fetch_site_vpn_clients(
     network_client: UniFiNetworkClient,
     model_to_dict: Callable[[Any], dict[str, Any]],
@@ -503,7 +522,12 @@ async def async_fetch_site_vpn_clients(
     *,
     semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, Any]:
-    """Fetch VPN clients via the classic networkconf endpoint for a site."""
+    """
+    Fetch VPN clients via the classic networkconf endpoint for a site.
+
+    Only the fields in ``_VPN_CLIENT_KEYS`` are stored, so no VPN credential
+    reaches the coordinator data.
+    """
     if not legacy_name:
         return {}
     try:
@@ -518,7 +542,11 @@ async def async_fetch_site_vpn_clients(
             )
         vpn_clients_dict: dict[str, Any] = {}
         for vpn_client_model in vpn_client_models:
-            vpn_client = model_to_dict(vpn_client_model)
+            vpn_client = {
+                key: value
+                for key, value in model_to_dict(vpn_client_model).items()
+                if key in _VPN_CLIENT_KEYS
+            }
             vpn_client_id = vpn_client.get("id") or vpn_client.get("_id")
             if vpn_client_id:
                 vpn_clients_dict[vpn_client_id] = vpn_client
