@@ -488,14 +488,6 @@ async def test_async_process_device_client_scan_and_legacy_metrics() -> None:
     """Stats merge port metrics, legacy system stats, and scanned clients."""
     client = _make_network_client()
     client.devices.get_statistics.return_value = {"uptimeSec": 10}
-    client.devices.get_port_metrics.return_value = SimpleNamespace(
-        port_bytes={1: SimpleNamespace(rx_bytes=100, tx_bytes=200)},
-        poe_ports={1: 4.5},
-        poe_total_w=4.5,
-        cpu_utilization_pct=11.0,
-        memory_utilization_pct=22.0,
-        uptime_sec=99,
-    )
 
     _, _, stats = await async_process_device(
         network_client=client,
@@ -507,7 +499,19 @@ async def test_async_process_device_client_scan_and_legacy_metrics() -> None:
             {"id": "c2", "uplinkDeviceId": "other"},
         ],
         legacy_site_name=None,
-        legacy_device={"system-stats": {"cpu": "55.0"}},
+        legacy_device={
+            "port_table": [
+                {
+                    "port_idx": 1,
+                    "rx_bytes": 100,
+                    "tx_bytes": 200,
+                    "port_poe": True,
+                    "poe_power": "4.5",
+                }
+            ],
+            "total_used_power": "4.5",
+            "system-stats": {"cpu": "11.0", "mem": "22.0", "uptime": 99},
+        },
         clients_by_uplink=None,
         previous_stats_by_site={},
         stats_failures={},
@@ -515,6 +519,7 @@ async def test_async_process_device_client_scan_and_legacy_metrics() -> None:
         model_to_dict=_model_to_dict,
         is_unsupported_response=_is_unsupported,
     )
+    client.devices.get_port_metrics.assert_not_awaited()
     assert stats["port_bytes"] == {1: {"rx_bytes": 100, "tx_bytes": 200}}
     assert stats["poe_ports"] == {1: 4.5}
     assert stats["poe_total_w"] == 4.5
@@ -523,6 +528,154 @@ async def test_async_process_device_client_scan_and_legacy_metrics() -> None:
     assert stats["uptimeSec"] == 10
     assert stats["clients"] == [{"id": "c1", "uplinkDeviceId": "d1"}]
     assert stats["id"] == "d1"
+
+
+@pytest.mark.asyncio
+async def test_async_process_device_parses_port_metrics_from_legacy_record() -> None:
+    """Port bytes, PoE and total come from legacy_device without an extra request."""
+    client = _make_network_client()
+    client.devices.get_statistics.return_value = {"cpuUtilizationPct": 20.0}
+
+    _, _, stats = await async_process_device(
+        network_client=client,
+        get_site=lambda _: None,
+        site_id="s1",
+        device_dict={"id": "d1", "mac": "aa:bb:cc:dd:ee:ff"},
+        clients=[],
+        legacy_site_name="default",
+        legacy_device={
+            "port_table": [
+                {
+                    "port_idx": 1,
+                    "rx_bytes": 1234,
+                    "tx_bytes": 5678,
+                    "port_poe": True,
+                    "poe_power": "7.25",
+                },
+                {
+                    "port_idx": 2,
+                    "rx_bytes": 10,
+                    "tx_bytes": 20,
+                    "port_poe": False,
+                    "poe_power": "0.00",
+                },
+            ],
+            "total_used_power": "9.5",
+        },
+        clients_by_uplink={},
+        previous_stats_by_site={},
+        stats_failures={},
+        reused_stats=set(),
+        model_to_dict=_model_to_dict,
+        is_unsupported_response=_is_unsupported,
+    )
+
+    client.devices.get_port_metrics.assert_not_awaited()
+    assert stats["port_bytes"] == {
+        1: {"rx_bytes": 1234, "tx_bytes": 5678},
+        2: {"rx_bytes": 10, "tx_bytes": 20},
+    }
+    assert stats["poe_ports"] == {1: 7.25}
+    assert stats["poe_total_w"] == 9.5
+    assert stats["cpuUtilizationPct"] == 20.0
+
+
+@pytest.mark.asyncio
+async def test_async_process_device_absorbs_parse_port_metrics_error() -> None:
+    """A malformed legacy record costs only port metrics and makes no request."""
+    client = _make_network_client()
+    client.devices.get_statistics.return_value = {"cpuUtilizationPct": 17.5}
+
+    _, _, stats = await async_process_device(
+        network_client=client,
+        get_site=lambda _: None,
+        site_id="s1",
+        device_dict={"id": "d1", "mac": "aa:bb:cc:dd:ee:ff"},
+        clients=[],
+        legacy_site_name="default",
+        legacy_device={"port_table": [{"port_idx": float("inf")}]},
+        clients_by_uplink={},
+        previous_stats_by_site={},
+        stats_failures={},
+        reused_stats=set(),
+        model_to_dict=_model_to_dict,
+        is_unsupported_response=_is_unsupported,
+    )
+
+    client.devices.get_port_metrics.assert_not_awaited()
+    assert stats["cpuUtilizationPct"] == 17.5
+    assert "port_bytes" not in stats
+    assert "poe_ports" not in stats
+
+
+@pytest.mark.asyncio
+async def test_async_process_site_fetches_port_metrics_only_for_missing_device() -> (
+    None
+):
+    """Only devices missing from /stat/device trigger a per-device port read."""
+    client = _make_network_client()
+    present_mac = "aa:bb:cc:dd:ee:01"
+    missing_mac = "aa:bb:cc:dd:ee:02"
+    client.devices.get_all.return_value = [
+        {"id": "d1", "name": "Present", "macAddress": present_mac},
+        {"id": "d2", "name": "Missing", "macAddress": missing_mac},
+    ]
+    client.devices.get_legacy_site_devices.return_value = [
+        {
+            "mac": present_mac,
+            "port_table": [
+                {
+                    "port_idx": 1,
+                    "rx_bytes": 50,
+                    "tx_bytes": 75,
+                    "port_poe": True,
+                    "poe_power": "3.0",
+                }
+            ],
+            "total_used_power": "3.0",
+        }
+    ]
+    client.devices.get_statistics.return_value = {"cpuUtilizationPct": 10.0}
+
+    async def _process_device(
+        site_id: str,
+        device: dict[str, object],
+        clients: list[dict[str, object]],
+        *,
+        legacy_site_name: str | None = None,
+        legacy_device: dict[str, object] | None = None,
+        clients_by_uplink: dict[str, list[dict[str, object]]] | None = None,
+    ) -> tuple[str, dict[str, object], dict[str, object]]:
+        return await async_process_device(
+            network_client=client,
+            get_site=lambda _: None,
+            site_id=site_id,
+            device_dict=device,
+            clients=clients,
+            legacy_site_name=legacy_site_name,
+            legacy_device=legacy_device,
+            clients_by_uplink=clients_by_uplink,
+            previous_stats_by_site={},
+            stats_failures={},
+            reused_stats=set(),
+            model_to_dict=_model_to_dict,
+            is_unsupported_response=_is_unsupported,
+        )
+
+    async def _fetch_details(
+        _site_id: str, device: dict[str, object], _source: str
+    ) -> tuple[str, dict[str, object] | None, object]:
+        return str(device["id"]), None, None
+
+    result = await _run_process_site(
+        client,
+        process_device=_process_device,
+        fetch_device_details=_fetch_details,
+    )
+
+    client.devices.get_port_metrics.assert_awaited_once_with("default", missing_mac)
+    assert result.stats["d1"]["port_bytes"] == {1: {"rx_bytes": 50, "tx_bytes": 75}}
+    assert result.stats["d1"]["poe_total_w"] == 3.0
 
 
 @pytest.mark.asyncio
@@ -874,15 +1027,15 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
     client.clients.get_all.return_value = []
     client.devices.get_legacy_site_devices.return_value = [dict(gw_legacy)]
 
-    all_four = asyncio.Event()
+    all_three = asyncio.Event()
     entered: set[str] = set()
     seen_speedtest_mid_wave: list[bool] = []
 
     async def _barrier(name: str) -> None:
         entered.add(name)
-        if len(entered) == 4:
-            all_four.set()
-        await asyncio.wait_for(all_four.wait(), timeout=2.0)
+        if len(entered) == 3:
+            all_three.set()
+        await asyncio.wait_for(all_three.wait(), timeout=2.0)
 
     async def _get_history(_site: str) -> list[dict[str, object]]:
         await _barrier("speedtest")
@@ -893,17 +1046,6 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
         await _barrier("stats")
         return {"cpuUtilizationPct": 12.0}
 
-    async def _get_port_metrics(_site: str, _mac: str) -> object:
-        await _barrier("port_metrics")
-        return SimpleNamespace(
-            port_bytes={},
-            poe_ports={},
-            poe_total_w=None,
-            cpu_utilization_pct=None,
-            memory_utilization_pct=None,
-            uptime_sec=None,
-        )
-
     async def _get_details(_sid: str, _did: str) -> MagicMock:
         await _barrier("details")
         model = MagicMock()
@@ -912,7 +1054,6 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
 
     client.speedtest.get_history.side_effect = _get_history
     client.devices.get_statistics.side_effect = _get_stats
-    client.devices.get_port_metrics.side_effect = _get_port_metrics
     client.devices.get.side_effect = _get_details
 
     sem = asyncio.Semaphore(6)
@@ -975,7 +1116,8 @@ async def test_async_process_site_overlaps_speedtest_with_telemetry_and_details(
         semaphore=sem,
     )
 
-    assert entered == {"speedtest", "stats", "port_metrics", "details"}
+    assert entered == {"speedtest", "stats", "details"}
+    client.devices.get_port_metrics.assert_not_awaited()
     # Neither device stats nor details saw a mid-wave speedtest mutation.
     assert seen_speedtest_mid_wave == [False, False]
     assert "speedtest" in result.devices["gw1"]
