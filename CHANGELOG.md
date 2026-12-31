@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.11] - 2026-12-31
+
 ### Changed
 
 - Ask the console for less data on every refresh: port metrics now come from the site's device list that each device refresh already reads, and the VPN clients, site-to-site VPNs and WAN load-balancing configuration share one `rest/networkconf` read instead of three. A device that is missing from the site's list is still read on its own. [#651](https://github.com/tinkerologie/ha-unifi-insights/issues/651)
